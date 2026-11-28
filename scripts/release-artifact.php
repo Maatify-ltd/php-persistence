@@ -28,6 +28,7 @@ const RELEASE_FILES = [
     'examples/pagination_static_sort_usage.php',
     'examples/transaction_basic_usage.php',
     'examples/verified_transaction_usage.php',
+    'examples/safe_matched_mutation_usage.php',
     'llms.txt',
 ];
 

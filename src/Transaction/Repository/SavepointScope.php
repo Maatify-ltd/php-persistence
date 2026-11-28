@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Transaction\Repository;
 
+use Closure;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use PDO;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -39,7 +41,14 @@ final readonly class SavepointScope
 {
     private const SAVEPOINT_PREFIX = 'maatify_persistence_sp_';
 
-    private function __construct(private PDO|ProtectedTransactionConnection $pdo, private string $name) {}
+    /** @param (Closure(string): void)|null $control Internal dispatch hook that preserves acknowledgment and driver evidence. */
+    private function __construct(
+        #[SensitiveParameter]
+        private PDO|ProtectedTransactionConnection $pdo,
+        private string $name,
+        #[SensitiveParameter]
+        private ?Closure $control,
+    ) {}
 
     /**
      * @throws TransactionExecutionException when SAVEPOINT returns false, or when the driver
@@ -56,10 +65,18 @@ final readonly class SavepointScope
         return $scope;
     }
 
-    /** Opens the savepoint, leaving full continuity verification to a strict caller. */
-    public static function open(PDO|ProtectedTransactionConnection $pdo): self
-    {
-        $scope = new self($pdo, self::SAVEPOINT_PREFIX . bin2hex(random_bytes(16)));
+    /**
+     * Opens the savepoint, leaving full continuity verification to a strict caller.
+     *
+     * @param (Closure(string): void)|null $control Optional strict dispatch preserving diagnostics for raw PDO.
+     */
+    public static function open(
+        #[SensitiveParameter]
+        PDO|ProtectedTransactionConnection $pdo,
+        #[SensitiveParameter]
+        ?Closure $control = null,
+    ): self {
+        $scope = new self($pdo, self::SAVEPOINT_PREFIX . bin2hex(random_bytes(16)), $control);
         $scope->executeControlStatement('SAVEPOINT ' . $scope->name);
 
         return $scope;
@@ -144,7 +161,9 @@ final readonly class SavepointScope
      */
     private function executeControlStatement(string $sql): void
     {
-        if ($this->pdo instanceof ProtectedTransactionConnection) {
+        if ($this->control !== null) {
+            ($this->control)($sql);
+        } elseif ($this->pdo instanceof ProtectedTransactionConnection) {
             $this->pdo->control($sql);
         } elseif ($this->pdo->exec($sql) === false) {
             throw new TransactionExecutionException('PDO transaction control statement failed.');

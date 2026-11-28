@@ -18,6 +18,7 @@ This guide covers the Stable `1.0.0` target. Follow the [installation instructio
 | Transaction | `PdoTransactionRunner::run()` / `PdoSavepointTransactionRunner::run()` | [§1](#1-transaction) | [examples/transaction_basic_usage.php](../../examples/transaction_basic_usage.php) |
 | Transaction · Optional protected Host write checkout | `PdoProtectedTransactionCheckout::attachExclusive()` then `begin()` and `runRegisteredCommand()` | [Protected Host write checkout](#optional-protected-host-write-checkout) | [Protected checkout in the B1 example](../../examples/ordering_unique_usage.php) |
 | Transaction · Optional verified checkout | `PdoVerifiedTransactionCheckout::attachExclusive()` then `runOwned()` or `beginHost()` and `runInHost()` | [Verified checkout](#optional-verified-checkout-c2) | [examples/verified_transaction_usage.php](../../examples/verified_transaction_usage.php) |
+| Transaction · Safe matched mutation | `PdoSafeMatchedMutationAttempt::run()` with explicit ownership | [Safe matched mutation](#safe-matched-mutation) | [examples/safe_matched_mutation_usage.php](../../examples/safe_matched_mutation_usage.php) |
 | Pagination | `PdoPaginator::paginate()` | [§2](#2-pagination) | [examples/pagination_basic_usage.php](../../examples/pagination_basic_usage.php) |
 | Pagination · Optional static composite sort | `PdoPaginator::paginateWithStaticSort()` | [Static composite sorting](#optional-static-composite-sorting) | [examples/pagination_static_sort_usage.php](../../examples/pagination_static_sort_usage.php) |
 | Pagination · Optional dynamic sort | `PdoPaginator::paginateWithDynamicSort()` | [Dynamic sorting](#optional-dynamic-sorting) | [examples/pagination_dynamic_sort_usage.php](../../examples/pagination_dynamic_sort_usage.php) |
@@ -168,6 +169,17 @@ The Host supplies an idle, non-persistent `PDO` or `Pdo\Mysql` connection from `
 4. **Boundary** — An exception escaping the callback keeps its identity. An uncertain control result suppresses the payload. A lost end reply leaves the transaction outcome `Unknown` and the connection `DiscardRequired`. A failed final connection check can require discard even when the database outcome is known. Return the original PDO once with `returnForHost()` after `Reusable` or an untouched `Unchanged` cancellation. For `DiscardRequired`, retire it with `discardForHost()` and reconcile any uncertain database effect before deciding whether to repeat work. The checkout performs no replay. Its guarantees cover eligible transactional effects under exclusive delegation.
 
 Run `php examples/verified_transaction_usage.php` from the project root with the disposable database settings above. The example covers Owned Apply and Discard, Host Discard followed by an outer commit, and settlement after a callback throws. See the [runnable example](../../examples/verified_transaction_usage.php) and the [complete Verified Checkout contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#522-optional-verified-apply-and-discard).
+
+---
+
+### Safe matched mutation
+
+Use `PdoSafeMatchedMutationAttempt` when an UPDATE must report a matching target, including a row whose value already equals the requested value. Supply a reviewed permanent InnoDB table, a positive single-column unique integer key, and approved writable columns. Prepare the PDO with the [required connection settings](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation). The Host owns the schema, authorization and application validation.
+
+1. **Input** — Construct `SafeMatchedMutationPlan($schema, $table, $keyColumn, $writableColumns)` and a new attempt. Supply the key and a non-empty map of approved column names to values.
+2. **Public call** — Call `run($pdo, $plan, $key, $assignments, $ownership)`. Choose `MatchedMutationOwnershipEnum::Owned` on an idle autocommit-enabled PDO to authorize a full transaction. Choose `JoinHost` inside your own active transaction. The library uses a savepoint and leaves the outer end to you.
+3. **Result** — `true` means the target matched and the UPDATE was accepted, including an unchanged value. `false` follows a successful empty read with verified settlement. A JoinHost write remains pending until its caller ends the transaction.
+4. **Boundary** — Read `settlement()` even after an exception. The disposition and your Host policy govern subsequent use. `DISCARD_REQUIRED` requires isolation and prohibits outer rollback, named-lock release and fallback on this connection. `NO_ACCESS` does not authorize any use. Create a fresh attempt for each operation. See the [runnable example](../../examples/safe_matched_mutation_usage.php) and the [full settlement contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation).
 
 ---
 

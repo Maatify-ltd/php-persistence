@@ -42,6 +42,7 @@ $port = getenv('PHP_PERSISTENCE_IT_PORT');
 $target = $argv[1] ?? '';
 $stage = $argv[2] ?? '';
 $fixtureTable = $argv[3] ?? '';
+$matchedKey = $argv[4] ?? '';
 $b1Phases = ['precheck', 'park', 'shift', 'finalize', 'delete', 'compact', 'verify', 'undo'];
 $b1Fault = $stage === 'b1-invalid-statement' || $stage === 'b1-empty-update';
 if ($host === false || $port === false || !in_array($target, [
@@ -68,9 +69,13 @@ if ($host === false || $port === false || !in_array($target, [
     'prequalification-no-sql',
     'b1-invalid-statement',
     'b1-empty-update',
+    'matched-arrival',
 ], true)
     || ($b1Fault && !in_array($fixtureTable, $b1Phases, true))
     || ($stage === 'protected-tail-churn' && preg_match('/\Ait_ordering_scoped_[0-9a-f]{12}\z/', $fixtureTable) !== 1)
+    || ($stage === 'matched-arrival' && (preg_match('/\Ait_[0-9a-f]{12}_matched\z/', $fixtureTable) !== 1
+        || !in_array($matchedKey, ['id', 'target_id'], true)
+        || !in_array($target, ['ROLLBACK AND NO CHAIN NO RELEASE', 'ROLLBACK TO SAVEPOINT'], true)))
 ) {
     throw new InvalidArgumentException('Missing relay target.');
 }
@@ -100,6 +105,9 @@ try {
             $b1Updates = 0;
             $b1Delete = false;
             $tailReads = 0;
+            $matchedReadPrepared = false;
+            $matchedReadExecuted = false;
+            $matchedArrivalDone = false;
             $targetPayload = "\x03" . $target;
             // mysqlnd pads native commit() and rollBack() with one trailing space.
             $nativeCompletion = $target === 'COMMIT' || $target === 'ROLLBACK';
@@ -115,6 +123,16 @@ try {
                 $length = ord($header[0]) | (ord($header[1]) << 8) | (ord($header[2]) << 16);
                 $sequence = ord($header[3]);
                 $payload = readPacketBytes($peer, $length);
+                if ($stage === 'matched-arrival' && $peer === $client && $sequence === 0) {
+                    if (str_starts_with($payload, "\x16SELECT ") && str_contains($payload, '.`' . $fixtureTable . '`')
+                        && str_ends_with($payload, 'FOR UPDATE')) {
+                        $matchedReadPrepared = true;
+                    } elseif (str_starts_with($payload, "\x17") && $matchedReadPrepared) {
+                        $matchedReadExecuted = true;
+                    } elseif (str_starts_with($payload, "\x16UPDATE ") && str_contains($payload, '.`' . $fixtureTable . '`')) {
+                        throw new RuntimeException('The missing-target attempt issued a write.');
+                    }
+                }
                 if ($stage === 'prequalification-no-sql' && $peer === $client && $sequence === 0) {
                     if ($payload !== "\x01") {
                         throw new RuntimeException('The unqualified checkout sent a driver command.');
@@ -210,12 +228,31 @@ try {
                         || (in_array($target, ['SAVEPOINT', 'ROLLBACK TO SAVEPOINT', 'RELEASE SAVEPOINT'], true)
                             && preg_match('/\A' . preg_quote($targetPayload, '/') . ' maatify_persistence_sp_[0-9a-f]{32}\z/', $payload) === 1))
                 ) {
-                    if ($stage === 'before') {
+                    if ($stage === 'matched-arrival') {
+                        if (!$matchedReadExecuted || $matchedArrivalDone) {
+                            throw new RuntimeException('The fixture expected one native locking read before settlement.');
+                        }
+                        // The consumer has already read the target as absent. Insert before
+                        // it settles, on another session while the consumer remains in RC.
+                        $writer = new PDO(
+                            'mysql:host=' . $host . ';port=' . $port . ';dbname=' . getenv('PHP_PERSISTENCE_IT_DATABASE'),
+                            (string) getenv('PHP_PERSISTENCE_IT_USER'),
+                            (string) getenv('PHP_PERSISTENCE_IT_PASSWORD'),
+                            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 4],
+                        );
+                        $writer->exec('SET SESSION innodb_lock_wait_timeout = 4');
+                        $keys = $matchedKey === 'id' ? '7, 8' : '8, 7';
+                        $writer->exec("INSERT INTO `$fixtureTable` (id, target_id, v) VALUES ($keys, 20)");
+                        $matchedArrivalDone = true;
+                        echo "ARRIVAL AFTER LOCKING READ\n";
+                        fflush(STDOUT);
+                    } elseif ($stage === 'before') {
                         echo "COMMAND NOT FORWARDED\n";
                         fflush(STDOUT);
                         break;
+                    } else {
+                        $awaitingTargetResponse = true;
                     }
-                    $awaitingTargetResponse = true;
                 }
                 if ($peer === $server && $awaitingTargetResponse) {
                     if ($sequence !== 1 || !str_starts_with($payload, "\x00")) {

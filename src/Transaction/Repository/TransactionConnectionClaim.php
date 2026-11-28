@@ -10,9 +10,9 @@ use SensitiveParameter;
 use WeakMap;
 
 /**
- * Claims one PDO object across the Protected and Verified checkouts. Safe
- * handoff releases the claim. Retirement keeps a claim until that object is
- * destroyed, so a retained reference cannot be attached again.
+ * Claims one PDO object across Protected and Verified checkouts and matched
+ * mutation attempts. Safe handoff releases the claim. Retirement keeps a claim
+ * until that object is destroyed, so a retained reference cannot attach again.
  *
  * @internal
  */

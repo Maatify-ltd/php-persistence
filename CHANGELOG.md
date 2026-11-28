@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- Safe matched UPDATE on a qualified PDO, with explicit Owned or JoinHost ownership, a per-attempt settlement, and matched results that include an unchanged row.
 - Optional consistent pagination for one page on a qualified Host-delegated read connection (C1). The Host receives a terminal connection disposition independently of the page or exception.
 - Optional pagination within a qualified Host-owned transaction (B). Registered pages share the confirmed read view, can see earlier writes in that transaction, and report per-attempt settlements.
 - Forward-only Keyset pagination for a qualified unique integer key, with a signed continuation bound to the query and Host scope.
