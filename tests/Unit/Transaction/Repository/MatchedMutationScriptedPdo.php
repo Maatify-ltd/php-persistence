@@ -1,0 +1,218 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
+
+use LogicException;
+use PDO;
+use PDOException;
+use PDOStatement;
+use Pdo\Mysql;
+use Throwable;
+
+/** Deterministic simulated PDO protocol for the internal transaction execution boundary. */
+final class MatchedMutationScriptedPdo extends PDO
+{
+    /** @var list<string> */
+    public array $calls = [];
+
+    /** @var list<string> */
+    public array $controlSql = [];
+
+    /** @var list<string> */
+    public array $controls = [];
+
+    /** @var list<string> */
+    public array $workloadSql = [];
+
+    /** @var array<string, MatchedMutationScriptedStatement> */
+    public array $workloadStatements = [];
+
+    /** @var array<string, Throwable|false> Fail by operation name or name suffixed with its 1-based occurrence. */
+    public array $faults = [];
+
+    /** @var array<string, list<int|string>> */
+    public array $sessionValues = [];
+
+    /** @var list<string> */
+    public array $hostLossAt = [];
+
+    /** @var list<list<int|string>> */
+    public array $rows = [[7]];
+
+    public int $affected = 1;
+    public int $autocommit = 1;
+    public string $version = '8.4.13';
+    public string $isolation = 'REPEATABLE-READ';
+    public int $readOnly = 0;
+    public int $errorMode = PDO::ERRMODE_SILENT;
+
+    /** @var array{string, int, string} */
+    public array $diagnostic = ['HY000', 2013, 'pdo diagnostic must not leak'];
+
+    /** @var array<string, array{string, int, string|null}> */
+    public array $handleDiagnostics = [];
+    public bool $reportDiagnosticOnThrow = true;
+    /** @var array{string, int, string|null}|null */
+    public ?array $thrownDiagnostic = null;
+
+    private bool $failed = false;
+    private ?string $latestControl = null;
+
+    /** @var array<string, int> */
+    private array $occurrences = [];
+
+    public function __construct(public bool $active = false) {}
+
+    /** @return bool|int|string|list<class-string<PDOStatement>> */
+    public function getAttribute(int $attribute): array|bool|int|string
+    {
+        return match ($attribute) {
+            PDO::ATTR_DRIVER_NAME => 'mysql',
+            PDO::ATTR_PERSISTENT, PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_STATEMENT_CLASS => [PDOStatement::class],
+            PDO::ATTR_ERRMODE => $this->errorMode,
+            Mysql::ATTR_USE_BUFFERED_QUERY => true,
+            default => throw new LogicException("Unexpected tested attribute $attribute."),
+        };
+    }
+
+    public function inTransaction(): bool
+    {
+        return $this->active;
+    }
+
+    public function exec(string $statement): int|false
+    {
+        $this->controlSql[] = $statement;
+        $control = match (true) {
+            $statement === 'START TRANSACTION READ WRITE' => 'begin',
+            $statement === 'COMMIT AND NO CHAIN NO RELEASE' => 'commit',
+            $statement === 'ROLLBACK AND NO CHAIN NO RELEASE' => 'rollback',
+            str_starts_with($statement, 'SAVEPOINT ') => 'savepoint',
+            str_starts_with($statement, 'ROLLBACK TO SAVEPOINT ') => 'rollback-to',
+            str_starts_with($statement, 'RELEASE SAVEPOINT ') => 'release',
+            default => $this->unsupportedControl($statement),
+        };
+        $this->controls[] = $control;
+        $this->latestControl = $control;
+        if ($this->failed = $this->fault($control)) {
+            return false;
+        }
+
+        if ($control === 'begin') {
+            $this->active = true;
+        } elseif ($control === 'commit' || $control === 'rollback') {
+            $this->active = false;
+        }
+
+        return 0;
+    }
+
+    public function beginTransaction(): bool
+    {
+        $this->unsupportedControl('PDO::beginTransaction');
+    }
+
+    public function commit(): bool
+    {
+        $this->unsupportedControl('PDO::commit');
+    }
+
+    public function rollBack(): bool
+    {
+        $this->unsupportedControl('PDO::rollBack');
+    }
+
+    private function unsupportedControl(string $attempt): never
+    {
+        $this->controls[] = $attempt;
+
+        throw new LogicException("Unexpected control $attempt.");
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $name = match (true) {
+            str_starts_with($query, 'SELECT CONNECTION_ID(),') => 'probe',
+            str_starts_with($query, 'SELECT @@SESSION.transaction_isolation'),
+            str_starts_with($query, 'SELECT @@SESSION.tx_isolation') => 'isolation',
+            default => throw new LogicException("Unexpected probe $query."),
+        };
+        if ($this->failed = $this->fault("query:$name")) {
+            return false;
+        }
+
+        $values = $this->sessionValues["$name:" . $this->occurrences["query:$name"]] ?? match ($name) {
+            'probe' => [14, $this->autocommit, $this->version, 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION', 1, 1],
+            'isolation' => [$this->isolation, $this->readOnly],
+        };
+
+        return new MatchedMutationScriptedStatement($this, $name, [$values]);
+    }
+
+    /** @param array<int, mixed> $options */
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $this->workloadSql[] = $query;
+        $name = match (true) {
+            str_starts_with($query, 'SELECT ') => 'read',
+            str_starts_with($query, 'UPDATE ') => 'update',
+            default => throw new LogicException("Unexpected workload $query."),
+        };
+        if ($this->failed = $this->fault("prepare:$name")) {
+            return false;
+        }
+
+        $this->workloadStatements[$name] = new MatchedMutationScriptedStatement(
+            $this,
+            $name,
+            $name === 'read' ? $this->rows : [],
+            $this->affected,
+        );
+
+        return $this->workloadStatements[$name];
+    }
+
+    /** @return array{string, int|null, string|null} */
+    public function errorInfo(): array
+    {
+        return $this->thrownDiagnostic ?? ($this->failed ? $this->diagnostic : ['00000', null, null]);
+    }
+
+    public function errorCode(): string
+    {
+        return $this->errorInfo()[0];
+    }
+
+    /** Records each driver operation and injects a fault only at its scripted point. */
+    public function fault(string $name): bool
+    {
+        $this->calls[] = $name;
+        $this->thrownDiagnostic = null;
+        $occurrence = $this->occurrences[$name] = ($this->occurrences[$name] ?? 0) + 1;
+        $event = "$name:$occurrence";
+        if (in_array($event, $this->hostLossAt, true)) {
+            $this->active = false;
+        }
+
+        $fault = $this->faults[$event]
+            ?? $this->faults["$name after " . $this->latestControl]
+            ?? $this->faults[$name]
+            ?? null;
+        if ($this->reportDiagnosticOnThrow && $fault instanceof PDOException) {
+            [$state, $code, $message] = $fault->errorInfo ?? [null, null, null];
+            if (is_string($state) && is_int($code)) {
+                $this->thrownDiagnostic = [$state, $code, is_string($message) ? $message : null];
+            }
+        }
+        if ($fault instanceof Throwable) {
+            $this->thrownDiagnostic = $this->handleDiagnostics[$event] ?? $this->thrownDiagnostic;
+
+            throw $fault;
+        }
+
+        return $fault === false;
+    }
+}

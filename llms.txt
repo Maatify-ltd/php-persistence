@@ -11,6 +11,8 @@ This map is for package consumers. Use the Package Reference for the public runt
 - [docs/guides/USAGE_GUIDE.md](docs/guides/USAGE_GUIDE.md): a capability map and an `Input → Public Call → Result → Boundary` walkthrough for each capability.
 - [examples/](examples/): maintained standalone and Host-dependent examples that use only the Public API and the production autoload.
 
+- [Safe matched mutation](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation): single-key UPDATE, explicit transaction ownership, and post-failure receipt rules.
+
 ## Release and support
 
 - [CHANGELOG.md](CHANGELOG.md): changes allocated to the exact release target and earlier release history.

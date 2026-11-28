@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Transaction\Repository;
 
+use Closure;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use PDO;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -30,16 +32,26 @@ use Throwable;
  *   measured engines (legacy `OperationSavepoint`; restored in the shared
  *   helper after PR #13 review #1, finding F13-01).
  *
- * It never begins, commits, fully rolls back or retries the caller-owned
+ * The runner and Ordering use the default dispatch. Safe Matched Mutation
+ * supplies strict dispatch to preserve driver diagnostics and uses open,
+ * releaseStrict and rollbackStrict with its own continuity and settlement checks.
+ * The helper never begins, commits, fully rolls back or retries the caller-owned
  * transaction, and never retries the savepoint itself.
  *
- * @internal Shared mechanism of the savepoint runner; not part of the public API.
+ * @internal Shared transaction-control mechanism for operation-local savepoints.
  */
 final readonly class SavepointScope
 {
     private const SAVEPOINT_PREFIX = 'maatify_persistence_sp_';
 
-    private function __construct(private PDO|ProtectedTransactionConnection $pdo, private string $name) {}
+    /** @param (Closure(string): void)|null $control Internal dispatch hook that preserves acknowledgment and driver evidence. */
+    private function __construct(
+        #[SensitiveParameter]
+        private PDO|ProtectedTransactionConnection $pdo,
+        private string $name,
+        #[SensitiveParameter]
+        private ?Closure $control,
+    ) {}
 
     /**
      * @throws TransactionExecutionException when SAVEPOINT returns false, or when the driver
@@ -56,10 +68,18 @@ final readonly class SavepointScope
         return $scope;
     }
 
-    /** Opens the savepoint, leaving full continuity verification to a strict caller. */
-    public static function open(PDO|ProtectedTransactionConnection $pdo): self
-    {
-        $scope = new self($pdo, self::SAVEPOINT_PREFIX . bin2hex(random_bytes(16)));
+    /**
+     * Opens the savepoint, leaving full continuity verification to a strict caller.
+     *
+     * @param (Closure(string): void)|null $control Optional strict dispatch preserving diagnostics for raw PDO.
+     */
+    public static function open(
+        #[SensitiveParameter]
+        PDO|ProtectedTransactionConnection $pdo,
+        #[SensitiveParameter]
+        ?Closure $control = null,
+    ): self {
+        $scope = new self($pdo, self::SAVEPOINT_PREFIX . bin2hex(random_bytes(16)), $control);
         $scope->executeControlStatement('SAVEPOINT ' . $scope->name);
 
         return $scope;
@@ -138,13 +158,15 @@ final readonly class SavepointScope
     }
 
     /**
-     * Sends control through the protected receiver when delegated, preserving
-     * its failure latch. Raw PDO reports a false execution result as
+     * Uses the strict dispatch hook when supplied. Otherwise the protected
+     * receiver preserves its failure latch, or raw PDO false becomes a
      * TransactionExecutionException. Thrown errors propagate to the caller.
      */
     private function executeControlStatement(string $sql): void
     {
-        if ($this->pdo instanceof ProtectedTransactionConnection) {
+        if ($this->control !== null) {
+            ($this->control)($sql);
+        } elseif ($this->pdo instanceof ProtectedTransactionConnection) {
             $this->pdo->control($sql);
         } elseif ($this->pdo->exec($sql) === false) {
             throw new TransactionExecutionException('PDO transaction control statement failed.');

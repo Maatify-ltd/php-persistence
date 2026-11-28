@@ -152,18 +152,29 @@ src/
 └── Transaction/
     ├── Criteria/ProtectedTransactionCommandCatalog.php
     ├── Criteria/ProtectedTransactionCommandPlan.php
+    ├── Criteria/SafeMatchedMutationPlan.php
     ├── Command/VerifiedTransactionDecisionCommand.php
     ├── DTO/ProtectedTransactionSettlementDTO.php
+    ├── DTO/MatchedMutationSettlementDTO.php
     ├── DTO/VerifiedTransactionSettlementDTO.php
     ├── Enum/ProtectedTransactionDispositionEnum.php
     ├── Enum/ProtectedTransactionReasonEnum.php
+    ├── Enum/MatchedMutationDispositionEnum.php
+    ├── Enum/MatchedMutationFailureStageEnum.php
+    ├── Enum/MatchedMutationOperationOutcomeEnum.php
+    ├── Enum/MatchedMutationOwnershipEnum.php
+    ├── Enum/MatchedMutationTransactionOutcomeEnum.php
     ├── Enum/VerifiedTransactionOutcomeEnum.php
     ├── Enum/VerifiedTransactionReasonEnum.php
     ├── Exception/InvalidTransactionConfigurationException.php
+    ├── Exception/MatchedMutationExecutionException.php
     ├── Exception/ProtectedTransactionException.php
     ├── Exception/TransactionExecutionException.php
     ├── Repository/OwnedTransactionExecutor.php   (@internal)
+    ├── Repository/MatchedMutationDriver.php   (@internal)
+    ├── Repository/MatchedMutationExecution.php   (@internal)
     ├── Repository/PdoProtectedTransactionCheckout.php
+    ├── Repository/PdoSafeMatchedMutationAttempt.php
     ├── Repository/PdoSavepointTransactionRunner.php
     ├── Repository/PdoTransactionRunner.php
     ├── Repository/PdoVerifiedTransactionCheckout.php
@@ -317,6 +328,43 @@ The unbacked `Enum\VerifiedTransactionOutcomeEnum` has `NotStarted`, `PendingHos
 #### `Exception\InvalidTransactionConfigurationException` / `Exception\TransactionExecutionException` / `Exception\ProtectedTransactionException`
 
 See §6.1.
+
+#### Safe Matched Mutation
+
+`Criteria\SafeMatchedMutationPlan` is a final readonly Host-reviewed target description. Its constructor validates ASCII identifiers, a non-empty list of writable columns, case-insensitive uniqueness, and exclusion of the key column. Invalid plans throw `InvalidTransactionConfigurationException` before I/O.
+
+```php
+public function __construct(string $schema, string $table, string $keyColumn, array $writableColumns)
+```
+
+`Repository\PdoSafeMatchedMutationAttempt` is final. Create it without arguments before each operation and keep it to inspect its receipt if the operation throws. The plan may be reused in new attempts.
+
+```php
+public function run(PDO $pdo, SafeMatchedMutationPlan $plan, int $key, array $assignments, MatchedMutationOwnershipEnum $ownership): bool
+public function settlement(): ?MatchedMutationSettlementDTO
+```
+
+The key is a positive integer representable by PHP and valid for the declared column. Assignments form a non-empty map of exact approved names to int, string, bool or null. `MatchedMutationOwnershipEnum` has `Owned` (`OWNED`) and `JoinHost` (`JOIN_HOST`). A second `run()` on the same instance raises `LogicException` without replacing the initial receipt. `settlement()` returns null before and during the attempt, and the same terminal receipt thereafter.
+
+`DTO\MatchedMutationSettlementDTO` is final readonly. Its constructor takes these public properties in the shown order without defaults. Its JSON object uses the same names and order. Enum fields project the stable backed codes below; null fields remain null. The receipt records the disposition observed for this PDO during the attempt. It carries no PDO or statements and supplies no transferable authorization or permission to replay.
+
+| Property | Type |
+| --- | --- |
+| operationOutcome | MatchedMutationOperationOutcomeEnum |
+| transactionOutcome | MatchedMutationTransactionOutcomeEnum |
+| disposition | MatchedMutationDispositionEnum |
+| failureStage | ?MatchedMutationFailureStageEnum |
+| sqlState | ?string |
+| driverCode | ?int |
+
+| Enum | PHP cases and stable codes |
+| --- | --- |
+| MatchedMutationOperationOutcomeEnum | NotRun → NOT_RUN, NoMatch → NO_MATCH, NoWrite → NO_WRITE, PendingHost → PENDING_HOST, Committed → COMMITTED, RolledBack → ROLLED_BACK, LocalUndone → LOCAL_UNDONE, Unknown → UNKNOWN |
+| MatchedMutationTransactionOutcomeEnum | NotObserved → NOT_OBSERVED, HostActive → HOST_ACTIVE, HostLost → HOST_LOST, Committed → COMMITTED, RolledBack → ROLLED_BACK, Unknown → UNKNOWN |
+| MatchedMutationDispositionEnum | NoAccess → NO_ACCESS, IdleConfirmed → IDLE_CONFIRMED, HostActiveConfirmed → HOST_ACTIVE_CONFIRMED, DiscardRequired → DISCARD_REQUIRED |
+| MatchedMutationFailureStageEnum | Admission → ADMISSION, Probe → PROBE, Begin → BEGIN, Savepoint → SAVEPOINT, Read → READ, Update → UPDATE, Release → RELEASE, RollbackTo → ROLLBACK_TO, Rollback → ROLLBACK, Commit → COMMIT, Confirmation → CONFIRMATION |
+
+`Exception\MatchedMutationExecutionException` implements the package marker. It exposes readonly `failureStage` (`MatchedMutationFailureStageEnum`), `sqlState` (`?string`) and `driverCode` (`?int`). See [§5.2.3](#523-safe-matched-mutation) and [§6.1](#61-transaction).
 
 ### 3.3 Pagination capability — `Maatify\PhpPersistence\Pagination\`
 
@@ -802,9 +850,10 @@ PHP can load these classes and reach public members marked `@internal`. These im
 - **`Ordering\Repository\OrderingOperations`** — shared Ordering SQL and validation behind both managers.
 - **`Ordering\Repository\UniqueOrderingOperations`**, **`UniqueOrderingSchema`** and **`UniqueOrderingSql`** — the B1 implementation: dense-ordering commands, the schema and anchor eligibility checks, and the SQL it issues. They are not entry points; B1 is used through `Config\UniqueOrderingConfig` and the three `ProtectedScopedOrderingManager` methods in §5.4.1. The `UniqueOrderingConfig::$anchor` property holds a `ScopedOrderingConfig` for the anchor, which validates the identifiers and provides safely quoted identifiers through its accessors. It is public in PHP visibility but is marked `@internal` and is not part of the public contract.
 - **`Transaction\Repository\ProtectedTransactionConnection`** and **`ProtectedTransactionStatement`** — scoped driver receivers. Ordering reaches the private checkout reservation inside the package. The checkout exposes no callback entry point. Receivers expire at the end of the reservation and provide no raw-resource accessor.
+- **Safe matched mutation internals** — MatchedMutationDriver and MatchedMutationExecution implement the protocol and track the outcome of the attempt. Use PdoSafeMatchedMutationAttempt as the supported entry point.
 - **Transaction Repository internals for exclusive write checkouts** — TransactionConnectionClaim, ProtectedTransactionDriver, ProtectedTransactionCommandExecutor and VerifiedTransactionCommandScope share claims, implement driver controls and restrict callback authority. These types are package internals and are not attachment or command entry points for consumers.
 - **Members tagged `@internal` in public classes** — beyond those named above (for example in the Protected and Host-snapshot catalogs, plans, attempts, grants and settlement DTO constructors), the `@internal` tag in the source docblock is authoritative. A public class does not make its `@internal` members part of the contract.
-- **`Transaction\Repository\SavepointScope`** — the shared `SAVEPOINT`/`RELEASE SAVEPOINT`/`ROLLBACK TO SAVEPOINT` helper used by `PdoSavepointTransactionRunner` and the movement operations of both Ordering managers (per [DEC-011](docs/decisions/DEC-011-responsibility-placement-and-savepoint-helper.md)). Savepoint names use the format `maatify_persistence_sp_<32 lowercase hex characters>`.
+- **`Transaction\Repository\SavepointScope`** — the shared `SAVEPOINT`/`RELEASE SAVEPOINT`/`ROLLBACK TO SAVEPOINT` helper used by `PdoSavepointTransactionRunner`, the Ordering managers, and Safe Matched Mutation in `JoinHost` mode. Safe Matched Mutation supplies a strict dispatch hook to preserve driver diagnostics and verifies continuity and settlement itself. See [DEC-011](docs/decisions/DEC-011-responsibility-placement-and-savepoint-helper.md) and [DEC-037](docs/decisions/DEC-037-safe-matched-mutation.md). Savepoint names use the format `maatify_persistence_sp_<32 lowercase hex characters>`.
 
 ---
 
@@ -890,6 +939,31 @@ An escaping callback Throwable retains its identity, including after a caught dr
 The immutable snapshot is a local read and publishes before release of the reservation. Operation facts survive a later Host end. Transaction outcome is null while active. Disposition null means the checkout holds the connection, `Unchanged` is an untouched cancellation without server qualification, and `Reusable` attests eligibility at confirmed completion. `DiscardRequired` bars handoff even when the database effect is known. Successful handoff returns the same object once, while discard releases library references without an explicit database command. Disposal and loss of the final PDO reference do not attest transaction outcome.
 
 See the [runnable Owned, Host and exception examples](examples/verified_transaction_usage.php).
+
+#### 5.2.3 Safe matched mutation
+
+[DEC-037](docs/decisions/DEC-037-safe-matched-mutation.md) defines an opt-in UPDATE by one unique integer identity. The Host supplies a reviewed schema-qualified permanent InnoDB table, a single-column primary key or UNIQUE NOT NULL key, and the allowed writable columns. The Host validates column limits, business rules, and the absence of temporary shadows, non-transactional effects, or triggers or cascades that change target identity or expand effects outside the reviewed contract. Ordinary foreign-key and unique constraints can enforce the Host's write. Values are typed parameters.
+
+The operation reserves the actual non-persistent `PDO` or `Pdo\Mysql` instance with native prepares, buffered results, the standard statement class, and multi-statements disabled at construction. Exception, Silent and Warning modes are supported. Supply a read-write RC or RR session with strict SQL mode, foreign-key and unique checks enabled, stable settings, and no pending overrides or open result resources. Prevent raw alias activity, reconnect and multiplexing during the attempt. Session probes and PDO transaction status are taken together. The Host attests ownership and effective settings. The reservation guards participating Transaction entry points; the Host controls raw aliases and other capabilities.
+
+| Mode | Admission | Normal outcome |
+| --- | --- | --- |
+| Owned | Explicit authority to start on a confirmed idle session with autocommit enabled. | true after acknowledged COMMIT and verified idle session. False after acknowledged ROLLBACK and verified idle session. Explicit completion suppresses chaining and connection release. |
+| JoinHost | An explicit, still-active transaction owned by the caller. Autocommit may be enabled or disabled. | true after savepoint release and confirmed continuity. False after local undo, release and confirmed continuity. The caller manages the outer end. |
+| Unqualified | An ineligible connection, conflicting claim, or JoinHost without an eligible active transaction, including an idle autocommit-off session. | Exception. The ownership mode never changes automatically. |
+
+The operation locks and validates the target by equality on the declared key. A successful empty read sends no UPDATE and returns false after verified settlement. Absence is evaluated at that read; a later insert can still succeed under RC. After locking one matching row, the operation executes one UPDATE using the same target and key. A successful UPDATE with a count of zero or one is matched, including unchanged values with either FOUND_ROWS setting. A second row, invalid identity, or unexpected count fails. The result is not evidence that a value changed or that a pending Host write became durable.
+
+The first driver or Host throwable retains its identity. For a driver false return the attempt captures available diagnostics before cleanup. It distinguishes successful EOF from read failure. Local cleanup uses only the operation's savepoint on a confirmed same active transaction. An acknowledged local undo remains known if subsequent RELEASE or verification fails. An acknowledged COMMIT remains known if the idle probe fails. Loss of the commit reply after dispatch leaves an unknown outcome and permits no further control or replay.
+
+| Disposition | Host action |
+| --- | --- |
+| `IDLE_CONFIRMED` | The same connection was verified idle following its acknowledged owned end. |
+| `HOST_ACTIVE_CONFIRMED` | The Host still owns the active transaction. End it or perform separately authorized work according to Host policy. |
+| `NO_ACCESS` | This attempt grants no authority over the connection, including an already claimed or retired PDO. |
+| `DISCARD_REQUIRED` | Stop using this PDO and its aliases, including outer rollback, named-lock release, retry or fallback. Isolate the connection and reconcile the database outcome. The claim remains until the object is destroyed. |
+
+Inspect the receipt after return or exception before any other SQL. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
 
 ### 5.3 `PdoPaginator::paginate()`
 
@@ -1078,7 +1152,7 @@ For confirmed local failures after mutation, the package undoes and releases the
 
 ## 6. Exceptions reference
 
-Every package-defined exception listed below is `final`, extends a `maatify/exceptions` base class, and implements `PhpPersistenceExceptionInterface`. None declares its own constructor: construction, `getMessage()`, `getCode()`, `getPrevious()`, and the `ApiAwareExceptionInterface` accessors (`getErrorCode()`, `getCategory()`, `getHttpStatus()`, `isSafe()`, `getMeta()`, `isRetryable()`) are all inherited from `maatify/exceptions ^1.0`, whose public constructor shape is:
+Every package-defined exception listed below is `final`, extends a `maatify/exceptions` base class, and implements `PhpPersistenceExceptionInterface`. The exceptions inherit `getMessage()`, `getCode()`, `getPrevious()`, and the `ApiAwareExceptionInterface` accessors (`getErrorCode()`, `getCategory()`, `getHttpStatus()`, `isSafe()`, `getMeta()`, `isRetryable()`) from `maatify/exceptions ^1.0`. All except `MatchedMutationExecutionException` inherit this constructor:
 
 ```php
 __construct(
@@ -1095,7 +1169,7 @@ __construct(
 )
 ```
 
-That constructor and the resulting accessor API are owned by `maatify/exceptions`, not by this package; see that package's own documentation for details beyond what a consumer needs to catch and read these exceptions.
+`maatify/exceptions` defines the inherited constructor and accessor API. For the constructor of `MatchedMutationExecutionException`, see [§6.1](#61-transaction).
 
 External `\PDOException` or callback/mapper `Throwable` generally propagates unchanged. Cleanup failures may be suppressed to preserve the primary failure, and an eligible owned deadlock can be consumed by successful replay. Catch `\Throwable` if you need to catch both package-defined and external errors and distinguish them with `instanceof PhpPersistenceExceptionInterface`.
 
@@ -1103,9 +1177,23 @@ External `\PDOException` or callback/mapper `Throwable` generally propagates unc
 
 | Exception | Base | Thrown when |
 |---|---|---|
-| `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`. |
+| `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`, or a Safe Matched Mutation plan, input, connection or ownership is ineligible. |
 | `TransactionExecutionException` | `SystemMaatifyException` | A PDO transaction-control statement (`BEGIN`, `COMMIT`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, or the required raw Ordering `ROLLBACK`) returns `false` instead of throwing. It is also raised when the package cannot confirm the required owned rollback and idle PDO state, or when the shared helper observes that a caller-owned transaction is no longer active immediately after `SAVEPOINT`. |
 | `ProtectedTransactionException` | `SystemMaatifyException` | The optional [Protected](#521-optional-protected-host-write-transaction) and [Verified](#522-optional-verified-apply-and-discard) paths reject a connection, lifecycle action, command registration, lookup, bindings or row bound, or cannot confirm a resource, session or control operation when the driver does not throw. Verified also rejects an invalid callback decision, an unavailable command grant and an unsafe PDO handoff. Propagated driver and callback throwables retain their identity under the precedence rules in §5.2.1 and §5.2.2. |
+| `MatchedMutationExecutionException` | `SystemMaatifyException` | Safe matched mutation received a failed driver return, invalid row evidence, or an unconfirmed settlement. An earlier driver or Host throwable keeps its identity. Admission and one-shot failures are detailed in [§3.2](#32-transaction-capability--maatifyphppersistencetransaction). |
+
+`MatchedMutationExecutionException` declares its own public constructor.
+
+```php
+public function __construct(
+    string $message,
+    MatchedMutationFailureStageEnum $failureStage,
+    ?string $sqlState = null,
+    ?int $driverCode = null,
+)
+```
+
+The required `message` is a library explanation without SQL, bound values or driver text. `failureStage` identifies the first failed stage. `sqlState` and `driverCode` contain the captured SQLSTATE and numeric driver code when established. Each defaults to `null`. The last three arguments are exposed as readonly properties.
 
 ### 6.2 Pagination
 
@@ -1148,7 +1236,7 @@ The protected write checkout executes explicit Host transaction commands and ref
 
 ### 7.2 Savepoint ownership
 
-Savepoints are used **only** inside a Host-owned transaction, and only to limit one operation's own failure without ending that transaction. `PdoSavepointTransactionRunner` and the movement operations of both Ordering managers use the same `@internal` helper, `SavepointScope`, owned by the Transaction capability per [DEC-011](docs/decisions/DEC-011-responsibility-placement-and-savepoint-helper.md). The protected checkout suppresses further savepoint SQL after a driver failure fences execution (§5.2.1). Savepoint names follow `maatify_persistence_sp_<32 lowercase hex characters>` (a 128-bit random suffix), chosen so that this package and `maatify/persistence` can coexist on the same connection without colliding ([DEC-005](docs/decisions/DEC-005-coexistence-with-legacy-package.md) item 4). A savepoint limits one operation's mutation window within a transaction the server still considers active (§7.3).
+Savepoints are used **only** inside a Host-owned transaction, and only to limit one operation's own failure without ending that transaction. `PdoSavepointTransactionRunner`, the movement operations of both Ordering managers, and Safe Matched Mutation's `JoinHost` path use the same `@internal` helper, `SavepointScope`, owned by the Transaction capability per [DEC-011](docs/decisions/DEC-011-responsibility-placement-and-savepoint-helper.md). The protected checkout suppresses further savepoint SQL after a driver failure fences execution (§5.2.1). Savepoint names follow `maatify_persistence_sp_<32 lowercase hex characters>` (a 128-bit random suffix), chosen so that this package and `maatify/persistence` can coexist on the same connection without colliding ([DEC-005](docs/decisions/DEC-005-coexistence-with-legacy-package.md) item 4). A savepoint limits one operation's mutation window within a transaction the server still considers active (§7.3).
 
 ### 7.3 MariaDB `innodb_snapshot_isolation` hazard
 

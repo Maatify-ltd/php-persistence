@@ -197,6 +197,11 @@ abstract class DeadlockIntegrationTestCase extends IntegrationTestCase
         return 'SELECT `id` FROM `' . $this->table . '` WHERE `id` = :id FOR UPDATE';
     }
 
+    protected function deadlockFixtureTable(): string
+    {
+        return $this->table;
+    }
+
     /**
      * Waits until the partner connection is stuck in its locking read, observed
      * on the control connection (SHOW FULL PROCESSLIST lists the threads of the

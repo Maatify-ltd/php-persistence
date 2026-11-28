@@ -1,0 +1,266 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Repository;
+
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
+use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
+use PDO;
+use SensitiveParameter;
+use Throwable;
+
+/**
+ * Drives the single matched mutation window and separates acknowledgements from subsequent confirmation.
+ *
+ * @internal The public attempt owns eligibility, one-shot lifecycle and connection claim.
+ * @phpstan-import-type Session from MatchedMutationDriver
+ */
+final class MatchedMutationExecution
+{
+    private readonly MatchedMutationDriver $driver;
+    /** @var Session|null */
+    private ?array $session = null;
+    private bool $host = false;
+    private Effect $effect = Effect::NotRun;
+    private Transaction $transaction = Transaction::Unknown;
+    private Disposition $disposition = Disposition::DiscardRequired;
+    private Stage $stage = Stage::Probe;
+    private ?Stage $failureStage = null;
+    private ?string $sqlState = null;
+    private ?int $driverCode = null;
+    private ?MatchedMutationSettlementDTO $receipt = null;
+
+    public function __construct(#[SensitiveParameter] private readonly PDO $pdo)
+    {
+        $this->driver = new MatchedMutationDriver($pdo);
+    }
+
+    /**
+     * @param non-empty-array<string, int|string|bool|null> $assignments Already validated against the plan.
+     */
+    public function run(
+        SafeMatchedMutationPlan $plan,
+        int $key,
+        #[SensitiveParameter]
+        array $assignments,
+        Ownership $ownership,
+    ): bool {
+        $this->host = $ownership === Ownership::JoinHost;
+
+        try {
+            $this->admit();
+            $scope = $this->openWindow();
+            $this->confirm(active: true, stage: Stage::Confirmation);
+            $this->effect = Effect::NoWrite;
+            try {
+                $this->stage = Stage::Read;
+                $matched = $this->driver->read($plan, $key);
+                if (!$matched) {
+                    $this->effect = Effect::NoMatch;
+                }
+                $this->confirm(active: true, stage: Stage::Probe);
+
+                if ($matched) {
+                    $this->stage = Stage::Update;
+                    $this->driver->update($plan, $key, $assignments, function (): void {
+                        $this->effect = Effect::Unknown;
+                    });
+                    $this->confirm(active: true, stage: Stage::Probe);
+                }
+            } catch (Throwable $failure) {
+                if ($this->failedDuringWorkload()) {
+                    $this->recover($scope, $failure);
+                }
+
+                throw $failure;
+            }
+
+            if ($scope === null) {
+                $this->finishOwned(commit: $matched);
+            } elseif ($matched) {
+                $this->releaseMatched($scope);
+            } else {
+                $this->undoLocal($scope);
+            }
+
+            return $matched;
+        } catch (Throwable $failure) {
+            $this->rememberFailure($failure);
+
+            throw $failure;
+        } finally {
+            $this->receipt = new MatchedMutationSettlementDTO(
+                $this->effect,
+                $this->transaction,
+                $this->disposition,
+                $this->failureStage,
+                $this->sqlState,
+                $this->driverCode,
+            );
+        }
+    }
+
+    /** Supplies the terminal receipt to the public attempt before it releases the claim. */
+    public function settlement(): ?MatchedMutationSettlementDTO
+    {
+        return $this->receipt;
+    }
+
+    private function admit(): void
+    {
+        $priorHostActivity = $this->host && $this->driver->activityHint();
+        [$session, $active] = $this->driver->inspect(Stage::Probe);
+
+        if ($priorHostActivity && !$active) {
+            $this->transaction = Transaction::HostLost;
+
+            throw new MatchedMutationExecutionException('The Host transaction ended before admission.', Stage::Probe);
+        }
+
+        $modes = explode(',', $session['sqlMode']);
+        if ($active !== $this->host
+            || (!$this->host && $session['autocommit'] !== 1)
+            || !in_array($session['isolation'], ['READ-COMMITTED', 'REPEATABLE-READ'], true)
+            || (!in_array('STRICT_TRANS_TABLES', $modes, true) && !in_array('STRICT_ALL_TABLES', $modes, true))
+            || $session['readOnly'] !== 0
+            || $session['foreignKeys'] !== 1
+            || $session['uniqueChecks'] !== 1
+        ) {
+            $this->stage = Stage::Admission;
+            $this->transaction = Transaction::NotObserved;
+            $this->disposition = Disposition::NoAccess;
+
+            throw new InvalidTransactionConfigurationException('Connection settings or transaction state are ineligible for the selected ownership.');
+        }
+
+        $this->session = $session;
+    }
+
+    private function openWindow(): ?SavepointScope
+    {
+        if ($this->host) {
+            $this->stage = Stage::Savepoint;
+
+            return SavepointScope::open($this->pdo, function (string $sql): void {
+                $this->driver->control($sql, $this->stage);
+            });
+        }
+
+        $this->stage = Stage::Begin;
+        $this->driver->control(ProtectedTransactionDriver::START, $this->stage);
+
+        return null;
+    }
+
+    private function confirm(bool $active, Stage $stage): void
+    {
+        $this->stage = $stage;
+        [$session, $observedActivity] = $this->driver->inspect($stage);
+        if ($session !== $this->session) {
+            throw new MatchedMutationExecutionException('The matched mutation session or its settings could not be confirmed.', $stage);
+        }
+        if ($observedActivity !== $active) {
+            if ($this->host && !$observedActivity) {
+                $this->transaction = Transaction::HostLost;
+            }
+
+            throw new MatchedMutationExecutionException('The expected matched mutation transaction state could not be confirmed.', $stage);
+        }
+    }
+
+    private function finishOwned(bool $commit): void
+    {
+        $this->stage = $commit ? Stage::Commit : Stage::Rollback;
+        $this->driver->control(
+            $commit ? ProtectedTransactionDriver::COMMIT : ProtectedTransactionDriver::ROLLBACK,
+            $this->stage,
+        );
+        $this->transaction = $commit ? Transaction::Committed : Transaction::RolledBack;
+        if ($this->effect === Effect::Unknown) {
+            $this->effect = $commit ? Effect::Committed : Effect::RolledBack;
+        }
+        $this->confirm(active: false, stage: Stage::Confirmation);
+        $this->disposition = Disposition::IdleConfirmed;
+    }
+
+    private function releaseMatched(SavepointScope $scope): void
+    {
+        $this->stage = Stage::Release;
+        try {
+            $scope->releaseStrict();
+        } catch (Throwable $failure) {
+            $this->recover($scope, $failure);
+
+            throw $failure;
+        }
+
+        $this->confirm(active: true, stage: Stage::Confirmation);
+        $this->effect = Effect::PendingHost;
+        $this->confirmHostDisposition();
+    }
+
+    private function undoLocal(SavepointScope $scope): void
+    {
+        $this->stage = Stage::RollbackTo;
+        $scope->rollbackStrict();
+        if ($this->effect === Effect::Unknown) {
+            $this->effect = Effect::LocalUndone;
+        }
+        $this->confirm(active: true, stage: Stage::Confirmation);
+        $this->stage = Stage::Release;
+        $scope->releaseStrict();
+        $this->confirm(active: true, stage: Stage::Confirmation);
+        $this->confirmHostDisposition();
+    }
+
+    private function confirmHostDisposition(): void
+    {
+        $this->transaction = Transaction::HostActive;
+        $this->disposition = Disposition::HostActiveConfirmed;
+    }
+
+    /**
+     * Attempts a single bounded undo only after a fresh proof. The primary
+     * throwable and its diagnostics survive every cleanup failure.
+     */
+    private function recover(?SavepointScope $scope, Throwable $failure): void
+    {
+        $this->rememberFailure($failure);
+        if (!$this->driver->mayProbeAfter()) {
+            return;
+        }
+
+        try {
+            $this->confirm(active: true, stage: Stage::Probe);
+            if ($scope === null) {
+                $this->finishOwned(commit: false);
+            } else {
+                $this->undoLocal($scope);
+            }
+        } catch (Throwable) {
+            // Acknowledged effects are retained. Unconfirmed resources remain retired.
+        }
+    }
+
+    /** Only failures in a workload call, not a failed probe, can allow a new cleanup probe. */
+    private function failedDuringWorkload(): bool
+    {
+        return $this->stage === Stage::Read || $this->stage === Stage::Update;
+    }
+
+    private function rememberFailure(Throwable $failure): void
+    {
+        if ($this->failureStage === null) {
+            $this->failureStage = $this->stage;
+            [$this->sqlState, $this->driverCode] = $this->driver->evidenceFor($failure);
+        }
+    }
+}

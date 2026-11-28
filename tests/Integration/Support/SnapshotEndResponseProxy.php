@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+use Maatify\PhpPersistence\Tests\Integration\Support\MatchedTimeoutRelayFence;
+
+require_once __DIR__ . '/MatchedTimeoutRelayFence.php';
+
 /**
  * Test-only packet relay for transaction control. It can disconnect before a
  * command reaches the server or withhold the real server's acknowledgement.
@@ -37,11 +41,39 @@ function writePacketBytes($socket, string $bytes): void
     }
 }
 
+/** Attempts a genuine rival write with a bounded InnoDB lock wait. */
+function matchedChallengerTimedOut(string $host, string $port, string $sql): bool
+{
+    $writer = new PDO(
+        'mysql:host=' . $host . ';port=' . $port . ';dbname=' . getenv('PHP_PERSISTENCE_IT_DATABASE'),
+        (string) getenv('PHP_PERSISTENCE_IT_USER'),
+        (string) getenv('PHP_PERSISTENCE_IT_PASSWORD'),
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 4],
+    );
+    $writer->exec('SET SESSION innodb_lock_wait_timeout = 1');
+    try {
+        if ($writer->exec($sql) !== 1) {
+            throw new RuntimeException('The competing writer did not affect exactly one row.');
+        }
+    } catch (PDOException $error) {
+        if (($error->errorInfo[0] ?? null) !== 'HY000' || ($error->errorInfo[1] ?? null) !== 1205) {
+            throw $error;
+        }
+
+        return true;
+    }
+
+    return false;
+}
+
 $host = getenv('PHP_PERSISTENCE_IT_HOST');
 $port = getenv('PHP_PERSISTENCE_IT_PORT');
 $target = $argv[1] ?? '';
 $stage = $argv[2] ?? '';
 $fixtureTable = $argv[3] ?? '';
+$matchedKey = $argv[4] ?? '';
+$matchedAction = $argv[5] ?? '';
+$matchedMode = in_array($stage, ['matched-arrival', 'matched-contender', 'matched-timeout'], true);
 $b1Phases = ['precheck', 'park', 'shift', 'finalize', 'delete', 'compact', 'verify', 'undo'];
 $b1Fault = $stage === 'b1-invalid-statement' || $stage === 'b1-empty-update';
 if ($host === false || $port === false || !in_array($target, [
@@ -57,6 +89,7 @@ if ($host === false || $port === false || !in_array($target, [
     'SAVEPOINT maatify_wub22_proof',
     'ROLLBACK TO SAVEPOINT maatify_wub22_proof',
     'RELEASE SAVEPOINT maatify_wub22_proof',
+    'UPDATE',
 ], true) || !in_array($stage, [
     'after',
     'before',
@@ -68,9 +101,18 @@ if ($host === false || $port === false || !in_array($target, [
     'prequalification-no-sql',
     'b1-invalid-statement',
     'b1-empty-update',
+    'matched-arrival',
+    'matched-contender',
+    'matched-timeout',
 ], true)
     || ($b1Fault && !in_array($fixtureTable, $b1Phases, true))
     || ($stage === 'protected-tail-churn' && preg_match('/\Ait_ordering_scoped_[0-9a-f]{12}\z/', $fixtureTable) !== 1)
+    || ($matchedMode && (preg_match('/\Ait_[0-9a-f]{12}_matched\z/', $fixtureTable) !== 1
+        || !in_array($matchedKey, ['id', 'target_id'], true)))
+    || ($stage === 'matched-arrival' && (!in_array($target, ['ROLLBACK AND NO CHAIN NO RELEASE', 'ROLLBACK TO SAVEPOINT'], true)
+        || !in_array($matchedAction, ['', 'gap-open', 'gap-blocked'], true)))
+    || ($stage === 'matched-contender' && ($target !== 'UPDATE' || !in_array($matchedAction, ['update', 'delete'], true)))
+    || ($stage === 'matched-timeout' && $target !== 'ROLLBACK TO SAVEPOINT')
 ) {
     throw new InvalidArgumentException('Missing relay target.');
 }
@@ -100,21 +142,69 @@ try {
             $b1Updates = 0;
             $b1Delete = false;
             $tailReads = 0;
+            $matchedReadPrepared = false;
+            $matchedReadExecuted = false;
+            $matchedChallengeDone = false;
+            $timeoutFence = null;
             $targetPayload = "\x03" . $target;
             // mysqlnd pads native commit() and rollBack() with one trailing space.
             $nativeCompletion = $target === 'COMMIT' || $target === 'ROLLBACK';
             for (;;) {
                 $readable = [$client, $server];
+                if ($timeoutFence !== null) {
+                    $readable[] = STDIN;
+                }
                 $write = $except = null;
                 $ready = stream_select($readable, $write, $except, 10);
                 if ($ready === false || $ready === 0) {
                     throw new RuntimeException('The relay did not receive a ready peer.');
                 }
                 $peer = reset($readable);
+                if ($peer === STDIN) {
+                    if (fgets(STDIN) !== "CHECK\n" || $timeoutFence?->complete() !== true) {
+                        throw new RuntimeException('The real timeout must be followed only by the same-session proof of Host loss.');
+                    }
+                    echo "HOST LOSS CONFIRMED WITHOUT LATER SQL\n";
+                    fflush(STDOUT);
+                    break;
+                }
                 $header = readPacketBytes($peer, 4);
                 $length = ord($header[0]) | (ord($header[1]) << 8) | (ord($header[2]) << 16);
                 $sequence = ord($header[3]);
                 $payload = readPacketBytes($peer, $length);
+                if ($peer === $server && $sequence === 1) {
+                    $timeoutFence?->observeResponse($payload);
+                }
+                if ($peer === $client && $sequence === 0) {
+                    $timeoutFence?->acceptCommand($payload);
+                }
+                if ($matchedMode && $peer === $client && $sequence === 0) {
+                    if (str_starts_with($payload, "\x16SELECT ") && str_contains($payload, '.`' . $fixtureTable . '`')
+                        && str_ends_with($payload, 'WHERE `' . $matchedKey . '` = ? FOR UPDATE')) {
+                        $matchedReadPrepared = true;
+                    } elseif (str_starts_with($payload, "\x17") && $matchedReadPrepared) {
+                        $matchedReadExecuted = true;
+                    } elseif (str_starts_with($payload, "\x16UPDATE ") && str_contains($payload, '.`' . $fixtureTable . '`')) {
+                        if ($stage !== 'matched-contender' || !$matchedReadExecuted || $matchedChallengeDone) {
+                            throw new RuntimeException('Unexpected UPDATE for the matched-mutation fixture.');
+                        }
+                        // The synchronous native connection closed its successful locking read.
+                        // Do not forward the UPDATE prepare until a rival received a real 1205.
+                        $rivalSql = $matchedAction === 'delete'
+                            ? "DELETE FROM `$fixtureTable` WHERE id = 7"
+                            : "UPDATE `$fixtureTable` SET v = 42 WHERE id = 7";
+                        if (!matchedChallengerTimedOut($host, $port, $rivalSql)) {
+                            throw new RuntimeException('A rival wrote the target before the attempt dispatched its UPDATE.');
+                        }
+                        $matchedChallengeDone = true;
+                        echo "WRITER TIMED OUT BEFORE UPDATE\n";
+                        fflush(STDOUT);
+                    }
+                }
+                if ($stage === 'matched-timeout' && $timeoutFence === null && $peer === $server && $matchedReadExecuted
+                    && str_starts_with($payload, "\xff") && unpack('v', substr($payload, 1, 2)) === [1 => 1205]) {
+                    $timeoutFence = new MatchedTimeoutRelayFence();
+                }
                 if ($stage === 'prequalification-no-sql' && $peer === $client && $sequence === 0) {
                     if ($payload !== "\x01") {
                         throw new RuntimeException('The unqualified checkout sent a driver command.');
@@ -210,12 +300,32 @@ try {
                         || (in_array($target, ['SAVEPOINT', 'ROLLBACK TO SAVEPOINT', 'RELEASE SAVEPOINT'], true)
                             && preg_match('/\A' . preg_quote($targetPayload, '/') . ' maatify_persistence_sp_[0-9a-f]{32}\z/', $payload) === 1))
                 ) {
-                    if ($stage === 'before') {
+                    if ($stage === 'matched-arrival') {
+                        if (!$matchedReadExecuted || $matchedChallengeDone) {
+                            throw new RuntimeException('The fixture expected one native locking read before settlement.');
+                        }
+                        // Try the insertion on another session before forwarding the absence settlement.
+                        $row = $matchedAction === ''
+                            ? ($matchedKey === 'id' ? '7, 8, 20' : '8, 7, 20')
+                            : ($matchedKey === 'id' ? '7, 9, 22' : '8, 7, 22');
+                        $blocked = matchedChallengerTimedOut(
+                            $host,
+                            $port,
+                            "INSERT INTO `$fixtureTable` (id, target_id, v) VALUES ($row)",
+                        );
+                        if ($blocked !== ($matchedAction === 'gap-blocked')) {
+                            throw new RuntimeException('The real insert did not respect the fixture isolation level.');
+                        }
+                        $matchedChallengeDone = true;
+                        echo $blocked ? "INSERT TIMED OUT AFTER LOCKING READ\n" : "ARRIVAL AFTER LOCKING READ\n";
+                        fflush(STDOUT);
+                    } elseif ($stage === 'before') {
                         echo "COMMAND NOT FORWARDED\n";
                         fflush(STDOUT);
                         break;
+                    } else {
+                        $awaitingTargetResponse = true;
                     }
-                    $awaitingTargetResponse = true;
                 }
                 if ($peer === $server && $awaitingTargetResponse) {
                     if ($sequence !== 1 || !str_starts_with($payload, "\x00")) {

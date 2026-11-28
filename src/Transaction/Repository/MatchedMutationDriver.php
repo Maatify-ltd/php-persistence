@@ -1,0 +1,384 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Repository;
+
+use Closure;
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
+use PDO;
+use PDOException;
+use PDOStatement;
+use SensitiveParameter;
+use Throwable;
+
+/**
+ * Driver calls and lossless evidence capture for the matched mutation window.
+ *
+ * @internal
+ * @phpstan-type Session array{id: string, autocommit: int, version: string, sqlMode: string, foreignKeys: int, uniqueChecks: int, isolation: string, readOnly: int}
+ */
+final class MatchedMutationDriver
+{
+    private bool $cursorReleased = true;
+    private bool $transportUsable = true;
+    private ?Throwable $diagnosedFailure = null;
+    /** @var array{?string, ?int} */
+    private array $driverEvidence = [null, null];
+
+    public function __construct(#[SensitiveParameter] private readonly PDO $pdo) {}
+
+    /**
+     * Runs table-free probes and reads the driver state only after cursor release.
+     *
+     * @return array{Session, bool}
+     */
+    public function inspect(Stage $stage): array
+    {
+        $sql = 'SELECT CONNECTION_ID(), @@SESSION.autocommit, VERSION(), @@SESSION.sql_mode, '
+            . '@@SESSION.foreign_key_checks, @@SESSION.unique_checks';
+        $row = $this->queryOne($sql, $stage);
+        if (count($row) !== 6
+            || (!is_int($row[0]) && !is_string($row[0]))
+            || preg_match('/\A[1-9][0-9]*\z/', (string) $row[0]) !== 1
+            || !in_array($row[1], [0, '0', 1, '1'], true)
+            || !is_string($row[2])
+            || $row[2] === ''
+            || !is_string($row[3])
+            || !in_array($row[4], [0, '0', 1, '1'], true)
+            || !in_array($row[5], [0, '0', 1, '1'], true)
+        ) {
+            throw new MatchedMutationExecutionException('Unable to verify the matched mutation session.', $stage);
+        }
+
+        $isMariaDb = stripos($row[2], 'MariaDB') !== false;
+        $isolation = $this->queryOne(
+            $isMariaDb
+                ? 'SELECT @@SESSION.tx_isolation, @@SESSION.tx_read_only'
+                : 'SELECT @@SESSION.transaction_isolation, @@SESSION.transaction_read_only',
+            $stage,
+        );
+        if (count($isolation) !== 2
+            || !is_string($isolation[0])
+            || !in_array($isolation[1], [0, '0', 1, '1'], true)
+        ) {
+            throw new MatchedMutationExecutionException('Unable to verify the matched mutation transaction defaults.', $stage);
+        }
+
+        $session = [
+            'id' => (string) $row[0],
+            'autocommit' => (int) $row[1],
+            'version' => $row[2],
+            'sqlMode' => $row[3],
+            'foreignKeys' => (int) $row[4],
+            'uniqueChecks' => (int) $row[5],
+            'isolation' => $isolation[0],
+            'readOnly' => (int) $isolation[1],
+        ];
+
+        return [$session, $this->pdo->inTransaction()];
+    }
+
+    /** A local hint used only to distinguish a loss of Host activity after a fresh probe. */
+    public function activityHint(): bool
+    {
+        return $this->pdo->inTransaction();
+    }
+
+    /** Sends package-owned control SQL, recording driver evidence before any later call. */
+    public function control(string $sql, Stage $stage): void
+    {
+        if ($this->driverCall($this->pdo, fn(): int|false => $this->pdo->exec($sql)) === false) {
+            throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation transaction command was not acknowledged.');
+        }
+    }
+
+    /** Verifies one exact target, advances to EOF, and proves cursor release before returning. */
+    public function read(SafeMatchedMutationPlan $plan, int $key): bool
+    {
+        $sql = sprintf('SELECT `%s` FROM `%s`.`%s` WHERE `%s` = :key FOR UPDATE', $plan->keyColumn, $plan->schema, $plan->table, $plan->keyColumn);
+        $statement = $this->prepare($sql, Stage::Read);
+
+        return $this->withinCursor($statement, Stage::Read, function () use ($statement, $key): bool {
+            $this->bind($statement, ':key', $key, Stage::Read);
+            $this->execute($statement, Stage::Read);
+            $row = $this->fetch($statement, Stage::Read);
+            if ($row === false) {
+                return false;
+            }
+            if (count($row) !== 1 || ($row[0] !== $key && $row[0] !== (string) $key)) {
+                throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);
+            }
+            if ($this->fetch($statement, Stage::Read) !== false) {
+                throw new MatchedMutationExecutionException('The locking read returned more than one target.', Stage::Read);
+            }
+
+            return true;
+        });
+    }
+
+    /**
+     * Executes exactly one UPDATE of the already confirmed key.
+     *
+     * @param non-empty-array<string, int|string|bool|null> $assignments Prevalidated assignments.
+     * @param Closure(): void $beforeDispatch Marks the boundary between a known not-sent and a possibly applied UPDATE.
+     */
+    public function update(
+        SafeMatchedMutationPlan $plan,
+        int $key,
+        #[SensitiveParameter]
+        array $assignments,
+        Closure $beforeDispatch,
+    ): void {
+        $setParts = [];
+        $bindings = [];
+        foreach ($assignments as $column => $value) {
+            $placeholder = ':value' . count($bindings);
+            $setParts[] = sprintf('`%s` = %s', $column, $placeholder);
+            $bindings[$placeholder] = $value;
+        }
+        $sql = sprintf('UPDATE `%s`.`%s` SET %s WHERE `%s` = :key', $plan->schema, $plan->table, implode(', ', $setParts), $plan->keyColumn);
+        $statement = $this->prepare($sql, Stage::Update);
+        $this->withinCursor($statement, Stage::Update, function () use ($statement, $bindings, $key, $beforeDispatch): void {
+            foreach ($bindings as $parameter => $value) {
+                $this->bind($statement, $parameter, $value, Stage::Update);
+            }
+            $this->bind($statement, ':key', $key, Stage::Update);
+            $beforeDispatch();
+            $this->execute($statement, Stage::Update);
+            if (!in_array($statement->rowCount(), [0, 1], true)) {
+                throw new MatchedMutationExecutionException('The matched UPDATE returned an out-of-contract row count.', Stage::Update);
+            }
+        });
+    }
+
+    /** A closed cursor permits a cleanup probe unless the driver reported transport loss. */
+    public function mayProbeAfter(): bool
+    {
+        return $this->cursorReleased && $this->transportUsable;
+    }
+
+    /**
+     * Only discloses evidence captured for this exact failure.
+     *
+     * @return array{?string, ?int}
+     */
+    public function evidenceFor(Throwable $failure): array
+    {
+        return $failure === $this->diagnosedFailure ? $this->driverEvidence : [null, null];
+    }
+
+    /** @return list<mixed> */
+    private function queryOne(string $sql, Stage $stage): array
+    {
+        $statement = $this->driverCall($this->pdo, fn(): PDOStatement|false => $this->pdo->query($sql));
+        if ($statement === false) {
+            throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation session probe was not acknowledged.');
+        }
+
+        return $this->withinCursor($statement, $stage, function () use ($statement, $stage): array {
+            $row = $this->fetch($statement, $stage);
+            if ($row === false || $this->fetch($statement, $stage) !== false) {
+                throw new MatchedMutationExecutionException('The matched mutation session probe returned an invalid result.', $stage);
+            }
+
+            return $row;
+        });
+    }
+
+    private function prepare(string $sql, Stage $stage): PDOStatement
+    {
+        $statement = $this->driverCall($this->pdo, fn(): PDOStatement|false => $this->pdo->prepare($sql));
+        if ($statement === false) {
+            throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation statement could not be prepared.');
+        }
+
+        return $statement;
+    }
+
+    private function bind(
+        #[SensitiveParameter]
+        PDOStatement $statement,
+        string $parameter,
+        #[SensitiveParameter]
+        int|string|bool|null $value,
+        Stage $stage,
+    ): void {
+        $type = match (true) {
+            is_int($value) => PDO::PARAM_INT,
+            is_string($value) => PDO::PARAM_STR,
+            is_bool($value) => PDO::PARAM_BOOL,
+            $value === null => PDO::PARAM_NULL,
+        };
+
+        if (!$this->driverCall($statement, static fn(): bool => $statement->bindValue($parameter, $value, $type))) {
+            throw $this->unacknowledged($statement, $stage, 'The matched mutation parameter could not be bound.');
+        }
+    }
+
+    private function execute(#[SensitiveParameter] PDOStatement $statement, Stage $stage): void
+    {
+        if (!$this->driverCall($statement, static fn(): bool => $statement->execute())) {
+            throw $this->unacknowledged($statement, $stage, 'The matched mutation statement was not acknowledged.');
+        }
+    }
+
+    /** @return list<mixed>|false */
+    private function fetch(#[SensitiveParameter] PDOStatement $statement, Stage $stage): array|false
+    {
+        $row = $this->driverCall($statement, static fn(): mixed => $statement->fetch(PDO::FETCH_NUM));
+        if ($row === false) {
+            if ($statement->errorCode() !== '00000') {
+                throw $this->unacknowledged($statement, $stage, 'The matched mutation cursor did not reach confirmed EOF.');
+            }
+
+            return false;
+        }
+
+        return $row;
+    }
+
+    /**
+     * Proves cursor release without replacing an earlier execution failure.
+     *
+     * @template T
+     * @param Closure(): T $operation
+     * @return T
+     */
+    private function withinCursor(
+        #[SensitiveParameter]
+        PDOStatement $statement,
+        Stage $stage,
+        #[SensitiveParameter]
+        Closure $operation,
+    ): mixed {
+        $this->cursorReleased = false;
+        $first = null;
+
+        try {
+            return $operation();
+        } catch (Throwable $failure) {
+            $first = $failure;
+
+            throw $failure;
+        } finally {
+            if ($this->transportUsable) {
+                try {
+                    if (!$this->driverCall($statement, static fn(): bool => $statement->closeCursor())) {
+                        throw $this->unacknowledged($statement, $stage, 'The matched mutation cursor could not be released.');
+                    }
+                    $this->cursorReleased = true;
+                } catch (Throwable $failure) {
+                    if ($first === null) {
+                        throw $failure;
+                    }
+                }
+            }
+        }
+    }
+
+    /** @param array{?string, ?int} $evidence */
+    private function noteTransportEvidence(array $evidence): void
+    {
+        [$sqlState, $driverCode] = $evidence;
+        if (($sqlState !== null && str_starts_with($sqlState, '08'))
+            || in_array($driverCode, [2002, 2003, 2006, 2013, 2014, 2055, 4031], true)
+        ) {
+            $this->transportUsable = false;
+        }
+    }
+
+    private function driverThrowsExceptions(): bool
+    {
+        try {
+            return $this->pdo->getAttribute(PDO::ATTR_ERRMODE) === PDO::ERRMODE_EXCEPTION;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Preserves thrown PDO diagnostics only in exception mode and when they match the emitting handle.
+     *
+     * @template T
+     * @param Closure(): T $call
+     * @return T
+     */
+    private function driverCall(
+        #[SensitiveParameter]
+        PDO|PDOStatement $handle,
+        #[SensitiveParameter]
+        Closure $call,
+    ): mixed {
+        try {
+            return $call();
+        } catch (Throwable $failure) {
+            // Even a Host warning handler can interrupt a driver call that lost its transport.
+            $evidence = $this->readEvidence($handle);
+            $this->noteTransportEvidence($evidence);
+            if ($failure instanceof PDOException
+                && $this->driverThrowsExceptions()
+                && $evidence !== [null, null]
+                && $evidence === self::sanitizeEvidence($failure->errorInfo ?? [])
+            ) {
+                $this->recordEvidence($failure, $evidence);
+            }
+
+            throw $failure;
+        }
+    }
+
+    private function unacknowledged(
+        #[SensitiveParameter]
+        PDO|PDOStatement $handle,
+        Stage $stage,
+        string $message,
+    ): MatchedMutationExecutionException {
+        $evidence = $this->readEvidence($handle);
+        $this->noteTransportEvidence($evidence);
+        $exception = new MatchedMutationExecutionException($message, $stage, ...$evidence);
+        $this->recordEvidence($exception, $evidence);
+
+        return $exception;
+    }
+
+    /** @return array{?string, ?int} */
+    private function readEvidence(#[SensitiveParameter] PDO|PDOStatement $handle): array
+    {
+        try {
+            return self::sanitizeEvidence($handle->errorInfo());
+        } catch (Throwable) {
+            // Diagnostic acquisition must not hide the first failure.
+            return [null, null];
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed> $info
+     * @return array{?string, ?int}
+     */
+    private static function sanitizeEvidence(#[SensitiveParameter] array $info): array
+    {
+        $state = $info[0] ?? null;
+        if (!is_string($state) || $state === '00000' || preg_match('/\A[0-9A-Z]{5}\z/', $state) !== 1) {
+            return [null, null];
+        }
+        $code = $info[1] ?? null;
+        if (is_string($code) && (string) (int) $code === $code) {
+            $code = (int) $code;
+        }
+
+        return [$state, is_int($code) ? $code : null];
+    }
+
+    /** @param array{?string, ?int} $evidence */
+    private function recordEvidence(Throwable $failure, array $evidence): void
+    {
+        if ($this->diagnosedFailure === null) {
+            $this->diagnosedFailure = $failure;
+            $this->driverEvidence = $evidence;
+        }
+    }
+}
