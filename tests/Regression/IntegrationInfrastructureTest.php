@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Tests\Regression;
 
+use Maatify\PhpPersistence\Tests\Support\Release\StableReleasePresentationFixture;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -325,30 +326,35 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringContainsString('echo "$RESULTS" | jq -e \'all(.[]; .result == "success")\' > /dev/null', $gate);
     }
 
-    public function testReleaseArtifactGateVerifiesTheStableHeadAndHistoricalRcTag(): void
+    public function testReleaseArtifactGateVerifiesBothPublishedTags(): void
     {
         $workflow = self::read('.github/workflows/ci.yml');
         [, $following] = array_pad(explode("\n  release-artifact:\n", $workflow, 2), 2, '');
         [$job] = explode("\n  exploratory:\n", $following, 2);
-        $verificationSteps = explode('          ref: refs/tags/v1.0.0-rc.2', $job, 2);
-        self::assertCount(2, $verificationSteps);
-        [$candidate, $historical] = $verificationSteps;
-        $head = '${{ github.event.pull_request.head.sha || github.sha }}';
-        $headCheck = 'test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"';
+        $verificationSteps = explode('      - uses: actions/checkout@', $job);
+        self::assertCount(3, $verificationSteps);
+        [, $stable, $historical] = $verificationSteps;
+        $headCheck = '          test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"';
 
-        self::assertStringContainsString('ref: ' . $head, $candidate);
-        self::assertStringContainsString('ARTIFACT_SHA: ' . $head, $candidate);
-        self::assertStringContainsString('set -euo pipefail', $candidate);
-        self::assertStringContainsString($headCheck, $candidate);
-        self::assertStringContainsString('composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"', $candidate);
-        self::assertStringNotContainsString('working-directory: published-rc2', $candidate);
-        self::assertStringContainsString('path: published-rc2', $historical);
-        self::assertStringContainsString('working-directory: published-rc2', $historical);
-        self::assertStringContainsString('ARTIFACT_SHA: 71dc61548e48fd053376db69149a00bc87069b70', $historical);
+        self::assertStringContainsString("          ref: refs/tags/v1.0.0\n", $stable);
+        self::assertStringContainsString("          persist-credentials: false\n", $stable);
+        self::assertStringContainsString("          ARTIFACT_SHA: c6aeab8863aa34a43387d0698c42e50841cfa263\n", $stable);
+        self::assertStringContainsString('set -euo pipefail', $stable);
+        self::assertStringContainsString(
+            $headCheck . "\n" . '          composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"' . "\n",
+            $stable,
+        );
+        self::assertStringNotContainsString('working-directory:', $stable);
+        self::assertStringContainsString("          ref: refs/tags/v1.0.0-rc.2\n", $historical);
+        self::assertStringContainsString("          persist-credentials: false\n", $historical);
+        self::assertStringContainsString("          path: published-rc2\n", $historical);
+        self::assertStringContainsString("        working-directory: published-rc2\n", $historical);
+        self::assertStringContainsString("          ARTIFACT_SHA: 71dc61548e48fd053376db69149a00bc87069b70\n", $historical);
         self::assertStringContainsString('set -euo pipefail', $historical);
-        self::assertStringContainsString($headCheck, $historical);
-        self::assertStringContainsString('composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"', $historical);
-        self::assertSame(2, substr_count($job, 'persist-credentials: false'));
+        self::assertStringContainsString(
+            $headCheck . "\n" . '          composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"' . "\n",
+            $historical,
+        );
         self::assertStringContainsString('"release:verify": "@php scripts/release-artifact.php"', self::read('composer.json'));
     }
 
@@ -450,7 +456,31 @@ final class IntegrationInfrastructureTest extends TestCase
         yield 'matching but stale presentation' => [
             ['README.md' => 'Old release identity.'],
             ['README.md' => 'Old release identity.'],
-            'Archived README is missing the exact Stable target',
+            'Archived README is missing the exact Stable target or its conditional install command',
+        ];
+        $datedChangelog = [
+            'CHANGELOG.md' => str_replace(
+                '## [1.0.0]',
+                '## [1.0.0] - 2026-11-28',
+                StableReleasePresentationFixture::DOCUMENTS['CHANGELOG.md'],
+            ),
+        ];
+        yield 'matching but dated changelog' => [
+            $datedChangelog,
+            $datedChangelog,
+            'Archived CHANGELOG must allocate the release to one exact, undated target heading',
+        ];
+        $activeSecuritySupport = [
+            'SECURITY.md' => str_replace(
+                'No Stable support line was established during release preparation.',
+                'The actively supported line is Stable `1.x`.',
+                StableReleasePresentationFixture::DOCUMENTS['SECURITY.md'],
+            ),
+        ];
+        yield 'matching but active Stable support' => [
+            $activeSecuritySupport,
+            $activeSecuritySupport,
+            'Archived SECURITY is missing the Stable target or preparation support status',
         ];
     }
 
@@ -469,7 +499,7 @@ final class IntegrationInfrastructureTest extends TestCase
         $runtime = 'src/PavFixture.php';
         $files = [$runtime => '<?php'];
         foreach (RELEASE_FILES as $relative) {
-            $files[$relative] = self::read($relative);
+            $files[$relative] = StableReleasePresentationFixture::DOCUMENTS[$relative] ?? self::read($relative);
         }
 
         try {
@@ -488,7 +518,7 @@ final class IntegrationInfrastructureTest extends TestCase
 
             if ($expectedError !== null) {
                 $this->expectException(RuntimeException::class);
-                $this->expectExceptionMessage($expectedError);
+                $this->expectExceptionMessageMatches('/\A' . preg_quote($expectedError, '/') . '\z/');
             }
             $actual = publishedContents($workspace . '/qualified', $workspace . '/installed', [$runtime]);
             $expected = array_map(static fn(string $contents): string => hash('sha256', $contents), $files);

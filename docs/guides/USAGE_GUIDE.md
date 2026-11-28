@@ -2,7 +2,7 @@
 
 Consumer-facing integration guidance for `maatify/php-persistence`. This guide explains how to use the three capabilities; it does not define a technical contract of its own — every normative rule here is a presentation of what [PHP_PERSISTENCE_PACKAGE_REFERENCE.md](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md) already defines. Where the two disagree, the Package Reference governs.
 
-This guide covers the Stable `1.0.0` target. Follow the [installation instructions](../../README.md#installation) after publication or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
+This guide covers Stable `1.0.0`. [Install the published release](../../README.md#installation) or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
 
 ## Before you start
 

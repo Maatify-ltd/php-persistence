@@ -1,6 +1,6 @@
 # PHP Persistence
 
-> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. This artifact targets Stable 1.0.0. The README records the publication state during release preparation and the exact installation command.
+> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README lists the published release and its installation command.
 
 This map is for package consumers. Use the Package Reference for the public runtime contract and the guide and examples for usage. Repository workflow and governance are documented separately for contributors in CONTRIBUTING.md.
 
@@ -15,5 +15,5 @@ This map is for package consumers. Use the Package Reference for the public runt
 
 ## Release and support
 
-- [CHANGELOG.md](CHANGELOG.md): changes allocated to the exact release target and earlier release history.
+- [CHANGELOG.md](CHANGELOG.md): published release history and changes by version.
 - [SECURITY.md](SECURITY.md): supported state and the vulnerability-reporting channel.
