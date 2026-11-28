@@ -1,6 +1,6 @@
 # PHP Persistence Package Reference
 
-This is the public runtime contract for the Stable `1.0.0` target of `maatify/php-persistence`. For publication and installation, see the [README](README.md#release-artifact). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
+This is the public runtime contract for Stable `1.0.0` of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
 This document is the single canonical Package Reference required by the pinned [Package Building Standard](docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md) §3. It owns the stable public Runtime API inventory, behavior and exception guarantees, and package boundaries. It supersedes [docs/architecture/CONTRACT_MATRIX.md](docs/architecture/CONTRACT_MATRIX.md) and [docs/architecture/BEHAVIOR_CONTRACT.md](docs/architecture/BEHAVIOR_CONTRACT.md) as the *current* public-contract surface; those documents remain as dated design/evidence records (legacy mapping and the test evidence recorded per behavior) and are not a second competing contract.
 

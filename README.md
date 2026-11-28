@@ -8,7 +8,8 @@
   <img alt="Maatify.dev" src="https://www.maatify.dev/company-profile/maatify_logo_dark.svg">
 </picture>
 
-[![Artifact target 1.0.0](https://img.shields.io/badge/Artifact-1.0.0%20Stable%20target-blue)](#release-artifact)
+[![Status: Stable](https://img.shields.io/badge/Status-Stable-blue)](CHANGELOG.md)
+[![Latest Stable version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-blue)](https://packagist.org/packages/maatify/php-persistence#v1.0.0)
 [![PHP](https://img.shields.io/badge/PHP-8.4.27%20minimum-8892BF)](composer.json)
 [![License](https://img.shields.io/badge/License-Proprietary-green)](LICENSE)
 [![PHPStan](https://img.shields.io/badge/PHPStan-Level%20Max-brightgreen)](README.md#quality-status)
@@ -17,6 +18,7 @@
 [![Monthly downloads](https://img.shields.io/packagist/dm/maatify/php-persistence)](https://packagist.org/packages/maatify/php-persistence/stats)
 [![Total downloads](https://img.shields.io/packagist/dt/maatify/php-persistence)](https://packagist.org/packages/maatify/php-persistence/stats)
 [![Maatify Ecosystem](https://img.shields.io/badge/Maatify-Ecosystem-blueviolet)](https://github.com/Maatify-ltd)
+[![Install with Composer](https://img.shields.io/badge/Install-Composer-885630)](#installation)
 
 [![Usage Guide](https://img.shields.io/badge/Docs-Usage_Guide-blue)](docs/guides/USAGE_GUIDE.md)
 [![Examples](https://img.shields.io/badge/Docs-Examples-blue)](examples/)
@@ -35,23 +37,9 @@ Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB
 
 `maatify/php-persistence` is a small, direct-PDO toolkit with three independent capabilities over a **caller-supplied** `PDO` connection: running callbacks inside a transaction or a caller's savepoint (with optional bounded deadlock replay), parameterized whitelist-sorted bounded pagination, and locking next-position/move operations for integer display-order columns. It is developed as a separate package from the earlier, published `maatify/persistence` ([coexistence rules](docs/decisions/DEC-005-coexistence-with-legacy-package.md)), not a drop-in replacement.
 
-## Published release snapshot
-
-[![Release Candidate status on 2026-11-27](https://img.shields.io/badge/Status%20at%202026--11--27-Release%20Candidate-orange)](https://packagist.org/packages/maatify/php-persistence#v1.0.0-rc.2)
-
-On 2026-11-27, the most recent published version was Release Candidate `1.0.0-rc.2`. See the [Packagist version](https://packagist.org/packages/maatify/php-persistence#v1.0.0-rc.2) and the [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0-rc.2).
-
-```bash
-composer require maatify/php-persistence:1.0.0-rc.2
-```
-
-Follow the [RC.2 usage guide](docs/guides/USAGE_GUIDE.md#run-the-published-rc2-examples-from-a-clean-install) for this version. See [Packagist](https://packagist.org/packages/maatify/php-persistence) for current availability.
-
 ## Release artifact
 
-This release artifact targets Stable `1.0.0`.
-
-The target had not yet been published on 2026-11-27.
+Stable `1.0.0` is available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0). See the [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0) for release notes and the tagged source.
 
 ## Key Features
 
@@ -72,7 +60,7 @@ The Composer constraint permits forward installation within PHP 8. The [CI matri
 
 ## Installation
 
-The following command resolves after this exact version is published on Packagist.
+Install Stable `1.0.0` from Packagist.
 
 ```bash
 composer require maatify/php-persistence:1.0.0

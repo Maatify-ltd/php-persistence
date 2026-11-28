@@ -252,13 +252,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: refs/tags/v1.0.0
       - uses: ./.github/actions/setup-php-composer
         with:
           php-version: "8.4"
-      - name: Verify the Stable 1.0.0 target archive
+      - name: Verify the published Stable 1.0.0 archive with its tagged verifier
         env:
-          ARTIFACT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          ARTIFACT_SHA: c6aeab8863aa34a43387d0698c42e50841cfa263
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"

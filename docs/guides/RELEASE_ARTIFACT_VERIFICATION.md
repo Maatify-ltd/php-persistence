@@ -2,19 +2,20 @@
 
 ## Verify the Stable 1.0.0 target
 
-Run the repository command from a Git checkout at the committed source you intend to verify. It requires Git, tar, PHP, and Composer. Compare the printed commit and tree with the intended PR head or `main` SHA.
+[`maatify/php-persistence:1.0.0`](https://packagist.org/packages/maatify/php-persistence#v1.0.0) was published from the qualified commit tagged [`v1.0.0`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0). Run the archive check from a separate Git checkout at that tag with Git, tar, PHP, and Composer available.
 
 ```sh
-ARTIFACT_SHA="$(git rev-parse HEAD)"
+QUALIFIED_SHA=c6aeab8863aa34a43387d0698c42e50841cfa263
+test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
 git rev-parse HEAD 'HEAD^{tree}'
-composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"
+composer release:verify -- --target=1.0.0 --sha="$QUALIFIED_SHA"
 ```
 
 The verifier accepts only the exact `1.0.0` target and a full commit SHA. It checks the selected commit in an isolated checkout and produces independent Git and Composer archives. For each archive it checks required consumer files and examples, the full runtime source, exclusions for repository-only and sensitive paths, and byte equality against the selected commit. The verifier checks Composer identity and production PSR-4 autoloading, exact target and installation markers in the README, the undated CHANGELOG target heading, and the SECURITY lifecycle and support markers. The output records package target, commit, tree, sorted file inventories, SHA-256 hashes, and the verification result. The temporary workspace is removed when verification ends.
 
 Structural checks cover archive paths and private key markers. The release review verifies claims and their context, the allocation of CHANGELOG entries and any remaining unreleased changes, support semantics, local links, and archive contents for sensitive data.
 
-The required CI job checks out the PR head or pushed SHA, verifies HEAD against that SHA, and invokes the same command for `1.0.0`. Qualification requires evidence on the actual `main` candidate SHA. A passing PR run verifies its own source and archives.
+The required CI job checks out `v1.0.0`, confirms the qualified commit, and runs its tagged verifier. For a future release, run Release Artifact Verification for the new exact target on its actual `main` candidate SHA.
 
 ## Verify the historical RC.2 archive
 
@@ -34,7 +35,7 @@ Before requesting publication authorization, record `maatify/php-persistence`, t
 
 ## Published Artifact Verification
 
-Run this command after Packagist publishes the exact Stable `1.0.0` version. Use a Git checkout containing `v1.0.0` and set `QUALIFIED_SHA` to the full qualified commit recorded in the release evidence.
+To verify the published Stable `1.0.0` distribution, run this command from the separate `v1.0.0` checkout with the same `QUALIFIED_SHA` defined above.
 
 ```sh
 composer release:verify-published -- --target=1.0.0 --sha="$QUALIFIED_SHA"
