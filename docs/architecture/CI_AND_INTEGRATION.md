@@ -66,6 +66,18 @@ The required Integration step gives Composer 1560 seconds so the runner's 1500-s
 
 Options: `--cell=<key>` (or `PP_DB_CELL`), `--fresh-runs=<n>` independent lifecycles from a fresh service, `--suite-passes=<n>` suite executions per lifecycle. A cell that is not in the matrix is rejected; there is no free-form image, `latest` or floating tag. Exit status: `0` success, `1` test failure, `2` invalid usage or configuration, `3` infrastructure failure (missing prerequisite, unhealthy service, identity mismatch, teardown residue). Nothing is skipped silently: a missing prerequisite or a missing `PHP_PERSISTENCE_IT_*` variable fails.
 
+To verify Safe Matched Mutation after server error `1205`, run the focused test on each startup policy using the pinned Integration image and a fresh disposable Compose project for every invocation.
+
+```bash
+for cell in mysql-8.4.13 mariadb-12.3.3; do
+    for mode in OFF ON; do
+        php tests/Integration/Support/verify-matched-mutation-timeout.php "$cell" "$mode" || exit
+    done
+done
+```
+
+The fixture verifies the server version and actual global setting, performs the test against a real lock conflict, and verifies zero database residue and teardown. The regular Integration matrix keeps its server defaults.
+
 The PHP runner stays on the host PHP so the PHP matrix is truthful; only the database runs in Docker. Credentials are random per run, scoped to a disposable service and never reused. Baseline CI needs no repository secrets.
 
 ### Database worker ownership and fixture cleanup

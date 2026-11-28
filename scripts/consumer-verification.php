@@ -188,7 +188,14 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         }
     }
 
-    foreach (['keyset-api.php', 'host-snapshot-api.php', 'protected-transaction-api.php', 'safe-matched-mutation-api.php'] as $publicApiScenario) {
+    $publicApiScenarios = [
+        'keyset-api.php',
+        'host-snapshot-api.php',
+        'protected-transaction-api.php',
+        'safe-matched-mutation-api.php',
+        'safe-matched-mutation-contention.php',
+    ];
+    foreach ($publicApiScenarios as $publicApiScenario) {
         $status = passthrough([PHP_BINARY, $directory . '/' . $publicApiScenario], $environment, $directory, boxed(120), databaseWork: true);
         if ($status !== 0) {
             return $status;

@@ -16,7 +16,7 @@ final readonly class MatchedMutationSettlementDTO implements JsonSerializable
     /**
      * @param MatchedMutationOperationOutcomeEnum $operationOutcome Confirmed effect of this operation or the absence of evidence.
      * @param MatchedMutationTransactionOutcomeEnum $transactionOutcome Evidence about the whole transaction independently of the operation.
-     * @param MatchedMutationDispositionEnum $disposition Authority to continue using the PDO resource after this attempt.
+     * @param MatchedMutationDispositionEnum $disposition Evidence about this PDO resource at the end of this attempt. It cannot authorize separate work.
      * @param ?MatchedMutationFailureStageEnum $failureStage First failed stage, or null on a normal return.
      * @param ?string $sqlState SQLSTATE from the first failure when captured from the driver.
      * @param ?int $driverCode Numeric driver code from the first failure when available.

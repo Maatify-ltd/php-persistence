@@ -56,22 +56,31 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         parent::tearDown();
     }
 
-    /** @return iterable<string, array{string, Ownership}> */
+    /** @return iterable<string, array{string, Ownership, bool}> */
     public static function raceCases(): iterable
     {
         foreach (['id', 'target_id'] as $key) {
             foreach (Ownership::cases() as $ownership) {
-                yield $key . '/' . $ownership->name => [$key, $ownership];
+                foreach ([false, true] as $foundRows) {
+                    yield $key . '/' . $ownership->name . '/' . (int) $foundRows => [$key, $ownership, $foundRows];
+                }
             }
         }
     }
 
     #[DataProvider('raceCases')]
-    public function testArrivalBetweenAbsenceAndSettlementDoesNotBecomeAFalseMatch(string $key, Ownership $ownership): void
-    {
+    public function testArrivalBetweenAbsenceAndSettlementDoesNotBecomeAFalseMatch(
+        string $key,
+        Ownership $ownership,
+        bool $foundRows,
+    ): void {
         // RED control: the former UPDATE then read turns a newly inserted
         // row into a false success even though its business value stayed 20.
-        $legacy = $this->eligibleConnection();
+        $legacy = $this->eligibleConnection(foundRows: $foundRows);
+        $row = $key === 'id' ? '7, 8, 20' : '8, 7, 20';
+        self::assertSame(1, $this->observer->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES ($row)"));
+        self::assertSame((int) $foundRows, $legacy->exec("UPDATE {$this->quotedTable()} SET v = 20 WHERE {$key} = 7"));
+        self::assertSame(1, $this->observer->exec("DELETE FROM {$this->quotedTable()}"));
         if ($ownership === Ownership::JoinHost) {
             self::assertTrue($legacy->beginTransaction());
         }
@@ -81,8 +90,7 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
             self::assertTrue($update->execute());
             self::assertSame(0, $update->rowCount());
             self::assertTrue($update->closeCursor());
-            $values = $key === 'id' ? '7, 8, 20' : '8, 7, 20';
-            self::assertSame(1, $this->observer->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES ($values)"));
+            self::assertSame(1, $this->observer->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES ($row)"));
             $exists = $legacy->query("SELECT {$key} FROM {$this->quotedTable()} WHERE {$key} = 7 FOR UPDATE");
             self::assertInstanceOf(PDOStatement::class, $exists);
             self::assertNotFalse($exists->fetchColumn(), 'RED: the old predicate now misreports a match.');
@@ -101,7 +109,7 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         $relay = $this->relay($control, 'matched-arrival', $this->table, $key);
         $pdo = null;
         try {
-            $pdo = $this->relayConnection($relay);
+            $pdo = $this->relayConnection($relay, foundRows: $foundRows);
             if ($ownership === Ownership::JoinHost) {
                 self::assertTrue($pdo->beginTransaction());
             }
@@ -123,6 +131,174 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         } finally {
             $pdo = null;
             $relay->stop();
+        }
+    }
+
+    /** @return iterable<string, array{string, bool, Ownership}> */
+    public static function lockingReadChallengers(): iterable
+    {
+        yield 'primary update before owned commit' => ['id', false, Ownership::Owned];
+        yield 'secondary delete before owned commit' => ['target_id', true, Ownership::Owned];
+        yield 'primary delete through Host release' => ['id', true, Ownership::JoinHost];
+        yield 'secondary update through Host release' => ['target_id', false, Ownership::JoinHost];
+    }
+
+    #[DataProvider('lockingReadChallengers')]
+    public function testLockingReadExcludesAWriterBeforeTheAttemptUpdates(string $key, bool $delete, Ownership $ownership): void
+    {
+        $this->seedExisting();
+        $relay = $this->relay('UPDATE', 'matched-contender', $this->table, $key, $delete ? 'delete' : 'update');
+        $pdo = null;
+        try {
+            $pdo = $this->relayConnection($relay);
+            $joined = $ownership === Ownership::JoinHost;
+            if ($joined) {
+                self::assertTrue($pdo->beginTransaction());
+            }
+            $attempt = new PdoSafeMatchedMutationAttempt();
+            self::assertTrue($attempt->run($pdo, $this->plan($key), $key === 'id' ? 7 : 8, ['v' => 99], $ownership));
+            self::assertSame('WRITER TIMED OUT BEFORE UPDATE', $relay->readLine(10.0));
+            self::assertSame($joined, $pdo->inTransaction());
+            $this->assertReceipt(
+                $attempt,
+                $joined ? Effect::PendingHost : Effect::Committed,
+                $joined ? Transaction::HostActive : Transaction::Committed,
+                $joined ? Disposition::HostActiveConfirmed : Disposition::IdleConfirmed,
+            );
+
+            $writer = $this->connect();
+            $writer->exec('SET SESSION innodb_lock_wait_timeout = 1');
+            $sql = $delete
+                ? "DELETE FROM {$this->quotedTable()} WHERE id = 7"
+                : "UPDATE {$this->quotedTable()} SET v = 42 WHERE id = 7";
+            if ($joined) {
+                self::assertSame('20', $this->value('id', 7));
+                self::assertSame('99', $this->valueOn($pdo, 'id', 7));
+                $error = self::failureOf(fn() => $writer->exec($sql));
+                self::assertSame(1205, self::driverCode($error));
+                self::assertTrue($pdo->commit());
+            }
+            self::assertSame('99', $this->value('id', 7));
+            self::assertSame(1, $writer->exec($sql), 'The rival can write after the transaction ends.');
+            self::assertSame($delete ? '' : '42', $this->value('id', 7));
+            self::assertSame('21', $this->value('id', 8));
+        } finally {
+            $pdo = null;
+            $relay->stop();
+        }
+    }
+
+    /** @return iterable<string, array{string, Ownership, string}> */
+    public static function missingGapCases(): iterable
+    {
+        foreach (['id', 'target_id'] as $key) {
+            foreach (Ownership::cases() as $ownership) {
+                foreach (['READ COMMITTED', 'REPEATABLE READ'] as $isolation) {
+                    yield $key . '/' . $ownership->name . '/' . $isolation => [$key, $ownership, $isolation];
+                }
+            }
+        }
+    }
+
+    #[DataProvider('missingGapCases')]
+    public function testMissingGapFollowsTheIsolationAndNativeSavepointLifetime(
+        string $key,
+        Ownership $ownership,
+        string $isolation,
+    ): void {
+        self::assertSame(2, $this->observer->exec(
+            "INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES (5, 8, 20), (10, 10, 21)",
+        ));
+        $writer = $this->connect();
+        $writer->exec('SET SESSION innodb_lock_wait_timeout = 1');
+        $row = $key === 'id' ? '7, 9, 22' : '8, 7, 22';
+        $sql = "INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES ($row)";
+        $marker = "SELECT v FROM {$this->quotedParent()} WHERE id = 11";
+        $joined = $ownership === Ownership::JoinHost;
+        $repeatableRead = $isolation === 'REPEATABLE READ';
+        $retainedAfterUndo = $repeatableRead && $joined && $this->nativeGapRetainedAfterSavepointUndo($writer, $key, $sql);
+        $target = $joined ? 'ROLLBACK TO SAVEPOINT' : 'ROLLBACK AND NO CHAIN NO RELEASE';
+        $relay = $this->relay($target, 'matched-arrival', $this->table, $key, $repeatableRead ? 'gap-blocked' : 'gap-open');
+        $pdo = null;
+        try {
+            $pdo = $this->relayConnection($relay, isolation: $isolation);
+            if ($joined) {
+                self::assertTrue($pdo->beginTransaction());
+                self::assertSame(1, $pdo->exec("INSERT INTO {$this->quotedParent()} (id, v) VALUES (11, 90)"));
+            }
+            $attempt = new PdoSafeMatchedMutationAttempt();
+            self::assertFalse($attempt->run($pdo, $this->plan($key), 7, ['v' => 99], $ownership));
+            self::assertSame(
+                $repeatableRead ? 'INSERT TIMED OUT AFTER LOCKING READ' : 'ARRIVAL AFTER LOCKING READ',
+                $relay->readLine(10.0),
+            );
+            self::assertSame($joined, $pdo->inTransaction());
+            $this->assertReceipt(
+                $attempt,
+                Effect::NoMatch,
+                $joined ? Transaction::HostActive : Transaction::RolledBack,
+                $joined ? Disposition::HostActiveConfirmed : Disposition::IdleConfirmed,
+            );
+
+            self::assertSame($repeatableRead ? '' : '22', $this->value($key, 7));
+            if ($retainedAfterUndo) {
+                $error = self::failureOf(fn() => $writer->exec($sql));
+                self::assertSame('HY000', self::sqlState($error));
+                self::assertSame(1205, self::driverCode($error));
+            } elseif ($repeatableRead) {
+                self::assertSame(1, $writer->exec($sql));
+            }
+            if ($joined) {
+                self::assertSame('90', $this->scalar($pdo, $marker));
+                self::assertSame('', $this->scalar($this->observer, $marker));
+                self::assertTrue($pdo->commit());
+                self::assertSame('90', $this->scalar($this->observer, $marker));
+            }
+            if ($retainedAfterUndo) {
+                self::assertSame(1, $writer->exec($sql));
+            }
+            self::assertSame('22', $this->value($key, 7));
+        } finally {
+            $pdo = null;
+            $relay->stop();
+        }
+    }
+
+    /**
+     * Measures post-savepoint retention on the same engine and index. The
+     * contract requires the pre-settlement gap but leaves later lock release
+     * to InnoDB, so compare against real local undo without the package.
+     */
+    private function nativeGapRetainedAfterSavepointUndo(PDO $writer, string $key, string $insert): bool
+    {
+        $native = $this->eligibleConnection(isolation: 'REPEATABLE READ');
+        self::assertTrue($native->beginTransaction());
+        try {
+            self::assertSame(1, $native->exec("INSERT INTO {$this->quotedParent()} (id, v) VALUES (11, 90)"));
+            self::assertSame(0, $native->exec('SAVEPOINT gap_control'));
+            $read = $native->prepare("SELECT `$key` FROM {$this->quotedTable()} WHERE `$key` = :key FOR UPDATE");
+            self::assertInstanceOf(PDOStatement::class, $read);
+            self::assertTrue($read->bindValue(':key', 7, PDO::PARAM_INT));
+            self::assertTrue($read->execute());
+            self::assertFalse($read->fetchColumn());
+            self::assertSame('00000', $read->errorCode());
+            self::assertTrue($read->closeCursor());
+            self::assertSame(0, $native->exec('ROLLBACK TO SAVEPOINT gap_control'));
+            self::assertSame(0, $native->exec('RELEASE SAVEPOINT gap_control'));
+
+            try {
+                self::assertSame(1, $writer->exec($insert));
+            } catch (PDOException $error) {
+                self::assertSame('HY000', self::sqlState($error));
+                self::assertSame(1205, self::driverCode($error));
+
+                return true;
+            }
+            self::assertSame(1, $writer->exec("DELETE FROM {$this->quotedTable()} WHERE `$key` = 7"));
+
+            return false;
+        } finally {
+            self::assertTrue($native->rollBack());
         }
     }
 
@@ -492,6 +668,14 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
 
     public function testRealWaitTimeoutRetainsOrLosesHostWorkAccordingToServerPolicy(): void
     {
+        $mode = $this->scalar($this->observer, 'SELECT @@GLOBAL.innodb_rollback_on_timeout');
+        self::assertContains($mode, ['0', '1']);
+        $expected = getenv('PHP_PERSISTENCE_IT_EXPECT_ROLLBACK_ON_TIMEOUT');
+        if ($expected !== false) {
+            self::assertSame($expected, $mode, 'The selected disposable server must actually use the requested rollback policy.');
+        }
+        $wholeRollback = $mode === '1';
+
         $this->seedExisting();
         $blocker = $this->connect();
         self::assertTrue($blocker->beginTransaction());
@@ -499,28 +683,45 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         self::assertInstanceOf(PDOStatement::class, $pinned);
         self::assertNotFalse($pinned->fetchColumn());
         self::assertTrue($pinned->closeCursor());
-        $pdo = $this->eligibleConnection();
-        $pdo->exec('SET SESSION innodb_lock_wait_timeout = 1');
-        $wholeRollback = $this->scalar($this->observer, 'SELECT @@innodb_rollback_on_timeout') === '1';
+        $relay = $wholeRollback ? $this->relay('ROLLBACK TO SAVEPOINT', 'matched-timeout', $this->table, 'id') : null;
+        $pdo = null;
         try {
+            $pdo = $relay === null ? $this->eligibleConnection() : $this->relayConnection($relay);
+            $pdo->exec('SET SESSION innodb_lock_wait_timeout = 1');
             self::assertTrue($pdo->beginTransaction());
-            $pdo->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES (9, 9, 90)");
+            self::assertSame(1, $pdo->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES (9, 9, 90)"));
+            self::assertSame('90', $this->valueOn($pdo, 'id', 9));
+            self::assertSame('', $this->value('id', 9));
             $attempt = new PdoSafeMatchedMutationAttempt();
             $error = self::failureOf(fn() => $attempt->run($pdo, $this->plan('id'), 7, ['v' => 99], Ownership::JoinHost));
+            self::assertSame('HY000', self::sqlState($error));
             self::assertSame(1205, self::driverCode($error));
-            self::assertSame(1205, $attempt->settlement()?->driverCode);
-            if ($wholeRollback) {
-                $this->assertReceipt($attempt, Effect::NoWrite, Transaction::HostLost, Disposition::DiscardRequired);
-                $this->assertCannotReenroll($pdo);
-            } else {
-                $this->assertReceipt($attempt, Effect::NoWrite, Transaction::HostActive, Disposition::HostActiveConfirmed);
-                self::assertSame('90', $this->valueOn($pdo, 'id', 9));
-                self::assertTrue($pdo->rollBack());
-            }
+            $receipt = $attempt->settlement();
+            self::assertNotNull($receipt);
+            self::assertSame('HY000', $receipt->sqlState);
+            self::assertSame(1205, $receipt->driverCode);
+            self::assertSame(Stage::Read, $receipt->failureStage);
             self::assertSame('', $this->value('id', 9));
             self::assertSame('20', $this->value('id', 7));
+            if ($relay !== null) {
+                $this->assertReceipt($attempt, Effect::NoWrite, Transaction::HostLost, Disposition::DiscardRequired);
+                self::assertFalse($pdo->inTransaction());
+                $this->assertCannotReenroll($pdo);
+                $relay->writeLine('CHECK');
+                self::assertSame('HOST LOSS CONFIRMED WITHOUT LATER SQL', $relay->readLine(10.0));
+            } else {
+                $this->assertReceipt($attempt, Effect::NoWrite, Transaction::HostActive, Disposition::HostActiveConfirmed);
+                self::assertTrue($pdo->inTransaction());
+                self::assertSame('90', $this->valueOn($pdo, 'id', 9));
+                self::assertTrue($pdo->commit());
+                self::assertFalse($pdo->inTransaction());
+            }
+            self::assertSame($wholeRollback ? '' : '90', $this->value('id', 9));
+            self::assertSame('20', $this->value('id', 7));
         } finally {
+            unset($error);
             $pdo = null;
+            $relay?->stop();
             self::assertTrue($blocker->rollBack());
         }
     }
@@ -672,13 +873,16 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         ]);
     }
 
-    private function relayConnection(PartnerProcess $relay): PDO
-    {
+    private function relayConnection(
+        PartnerProcess $relay,
+        bool $foundRows = false,
+        string $isolation = 'READ COMMITTED',
+    ): PDO {
         $ready = $relay->readLine(10.0);
         self::assertMatchesRegularExpression('/\AREADY 127\.0\.0\.1:[0-9]+\z/', $ready);
         $port = substr($ready, strlen('READY 127.0.0.1:'));
 
-        return $this->eligibleConnection(relayPort: $port);
+        return $this->eligibleConnection(foundRows: $foundRows, isolation: $isolation, relayPort: $port);
     }
 
     private function assertReceipt(PdoSafeMatchedMutationAttempt $attempt, Effect $effect, Transaction $transaction, Disposition $disposition): void

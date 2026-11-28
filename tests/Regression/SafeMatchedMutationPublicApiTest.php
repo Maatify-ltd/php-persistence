@@ -99,6 +99,26 @@ final class SafeMatchedMutationPublicApiTest extends TestCase
         self::assertSame(Stage::class, (string) $stage->getType());
     }
 
+    public function testExecutionFailureConstructorPreservesNamedArgumentsAndDefaults(): void
+    {
+        $constructor = (new ReflectionClass(Failure::class))->getConstructor();
+        self::assertNotNull($constructor);
+        self::assertTrue($constructor->isPublic());
+        $signature = [
+            'message' => 'string',
+            'failureStage' => Stage::class,
+            'sqlState' => '?string',
+            'driverCode' => '?int',
+        ];
+        self::assertParameters($constructor, $signature, ['sqlState' => null, 'driverCode' => null]);
+
+        $failure = new Failure(message: 'The update was not acknowledged.', failureStage: Stage::Update);
+        self::assertSame('The update was not acknowledged.', $failure->getMessage());
+        self::assertSame(Stage::Update, $failure->failureStage);
+        self::assertNull($failure->sqlState);
+        self::assertNull($failure->driverCode);
+    }
+
     public function testStableJsonSeparatesOperationTransactionAndDisposition(): void
     {
         $failure = new Settlement(Effect::LocalUndone, Transaction::Unknown, Disposition::DiscardRequired, Stage::Update, '23000', 1062);
@@ -129,14 +149,22 @@ final class SafeMatchedMutationPublicApiTest extends TestCase
         );
     }
 
-    /** @param array<string, string> $expected */
-    private static function assertParameters(ReflectionMethod $method, array $expected): void
+    /**
+     * @param array<string, string> $expected
+     * @param array<string, null> $defaults
+     */
+    private static function assertParameters(ReflectionMethod $method, array $expected, array $defaults = []): void
     {
         $actual = [];
+        $actualDefaults = [];
         foreach ($method->getParameters() as $parameter) {
-            $actual[$parameter->getName()] = (string) $parameter->getType();
-            self::assertFalse($parameter->isDefaultValueAvailable(), $parameter->getName());
+            $name = $parameter->getName();
+            $actual[$name] = (string) $parameter->getType();
+            if ($parameter->isDefaultValueAvailable()) {
+                $actualDefaults[$name] = $parameter->getDefaultValue();
+            }
         }
         self::assertSame($expected, $actual);
+        self::assertSame($defaults, $actualDefaults);
     }
 }

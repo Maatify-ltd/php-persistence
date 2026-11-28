@@ -32,10 +32,13 @@ use Throwable;
  *   measured engines (legacy `OperationSavepoint`; restored in the shared
  *   helper after PR #13 review #1, finding F13-01).
  *
- * It never begins, commits, fully rolls back or retries the caller-owned
+ * The runner and Ordering use the default dispatch. Safe Matched Mutation
+ * supplies strict dispatch to preserve driver diagnostics and uses open,
+ * releaseStrict and rollbackStrict with its own continuity and settlement checks.
+ * The helper never begins, commits, fully rolls back or retries the caller-owned
  * transaction, and never retries the savepoint itself.
  *
- * @internal Shared mechanism of the savepoint runner; not part of the public API.
+ * @internal Shared transaction-control mechanism for operation-local savepoints.
  */
 final readonly class SavepointScope
 {
@@ -155,8 +158,8 @@ final readonly class SavepointScope
     }
 
     /**
-     * Sends control through the protected receiver when delegated, preserving
-     * its failure latch. Raw PDO reports a false execution result as
+     * Uses the strict dispatch hook when supplied. Otherwise the protected
+     * receiver preserves its failure latch, or raw PDO false becomes a
      * TransactionExecutionException. Thrown errors propagate to the caller.
      */
     private function executeControlStatement(string $sql): void

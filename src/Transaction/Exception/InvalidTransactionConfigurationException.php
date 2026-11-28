@@ -10,13 +10,10 @@ use Maatify\Exceptions\Exception\System\SystemMaatifyException;
 use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 
 /**
- * Thrown when a transaction runner is constructed with an invalid configuration.
+ * A transaction configuration or Safe Matched Mutation input is ineligible.
  *
- * Example:
- * - A deadlock retry limit outside the supported range.
- *
- * This exception is intended for configuration/programming mistakes, not for
- * user-input validation failures.
+ * Covers runner retry limits, invalid mutation plans or assignments, and
+ * connection or ownership conditions that prevent a mutation from starting.
  */
 final class InvalidTransactionConfigurationException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
 {

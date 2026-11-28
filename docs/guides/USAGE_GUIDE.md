@@ -181,6 +181,8 @@ Use `PdoSafeMatchedMutationAttempt` when an UPDATE must report a matching target
 3. **Result** — `true` means the target matched and the UPDATE was accepted, including an unchanged value. `false` follows a successful empty read with verified settlement. A JoinHost write remains pending until its caller ends the transaction.
 4. **Boundary** — Read `settlement()` even after an exception. The disposition and your Host policy govern subsequent use. `DISCARD_REQUIRED` requires isolation and prohibits outer rollback, named-lock release and fallback on this connection. `NO_ACCESS` does not authorize any use. Create a fresh attempt for each operation. See the [runnable example](../../examples/safe_matched_mutation_usage.php) and the [full settlement contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation).
 
+An adapter that translates a duplicate-key error should use the recorded failure stage and established SQLSTATE and driver code before cleanup. For example, require UPDATE, SQLSTATE `23000` and driver code `1062` before applying your domain rule. A warning handler can throw a `PDOException` itself. For named locks and outer transaction ownership, follow the verified consumer workflow. [Consumer verification](CONSUMER_VERIFICATION.md)
+
 ---
 
 ## 2. Pagination

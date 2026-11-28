@@ -13,7 +13,9 @@ After each scenario passes, the harness copies the [Basic examples](USAGE_GUIDE.
 
 Each production Composer root also checks the installed Keyset signatures and exception marker, then runs the [Keyset example](../../examples/pagination_keyset_usage.php) from the installed archive. It reads two pages and checks the continuation, terminal JSON and cursor rejection for a different Host scope. Keyset is verified on the candidate in this scenario.
 
-The Safe Matched Mutation scenario uses the production Composer loader to exercise a Host adapter with a named lock. It checks duplicate-key evidence after confirmed local undo and forwards retirement to the outer owner before attempted lock release or transaction cleanup.
+The Safe Matched Mutation scenario exercises a Host adapter with a named lock in Owned and JoinHost modes. For domain translation, it uses the attempt's recorded UPDATE stage, SQLSTATE `23000` and driver code `1062`. It verifies the genuine duplicate in all three PDO error modes, keeps foreign-key errors distinct, and propagates a warning-handler throwable with fabricated diagnostics unchanged.
+
+The outer owner consumes the disposition before lock release or transaction control. The fixture verifies matched and absent targets, work failure, and release failure after committed or pending work. Its fallback policy retires the connection after a guarded operation fails even if lock release succeeds. Its observer checks effects and named-lock ownership independently of the receipt. A second connection also verifies that a pending JoinHost write blocks a competing UPDATE until the Host ends its transaction. These scenarios use the installed production API.
 
 ## Coexistence audit
 
