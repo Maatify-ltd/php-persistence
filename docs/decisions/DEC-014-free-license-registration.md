@@ -5,7 +5,7 @@
 - **Status:** `ACTIVE`
 - **Date:** `2026-11-13`
 - **Decision Authority:** `Project Owner`
-- **Scope / Concern:** Proprietary licensing and registration for the next package release.
+- **Scope / Concern:** Proprietary licensing, free written licenses, and registration for the package.
 - **Supersedes:** `DEC-002`
 - **Superseded By:** `—`
 - **Canonical Contract / Current Owner:** [LICENSE](../../LICENSE)
@@ -41,10 +41,10 @@ for setting the fee at zero remains undocumented in those records.
 The [original application instructions](https://github.com/Maatify-ltd/php-persistence/blob/0ca8d4a45daf09480fec5f02d31ab579170ea8f6/README.md#L151-L158)
 ask applicants for an organization name where applicable and an email address
 for notices. The [original changelog entry](https://github.com/Maatify-ltd/php-persistence/blob/0ca8d4a45daf09480fec5f02d31ab579170ea8f6/CHANGELOG.md#L7-L15)
-records the change under `Unreleased` for the next RC or Stable release.
+recorded the change under `Unreleased`.
 
 ## Release boundary
 
-Include these terms with the next RC or Stable release through the usual
-release process. This decision does not authorize a release or modify an
-already published artifact.
+The free-license and registration terms first shipped in
+[`1.0.0-rc.2`](https://github.com/Maatify-ltd/php-persistence/blob/71dc61548e48fd053376db69149a00bc87069b70/LICENSE#L15-L25), as recorded in the [published RC.2 changelog](https://github.com/Maatify-ltd/php-persistence/blob/71dc61548e48fd053376db69149a00bc87069b70/CHANGELOG.md#100-rc2).
+Release authorization remains separate and published artifacts are immutable.

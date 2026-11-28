@@ -956,14 +956,14 @@ The operation locks and validates the target by equality on the declared key. A 
 
 The first driver or Host throwable retains its identity. For a driver false return the attempt captures available diagnostics before cleanup. It distinguishes successful EOF from read failure. Local cleanup uses only the operation's savepoint on a confirmed same active transaction. An acknowledged local undo remains known if subsequent RELEASE or verification fails. An acknowledged COMMIT remains known if the idle probe fails. Loss of the commit reply after dispatch leaves an unknown outcome and permits no further control or replay.
 
-| Disposition | Host action |
-| --- | --- |
-| `IDLE_CONFIRMED` | The same connection was verified idle following its acknowledged owned end. |
-| `HOST_ACTIVE_CONFIRMED` | The Host still owns the active transaction. End it or perform separately authorized work according to Host policy. |
-| `NO_ACCESS` | This attempt grants no authority over the connection, including an already claimed or retired PDO. |
-| `DISCARD_REQUIRED` | Stop using this PDO and its aliases, including outer rollback, named-lock release, retry or fallback. Isolate the connection and reconcile the database outcome. The claim remains until the object is destroyed. |
+| `MatchedMutationDispositionEnum` PHP case | Backed value and JSON code | Host action |
+| --- | --- | --- |
+| `IdleConfirmed` | `IDLE_CONFIRMED` | The same connection was verified idle following its acknowledged owned end. |
+| `HostActiveConfirmed` | `HOST_ACTIVE_CONFIRMED` | The Host still owns the active transaction. End it or perform separately authorized work according to Host policy. |
+| `NoAccess` | `NO_ACCESS` | This attempt grants no authority over the connection, including an already claimed or retired PDO. |
+| `DiscardRequired` | `DISCARD_REQUIRED` | Stop using this PDO and its aliases, including outer rollback, named-lock release, retry or fallback. Isolate the connection and reconcile the database outcome. The claim remains until the object is destroyed. |
 
-Inspect the receipt after return or exception before any other SQL. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
+Inspect the receipt from `settlement()` after return or exception before any other SQL. Its `disposition` is the PHP enum case and its JSON projection uses the backed code. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
 
 ### 5.3 `PdoPaginator::paginate()`
 
