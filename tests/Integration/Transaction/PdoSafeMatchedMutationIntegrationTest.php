@@ -319,6 +319,23 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
     public function testConstraintDiagnosticsRemainDistinctAndLocalUndoPreservesHostWork(int $mode): void
     {
         $this->seedExisting();
+        // Measure the server's own FK diagnostic with the same native UPDATE.
+        // MySQL can report either 1216 or 1452 for a missing referenced row.
+        $control = $this->eligibleConnection();
+        $reference = $control->prepare(sprintf(
+            'UPDATE `%s`.%s SET `target_id` = :value0 WHERE `id` = :key',
+            self::setting('DATABASE'),
+            $this->quotedTable(),
+        ));
+        self::assertInstanceOf(PDOStatement::class, $reference);
+        self::assertTrue($reference->bindValue(':value0', 999, PDO::PARAM_INT));
+        self::assertTrue($reference->bindValue(':key', 7, PDO::PARAM_INT));
+        $foreignKeyFailure = self::failureOf($reference->execute(...));
+        $foreignKeyCode = self::driverCode($foreignKeyFailure);
+        self::assertContains($foreignKeyCode, [1216, 1452]);
+        self::assertSame('23000', self::sqlState($foreignKeyFailure));
+        self::assertTrue($reference->closeCursor());
+
         $pdo = $this->eligibleConnection($mode);
         self::assertTrue($pdo->beginTransaction());
         $pdo->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES (9, 9, 90)");
@@ -330,7 +347,7 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
             return true;
         }, E_WARNING);
         try {
-            foreach ([1062 => ['v' => 21], 1452 => ['target_id' => 999]] as $code => $assignments) {
+            foreach ([1062 => ['v' => 21], $foreignKeyCode => ['target_id' => 999]] as $code => $assignments) {
                 $attempt = new PdoSafeMatchedMutationAttempt();
                 try {
                     $attempt->run($pdo, $this->plan('id'), 7, $assignments, Ownership::JoinHost);
@@ -339,6 +356,7 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
                     if ($mode === PDO::ERRMODE_EXCEPTION) {
                         self::assertInstanceOf(PDOException::class, $error);
                         self::assertSame($code, self::driverCode($error));
+                        self::assertSame('23000', self::sqlState($error));
                     } else {
                         self::assertInstanceOf(MatchedMutationExecutionException::class, $error);
                         self::assertSame($code, $error->driverCode);
