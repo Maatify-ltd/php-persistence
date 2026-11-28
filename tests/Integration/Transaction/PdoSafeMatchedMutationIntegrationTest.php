@@ -78,9 +78,6 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         // row into a false success even though its business value stayed 20.
         $legacy = $this->eligibleConnection(foundRows: $foundRows);
         $row = $key === 'id' ? '7, 8, 20' : '8, 7, 20';
-        self::assertSame(1, $this->observer->exec("INSERT INTO {$this->quotedTable()} (id, target_id, v) VALUES ($row)"));
-        self::assertSame((int) $foundRows, $legacy->exec("UPDATE {$this->quotedTable()} SET v = 20 WHERE {$key} = 7"));
-        self::assertSame(1, $this->observer->exec("DELETE FROM {$this->quotedTable()}"));
         if ($ownership === Ownership::JoinHost) {
             self::assertTrue($legacy->beginTransaction());
         }
@@ -101,7 +98,9 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
                 $legacy->rollBack();
             }
         }
-        self::assertSame(1, $this->observer->exec("DELETE FROM {$this->quotedTable()}"));
+        // Restore a fresh index for the second trial. A DELETE can leave
+        // delete-marked records that change which locks an engine takes.
+        self::assertNotFalse($this->observer->exec("TRUNCATE TABLE {$this->quotedTable()}"));
 
         // GREEN: the relay inserts on a second real session after the native
         // locking read but before rollback. It fails if the attempt sends UPDATE.
@@ -326,6 +325,8 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
         $this->seedExisting();
         $pdo = $this->eligibleConnection($mode, $foundRows, $isolation);
         $keyValue = $key === 'id' ? 7 : 8;
+        // Measure FOUND_ROWS against a genuine no-op outside the absence race.
+        self::assertSame((int) $foundRows, $pdo->exec("UPDATE {$this->quotedTable()} SET v = 20 WHERE {$key} = {$keyValue}"));
         foreach ([20, 25] as $value) {
             $attempt = new PdoSafeMatchedMutationAttempt();
             self::assertTrue($attempt->run($pdo, $this->plan($key), $keyValue, ['v' => $value], Ownership::Owned));
