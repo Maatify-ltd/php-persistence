@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Tests\Regression;
 
+use Maatify\PhpPersistence\Tests\Support\Release\StableReleasePresentationFixture;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -58,13 +59,14 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 'scripts/Tooling/IntegrationResidueShadow.php',
                 'scripts/Tooling/OrchestrationBudget.php',
             ];
+            $fixtureContents = StableReleasePresentationFixture::DOCUMENTS + ['src/Fixture.php' => "<?php\n"];
             foreach ($tracked as $file) {
                 $destination = $repo . '/' . $file;
                 if (!is_dir(dirname($destination))) {
                     self::assertTrue(mkdir(dirname($destination), 0700, true));
                 }
-                if ($file === 'src/Fixture.php') {
-                    self::assertNotFalse(file_put_contents($destination, "<?php\n"));
+                if (isset($fixtureContents[$file])) {
+                    self::assertNotFalse(file_put_contents($destination, $fixtureContents[$file]));
                 } else {
                     self::assertTrue(copy($root . '/' . $file, $destination));
                 }

@@ -51,7 +51,7 @@ The [README](README.md#installation) records the exact installation target and t
 
 ### 1.5 RC.2 constructor input migration
 
-RC.2 documented identifier patterns using `$` as the end anchor. In PHP, those patterns can match immediately before a final line feed (LF). The `1.0.0` target checks the entire supplied name, so constructors reject inputs with an LF that RC.2 could accept. This is a breaking change at the input boundary. Callers can use the same constructors and pass canonical names. The array and JSON shape of valid page results stays the same. See [DEC-035](docs/decisions/DEC-035-reject-terminal-lf-in-constructor-inputs.md).
+RC.2 documented identifier patterns using `$` as the end anchor. In PHP, those patterns can match immediately before a final line feed (LF). Stable `1.0.0` checks the entire supplied name, so constructors reject inputs with an LF that RC.2 could accept. This is a breaking change at the input boundary. Callers can use the same constructors and pass canonical names. The array and JSON shape of valid page results stays the same. See [DEC-035](docs/decisions/DEC-035-reject-terminal-lf-in-constructor-inputs.md).
 
 | Constructor input | Exception | Migration |
 | --- | --- | --- |
