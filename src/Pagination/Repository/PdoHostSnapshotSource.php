@@ -81,26 +81,31 @@ final class PdoHostSnapshotSource
      * Registers one exclusively delegated, non-persistent pdo_mysql PDO or
      * Pdo\Mysql with exception mode and the default PDOStatement class. Rejects
      * a PDO already registered and leaves attributes under Host control. The
-     * idle-session check occurs when the Host requests a checkout.
+     * idle-session check occurs when the Host requests a checkout. Ordinary
+     * attachment rejections do not expose the driver in B's exception trace
+     * arguments, including through recoverable wrappers.
      */
     public static function attachExclusive(PDO $pdo, HostSnapshotCatalog $catalog): self
     {
+        // Rejections must not expose the driver through this frame's arguments.
+        $driver = $pdo;
+        unset($pdo);
         self::$attached ??= new WeakMap();
-        if (isset(self::$attached[$pdo])) {
+        if (isset(self::$attached[$driver])) {
             throw new HostSnapshotPaginationException('This PDO already has a Host snapshot source.');
         }
-        if (($pdo::class !== PDO::class && $pdo::class !== Mysql::class)
-            || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
-            || $pdo->getAttribute(PDO::ATTR_PERSISTENT)
-            || $pdo->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_EXCEPTION
-            || $pdo->getAttribute(PDO::ATTR_STATEMENT_CLASS) !== [PDOStatement::class]
+        if (($driver::class !== PDO::class && $driver::class !== Mysql::class)
+            || $driver->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
+            || $driver->getAttribute(PDO::ATTR_PERSISTENT)
+            || $driver->getAttribute(PDO::ATTR_ERRMODE) !== PDO::ERRMODE_EXCEPTION
+            || $driver->getAttribute(PDO::ATTR_STATEMENT_CLASS) !== [PDOStatement::class]
         ) {
             throw new HostSnapshotPaginationException('The Host connection is ineligible for snapshot pagination.');
         }
 
-        self::$attached[$pdo] = true;
+        self::$attached[$driver] = true;
 
-        return new self(new HostSnapshotConnection($pdo), $catalog);
+        return new self(new HostSnapshotConnection($driver), $catalog);
     }
 
     /**
