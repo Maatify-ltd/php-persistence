@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- `PdoHostSnapshotSource::attachExclusive()` rejections no longer expose the Host PDO in B's exception trace arguments when `zend.exception_ignore_args` is disabled.
+
 ## [1.0.0] - 2026-11-28
 
 First Stable release, published on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0).
@@ -67,6 +73,7 @@ First release candidate, published on [Packagist](https://packagist.org/packages
 
 No database version range is declared as supported; see [PHP_PERSISTENCE_PACKAGE_REFERENCE.md §8](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#8-database-engine-support). Durable decisions governing the changes above are indexed in [docs/decisions/DECISIONS_INDEX.md](docs/decisions/DECISIONS_INDEX.md).
 
+[Unreleased]: https://github.com/Maatify-ltd/php-persistence/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0
 [1.0.0-rc.2]: https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0-rc.1

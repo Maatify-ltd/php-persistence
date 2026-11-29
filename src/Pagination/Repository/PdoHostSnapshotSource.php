@@ -81,7 +81,9 @@ final class PdoHostSnapshotSource
      * Registers one exclusively delegated, non-persistent pdo_mysql PDO or
      * Pdo\Mysql with exception mode and the default PDOStatement class. Rejects
      * a PDO already registered and leaves attributes under Host control. The
-     * idle-session check occurs when the Host requests a checkout.
+     * idle-session check occurs when the Host requests a checkout. Ordinary
+     * attachment rejections do not expose the driver in B's exception trace
+     * arguments, including through recoverable wrappers.
      */
     public static function attachExclusive(PDO $pdo, HostSnapshotCatalog $catalog): self
     {
