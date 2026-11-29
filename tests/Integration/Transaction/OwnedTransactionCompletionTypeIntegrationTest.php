@@ -8,14 +8,17 @@ use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSavepointTransactionRunner;
 use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionRunner;
 use PDO;
+use PDOException;
+use Pdo\Mysql;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Throwable;
 
 /**
- * A package-owned transaction ends without a chained transaction or session
- * release under every session completion_type (DEC-039). The session setting
- * stays under Host control.
+ * A package-owned transaction on a native pdo_mysql connection ends without a
+ * chained transaction or session release under every session completion_type
+ * (DEC-039). The session setting stays under Host control, and a PDO subclass
+ * keeps its commit() override.
  */
 final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTestCase
 {
@@ -94,6 +97,88 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
         $this->assertIdleSameSession($pdo, $session, 1);
         self::assertSame([10], $this->values($observer, $table));
         $pdo->exec('SET SESSION completion_type = 0');
+    }
+
+    public function testPdoMysqlInstanceEndsWithoutChain(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = PDO::connect($this->dsn(), self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        self::assertSame(Mysql::class, $pdo::class);
+        $session = $this->prepareSession($pdo, 1);
+
+        try {
+            (new PdoTransactionRunner($pdo))->run(static fn(): int|false => $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)"));
+
+            $this->assertIdleSameSession($pdo, $session, 1);
+            self::assertSame([10], $this->values($observer, $table));
+        } finally {
+            $pdo->exec('SET SESSION completion_type = 0');
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+    }
+
+    public function testPdoSubclassKeepsItsCommitOverrideAndTheSessionEffect(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = new class ($this->dsn(), self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]) extends PDO {
+            public int $commits = 0;
+
+            public function commit(): bool
+            {
+                ++$this->commits;
+
+                return parent::commit();
+            }
+        };
+        $pdo->exec('SET SESSION completion_type = 1');
+
+        try {
+            (new PdoTransactionRunner($pdo))->run(static fn(): int|false => $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)"));
+
+            self::assertSame(1, $pdo->commits);
+            self::assertSame([10], $this->values($observer, $table));
+            self::assertTrue($pdo->inTransaction(), 'A subclass keeps the 1.0.0 PDO::commit() session effect.');
+        } finally {
+            $pdo->exec('SET SESSION completion_type = 0');
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+    }
+
+    public function testCallbackThatEndedTheTransactionKeepsThePdoCommitFailure(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = $this->connect();
+        $session = $this->prepareSession($pdo, 1);
+        $thrown = null;
+
+        try {
+            (new PdoTransactionRunner($pdo))->run(static function () use ($pdo, $table): string {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+                $pdo->exec('COMMIT AND NO CHAIN NO RELEASE');
+
+                return 'ended by the callback';
+            });
+        } catch (PDOException $caught) {
+            $thrown = $caught;
+        }
+
+        self::assertInstanceOf(PDOException::class, $thrown);
+        self::assertSame('There is no active transaction', $thrown->getMessage());
+        $this->assertIdleSameSession($pdo, $session, 1);
+        self::assertSame([10], $this->values($observer, $table));
+        $pdo->exec('SET SESSION completion_type = 0');
+    }
+
+    private function dsn(): string
+    {
+        return 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE');
     }
 
     private function prepareSession(PDO $pdo, int $completionType): string

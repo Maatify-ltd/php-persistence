@@ -9,6 +9,7 @@ use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfiguration
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use PDO;
 use PDOException;
+use Pdo\Mysql;
 use Throwable;
 
 /**
@@ -46,12 +47,14 @@ use Throwable;
  * Delays before retry 1, 2 and 3: none, uniform 0-10 ms, uniform 0-20 ms. No
  * transaction (and no lock) is held while waiting.
  *
- * On pdo_mysql the owned transaction ends with COMMIT or ROLLBACK AND NO CHAIN
+ * On a native PDO or Pdo\Mysql instance with the mysql driver, the owned
+ * transaction ends with COMMIT AND NO CHAIN NO RELEASE or ROLLBACK AND NO CHAIN
  * NO RELEASE, so a session completion_type of CHAIN or RELEASE neither starts
  * a follow-up transaction nor closes the session. The session setting itself
  * is not changed. When the driver already reports no active transaction,
- * PDO::commit() is called and keeps its failure. Other drivers use
- * PDO::commit() and PDO::rollBack().
+ * PDO::commit() is called and keeps its failure. A PDO subclass and other
+ * drivers keep PDO::commit() and PDO::rollBack(), so subclass overrides still
+ * run.
  *
  * @internal Shared owned-transaction mechanism for the transaction runners and raw Ordering.
  */
@@ -110,7 +113,7 @@ final readonly class OwnedTransactionExecutor
     public function run(callable $callback, bool $rollBackOnFalse = false): mixed
     {
         $retry = 0;
-        $mysql = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
+        $mysql = self::endsWithoutChainOrRelease($this->pdo);
 
         while (true) {
             if (!$this->pdo->beginTransaction()) {
@@ -226,7 +229,17 @@ final readonly class OwnedTransactionExecutor
         ($this->sleep)(($this->randomDelay)(0, $ceilingMicroseconds));
     }
 
-    /** Ends the owned transaction without a chained transaction or session release on pdo_mysql. */
+    /**
+     * Only an exact native pdo_mysql class uses the explicit end. A subclass keeps
+     * its commit() and rollBack() overrides, and the class check runs first.
+     */
+    private static function endsWithoutChainOrRelease(PDO $pdo): bool
+    {
+        return ($pdo::class === PDO::class || $pdo::class === Mysql::class)
+            && $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
+    }
+
+    /** Ends the owned transaction without a chained transaction or session release on native pdo_mysql. */
     private function commit(bool $mysql): bool
     {
         if (!$mysql || !$this->pdo->inTransaction()) {

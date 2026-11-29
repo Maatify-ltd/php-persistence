@@ -15,15 +15,22 @@
 
 ## Decision
 
-1. On a `pdo_mysql` connection, a package-owned transaction ends with `COMMIT AND NO CHAIN NO RELEASE` or `ROLLBACK AND NO CHAIN NO RELEASE`. This covers the commit, the rollback after a callback or commit failure, and the rollback that raw Ordering requires before a `false` result.
+1. On a connection that is exactly `PDO` or `Pdo\Mysql` with the `mysql` driver, a package-owned transaction ends with `COMMIT AND NO CHAIN NO RELEASE` or `ROLLBACK AND NO CHAIN NO RELEASE`. This covers the commit, the rollback after a callback or commit failure, and the rollback that raw Ordering requires before a `false` result.
 2. The package does not read, check or change `completion_type`. A session with `CHAIN` or `RELEASE` stays eligible, including when the callback changes the setting during the owned transaction.
-3. If the driver already reports no active transaction when the commit is due, the package calls `PDO::commit()` and keeps that failure, as before. Other drivers keep `PDO::commit()` and `PDO::rollBack()`.
+3. If the driver already reports no active transaction when the commit is due, the package calls `PDO::commit()` and keeps that failure, as before. A `PDO` subclass keeps `commit()` and `rollBack()`, so its overrides still run and the session setting still applies to those calls. Other drivers also keep these methods. The exact-class check matches the eligibility rule of B, Protected and Safe Matched Mutation.
 4. An unacknowledged control statement still raises `TransactionExecutionException`. A thrown control failure and the original callback throwable keep their identity. Deadlock replay, caller-owned participation and savepoint behavior are unchanged.
 
 ## Rationale
 
-An explicit end settles the database outcome and leaves the same session idle in one statement, whatever the session default. It needs no extra round trip, covers a callback that changes the setting, and adds no new rejection to calls that worked before. Rejecting a non-default `completion_type` before the work was considered and not chosen, for these reasons. The change restores the expected end state of the published owned-transaction contract and changes no signature. It is classified as a bug fix under the [Public Contract Evolution Standard §4.3](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md).
+An explicit end settles the database outcome and leaves the same session idle in one statement, whatever the session default. It needs no extra round trip, covers a callback that changes the setting, and adds no new rejection to calls that worked before. Rejecting a non-default `completion_type` before the work was considered and not chosen, for these reasons. Compatibility was classified with the evidence axes of the [Public Contract Evolution Standard §4.2](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل) and is `NON_BREAKING`:
+
+- Signatures, named arguments, results and exception types are unchanged.
+- With the default `NO_CHAIN`, the explicit statements have the same database and session effect as `PDO::commit()` and `PDO::rollBack()`.
+- A native `PDO` or `Pdo\Mysql` object has no Host override to bypass. A subclass keeps its overrides, so inheritance-based Hosts observe no change.
+- With `CHAIN` or `RELEASE`, the 1.0.0 effect contradicted published guarantees. A chained transaction was later joined as a caller-owned transaction, and `RELEASE` closed a connection that the Host owns ([Package Reference §1.1 and §4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#4-ownership-vocabulary)). Raw Ordering raised instead of returning the `false` result it promises after an owned rollback to idle state ([§5.4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager)).
+
+The change therefore restores published guarantees and is a bug fix under [§4.3](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#43-bug-fix-مقابل-تغيير-ضمان-منشور).
 
 ## Consequences
 
-A Host whose session uses `CHAIN` or `RELEASE` gets an idle, open session after a package-owned transaction. The Host still controls the session setting and every transaction it owns. Integration coverage verifies commit and rollback under all three values, the identity of the original throwable, and that a second owned call owns its own transaction. This decision carries no merge, release or consumer adoption authority.
+A Host whose session uses `CHAIN` or `RELEASE` gets an idle, open session after a package-owned transaction. The Host still controls the session setting and every transaction it owns. Integration coverage verifies runner commit and rollback under all three values, the identity of the original throwable, and that a second owned call owns its own transaction. It also covers a `Pdo\Mysql` instance, a subclass that keeps its override, a callback that ended the transaction, an unacknowledged commit in silent error mode, and a raw Ordering move and missing-target `false` result under `CHAIN` and `RELEASE`. This decision carries no merge, release or consumer adoption authority.

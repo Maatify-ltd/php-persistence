@@ -20,14 +20,6 @@ use PDOStatement;
  */
 final class OrderingScriptedPdo extends PDO
 {
-    /** Driver reported to the package. A non-mysql name keeps the PDO::commit() and PDO::rollBack() path. */
-    public string $driverName = 'scripted';
-
-    public function getAttribute(int $attribute): mixed
-    {
-        return $attribute === PDO::ATTR_DRIVER_NAME ? $this->driverName : null;
-    }
-
     /** @var list<string> */
     public array $executedControlStatements = [];
 

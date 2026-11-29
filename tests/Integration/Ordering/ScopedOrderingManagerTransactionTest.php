@@ -8,6 +8,7 @@ use Maatify\PhpPersistence\Ordering\Repository\ScopedOrderingManager;
 use Maatify\PhpPersistence\Tests\Support\Ordering\OrderingFailureInjector;
 use PDO;
 use PDOException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Throwable;
 
@@ -177,6 +178,38 @@ final class ScopedOrderingManagerTransactionTest extends OrderingIntegrationTest
         self::assertFalse($result);
         self::assertSame($before, $this->reader()->globalOrdersById());
         self::assertFalse($this->pdo()->inTransaction());
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function chainingCompletionTypes(): iterable
+    {
+        yield 'CHAIN' => [1];
+        yield 'RELEASE' => [2];
+    }
+
+    /** DEC-039: owned commit and the rollback before false end without chain or release. */
+    #[DataProvider('chainingCompletionTypes')]
+    public function testOwnedMoveAndMissingTargetLeaveTheSameSessionIdleUnderCompletionType(int $completionType): void
+    {
+        $ids = $this->insertGlobalOrders(1, 2, 3);
+        $this->pdo()->exec('SET SESSION completion_type = ' . $completionType);
+        $session = $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()');
+
+        try {
+            self::assertTrue($this->manager->moveWithinScope($this->pdo(), $this->globalConfig(), null, $ids[0], 3));
+            self::assertFalse($this->pdo()->inTransaction());
+            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'));
+            self::assertFalse($this->pdo()->inTransaction());
+            self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
+
+            self::assertFalse($this->manager->moveWithinScope($this->pdo(), $this->globalConfig(), null, $ids[2] + 100, 1));
+            self::assertFalse($this->pdo()->inTransaction());
+            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'));
+            self::assertFalse($this->pdo()->inTransaction());
+            self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
+        } finally {
+            $this->pdo()->exec('SET SESSION completion_type = 0');
+        }
     }
 
     public function testNoOpClosesOwnedTransaction(): void

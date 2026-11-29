@@ -7,6 +7,7 @@ namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
 use Maatify\PhpPersistence\Tests\Integration\Support\FaultInjectingPdo;
 use Maatify\PhpPersistence\Tests\Integration\Support\PartnerProcess;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSavepointTransactionRunner;
 use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionRunner;
 use Maatify\PhpPersistence\Transaction\Repository\SavepointScope;
@@ -202,6 +203,27 @@ final class TransactionOutcomeIntegrationTest extends IntegrationTestCase
             self::assertSame($relayEvidence, $relay->readLine(12.0));
             self::assertSame($committed, $this->values($observer, $table));
             self::failureOf(static fn() => $writer->query('SELECT 1'));
+        } finally {
+            $relay->stop();
+        }
+    }
+
+    public function testUnacknowledgedExplicitCommitInSilentModeIsNeverReportedAsCommitted(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'COMMIT AND NO CHAIN NO RELEASE', 'before']);
+
+        try {
+            $writer = $this->relayedConnection($relay);
+            $writer->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_SILENT);
+            $thrown = $this->captureThrowable(static fn() => (new PdoTransactionRunner($writer))->run(
+                static fn(): int|false => $writer->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)"),
+            ));
+
+            self::assertInstanceOf(TransactionExecutionException::class, $thrown);
+            self::assertSame('COMMAND NOT FORWARDED', $relay->readLine(12.0));
+            self::assertSame([], $this->values($observer, $table));
         } finally {
             $relay->stop();
         }

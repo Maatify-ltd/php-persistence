@@ -31,9 +31,11 @@ use PDO;
  * Nothing else is retried: not 1205 or other errors, not BEGIN or COMMIT
  * failures, not caller-owned transactions.
  *
- * On pdo_mysql the owned transaction ends with COMMIT or ROLLBACK AND NO CHAIN
+ * On a native PDO or Pdo\Mysql connection with the mysql driver, the owned
+ * transaction ends with COMMIT AND NO CHAIN NO RELEASE or ROLLBACK AND NO CHAIN
  * NO RELEASE, so a session completion_type of CHAIN or RELEASE leaves the same
- * session open with no active transaction. The setting is not changed.
+ * session open with no active transaction. The setting is not changed. A PDO
+ * subclass keeps its commit() and rollBack() overrides.
  *
  * Replay re-executes the WHOLE callback. Its effects outside this PDO connection
  * (e-mails, HTTP calls, files, other connections, in-memory state) are not
