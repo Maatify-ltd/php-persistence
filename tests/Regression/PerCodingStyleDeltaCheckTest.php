@@ -35,6 +35,8 @@ final class PerCodingStyleDeltaCheckTest extends TestCase
 
     /**
      * Runs the actual verifier and captures its status and both output streams.
+     * Both streams go to temporary files, so output larger than a pipe buffer
+     * cannot block the verifier while the test waits for the other stream.
      *
      * @return array{int, string, string}
      */
@@ -44,14 +46,109 @@ final class PerCodingStyleDeltaCheckTest extends TestCase
         if ($file !== null) {
             $command[] = $file;
         }
-        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        self::assertIsResource($process);
-        $output = (string) stream_get_contents($pipes[1]);
-        $errors = (string) stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
+        $outputFile = false;
+        $errorFile = false;
 
-        return [proc_close($process), $output, $errors];
+        try {
+            $outputFile = tempnam(sys_get_temp_dir(), 'percs-out-');
+            self::assertIsString($outputFile);
+            $errorFile = tempnam(sys_get_temp_dir(), 'percs-err-');
+            self::assertIsString($errorFile);
+            $process = proc_open($command, [1 => ['file', $outputFile, 'w'], 2 => ['file', $errorFile, 'w']], $pipes);
+            self::assertIsResource($process);
+            $status = proc_close($process);
+            $output = file_get_contents($outputFile);
+            $errors = file_get_contents($errorFile);
+            self::assertIsString($output, 'The captured standard output could not be read.');
+            self::assertIsString($errors, 'The captured standard error could not be read.');
+
+            return [$status, $output, $errors];
+        } finally {
+            foreach ([$outputFile, $errorFile] as $capture) {
+                if (is_string($capture) && is_file($capture)) {
+                    unlink($capture);
+                }
+            }
+        }
+    }
+
+    /**
+     * The stand-in writes stderr before stdout, like the verifier, with
+     * non-blocking writes and a deadline per stream. If capture regresses to
+     * reading one pipe before the other, it exits 4 or 5 within the deadline
+     * and the assertions fail instead of hanging the suite.
+     */
+    public function testVerifierOutputLargerThanAPipeBufferIsCapturedWithoutBlocking(): void
+    {
+        $source = <<<'PHP'
+            <?php
+            function payload(string $label, int $length): string
+            {
+                $content = '';
+                for ($line = 0; strlen($content) < $length; $line++) {
+                    $content .= sprintf("%s %08d\n", $label, $line);
+                }
+
+                return substr($content, 0, $length);
+            }
+            function writeWithin($stream, string $payload): bool
+            {
+                if (!stream_set_blocking($stream, false)) {
+                    return false;
+                }
+                $deadline = hrtime(true) + 5_000_000_000;
+                $offset = 0;
+                $length = strlen($payload);
+                while ($offset < $length) {
+                    $written = fwrite($stream, substr($payload, $offset, 65536));
+                    if ($written === false) {
+                        return false;
+                    }
+                    if ($written === 0) {
+                        if (hrtime(true) >= $deadline) {
+                            return false;
+                        }
+                        usleep(1000);
+                        continue;
+                    }
+                    $offset += $written;
+                }
+
+                return true;
+            }
+            if (!writeWithin(STDERR, payload('stderr', 262144))) {
+                exit(4);
+            }
+            if (!writeWithin(STDOUT, payload('stdout', 131072))) {
+                exit(5);
+            }
+            exit(3);
+            PHP;
+        $script = sys_get_temp_dir() . '/percs-flood-' . bin2hex(random_bytes(8)) . '.php';
+
+        try {
+            self::assertSame(strlen($source), file_put_contents($script, $source), 'The stand-in script was not fully written.');
+            [$status, $output, $errors] = self::runVerifier($script);
+        } finally {
+            if (is_file($script)) {
+                unlink($script);
+            }
+        }
+
+        self::assertSame(3, $status, 'The stand-in must write both streams completely within its deadline.');
+        self::assertSame(self::payload('stderr', 262144), $errors);
+        self::assertSame(self::payload('stdout', 131072), $output);
+    }
+
+    /** Deterministic, position-dependent content, so a truncated or reordered capture cannot match. */
+    private static function payload(string $label, int $length): string
+    {
+        $content = '';
+        for ($line = 0; strlen($content) < $length; $line++) {
+            $content .= sprintf("%s %08d\n", $label, $line);
+        }
+
+        return substr($content, 0, $length);
     }
 
     /**
