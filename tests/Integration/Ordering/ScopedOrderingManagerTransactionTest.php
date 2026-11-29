@@ -208,7 +208,24 @@ final class ScopedOrderingManagerTransactionTest extends OrderingIntegrationTest
             self::assertFalse($this->pdo()->inTransaction(), 'The server reports no transaction after a successful statement.');
             self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
         } finally {
-            $this->pdo()->exec('SET SESSION completion_type = 0');
+            self::endLeftoverWork($this->pdo());
+        }
+    }
+
+    /**
+     * Ends any leftover transaction without chaining or release, so tearDown DDL
+     * cannot wait on its locks, and restores the default completion_type. A
+     * released session cannot replace the original assertion.
+     */
+    private static function endLeftoverWork(PDO $pdo): void
+    {
+        try {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK AND NO CHAIN NO RELEASE');
+            }
+            $pdo->exec('SET SESSION completion_type = 0');
+        } catch (PDOException) {
+            // A released session holds no transaction to clean up.
         }
     }
 

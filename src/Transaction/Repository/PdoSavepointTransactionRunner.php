@@ -22,7 +22,9 @@ use Throwable;
  *   SQL is issued on this path. On a native PDO or Pdo\Mysql connection
  *   with the mysql driver, the owned transaction ends with COMMIT AND NO CHAIN
  *   NO RELEASE or ROLLBACK AND NO CHAIN NO RELEASE, whatever the session
- *   completion_type. A PDO subclass keeps its commit() and rollBack() overrides.
+ *   completion_type. An acknowledged end neither chains a new transaction
+ *   nor releases the session; a failed or lost end confirms nothing about
+ *   it. A PDO subclass keeps its commit() and rollBack() overrides.
  * - Active caller-owned transaction: creates an operation-local savepoint
  *   (maatify_persistence_sp_<32 lowercase hex>) through {@see SavepointScope},
  *   releases it on success and rolls back to it (best effort) on failure. It
@@ -62,6 +64,10 @@ final readonly class PdoSavepointTransactionRunner implements SavepointTransacti
      * raises TransactionExecutionException. The same exception is raised if
      * the caller's transaction is no longer active after SAVEPOINT. Any
      * callback or driver Throwable that escapes this call retains its identity.
+     *
+     * Owned work on an exact native PDO or Pdo\Mysql with the mysql driver
+     * ends with AND NO CHAIN NO RELEASE; a PDO subclass keeps commit() and
+     * rollBack(). See Package Reference §5.1 for the session effect.
      *
      * @template TResult
      *

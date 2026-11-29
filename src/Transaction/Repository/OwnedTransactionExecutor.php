@@ -49,9 +49,12 @@ use Throwable;
  *
  * On a native PDO or Pdo\Mysql instance with the mysql driver, the owned
  * transaction ends with COMMIT AND NO CHAIN NO RELEASE or ROLLBACK AND NO CHAIN
- * NO RELEASE, so a session completion_type of CHAIN or RELEASE neither starts
- * a follow-up transaction nor closes the session. The session setting itself
- * is not changed. When the driver already reports no active transaction,
+ * NO RELEASE. An acknowledged end then neither starts a follow-up transaction
+ * nor closes the session, whatever its completion_type. A failed or lost end
+ * confirms nothing about the session: the original Throwable and its
+ * precedence are kept, cleanup stays best effort, and the failure is no
+ * evidence that the connection can be reused. The session setting itself is
+ * not changed. When the driver already reports no active transaction,
  * PDO::commit() is called and keeps its failure. A PDO subclass and other
  * drivers keep PDO::commit() and PDO::rollBack(), so subclass overrides still
  * run.
