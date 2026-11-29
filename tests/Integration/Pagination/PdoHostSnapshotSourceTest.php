@@ -6,6 +6,7 @@ namespace Maatify\PhpPersistence\Tests\Integration\Pagination;
 
 use Maatify\PhpPersistence\Pagination\Criteria\HostSnapshotCatalog;
 use Maatify\PhpPersistence\Pagination\Enum\HostSnapshotCheckoutStateEnum;
+use Maatify\PhpPersistence\Pagination\Exception\HostSnapshotPaginationException;
 use Maatify\PhpPersistence\Pagination\Repository\PdoHostSnapshotSource;
 use PDO;
 use WeakReference;
@@ -86,6 +87,37 @@ final class PdoHostSnapshotSourceTest extends HostSnapshotIntegrationTestCase
         $pdo = $this->borrowableConnection();
         $pdo->setAttribute(PDO::ATTR_STATEMENT_CLASS, [HostSnapshotTestStatement::class]);
         self::reject(fn() => PdoHostSnapshotSource::attachExclusive($pdo, new HostSnapshotCatalog([])));
+    }
+
+    public function testAttachRejectionsCarryNoDriverInExceptionArguments(): void
+    {
+        $custom = $this->borrowableConnection();
+        $custom->setAttribute(PDO::ATTR_STATEMENT_CLASS, [HostSnapshotTestStatement::class]);
+        $registered = $this->borrowableConnection();
+        $catalog = new HostSnapshotCatalog([]);
+        $source = PdoHostSnapshotSource::attachExclusive($registered, $catalog);
+        $ignoreArgs = ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
+        try {
+            foreach ([$custom, $registered] as $pdo) {
+                try {
+                    PdoHostSnapshotSource::attachExclusive($pdo, $catalog);
+                    self::fail('Expected a Host snapshot contract rejection.');
+                } catch (HostSnapshotPaginationException $rejection) {
+                    $error = $rejection;
+                }
+                self::assertContains('attachExclusive', array_column($error->getTrace(), 'function'));
+                self::assertTraceDoesNotExposeDriver($error);
+            }
+        } finally {
+            if ($ignoreArgs !== false) {
+                ini_set('zend.exception_ignore_args', $ignoreArgs);
+            }
+        }
+        $checkout = $source->checkout();
+        $checkout->beginRepeatableRead();
+        $checkout->rollBack();
+        $checkout->release();
     }
 
     public function testActiveTransactionCannotBeReleasedAsAnIdleCheckout(): void
