@@ -41,18 +41,21 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
         $pdo = $this->connect();
         $session = $this->prepareSession($pdo, $completionType);
 
-        $result = (new $runner($pdo))->run(static fn(): int|false => $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)"));
+        try {
+            $result = (new $runner($pdo))->run(static fn(): int|false => $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)"));
 
-        self::assertSame(1, $result);
-        $this->assertIdleSameSession($pdo, $session, $completionType);
-        self::assertSame([10], $this->values($observer, $table));
+            self::assertSame(1, $result);
+            $this->assertIdleSameSession($pdo, $session, $completionType);
+            self::assertSame([10], $this->values($observer, $table));
 
-        // A second owned call must own and commit its own transaction instead of joining a chained one.
-        (new $runner($pdo))->run(static fn(): int|false => $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)"));
+            // A second owned call must own and commit its own transaction instead of joining a chained one.
+            (new $runner($pdo))->run(static fn(): int|false => $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)"));
 
-        $this->assertIdleSameSession($pdo, $session, $completionType);
-        self::assertSame([10, 20], $this->values($observer, $table));
-        $pdo->exec('SET SESSION completion_type = 0');
+            $this->assertIdleSameSession($pdo, $session, $completionType);
+            self::assertSame([10, 20], $this->values($observer, $table));
+        } finally {
+            self::restoreSession($pdo);
+        }
     }
 
     /** @param class-string<PdoTransactionRunner|PdoSavepointTransactionRunner> $runner */
@@ -76,10 +79,13 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
             $thrown = $caught;
         }
 
-        self::assertSame($failure, $thrown);
-        $this->assertIdleSameSession($pdo, $session, $completionType);
-        self::assertSame([], $this->values($observer, $table));
-        $pdo->exec('SET SESSION completion_type = 0');
+        try {
+            self::assertSame($failure, $thrown);
+            $this->assertIdleSameSession($pdo, $session, $completionType);
+            self::assertSame([], $this->values($observer, $table));
+        } finally {
+            self::restoreSession($pdo);
+        }
     }
 
     public function testCallbackChangeOfCompletionTypeDoesNotChainTheOwnedEnd(): void
@@ -89,14 +95,17 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
         $pdo = $this->connect();
         $session = $this->prepareSession($pdo, 0);
 
-        (new PdoTransactionRunner($pdo))->run(static function () use ($pdo, $table): void {
-            $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
-            $pdo->exec('SET SESSION completion_type = 1');
-        });
+        try {
+            (new PdoTransactionRunner($pdo))->run(static function () use ($pdo, $table): void {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+                $pdo->exec('SET SESSION completion_type = 1');
+            });
 
-        $this->assertIdleSameSession($pdo, $session, 1);
-        self::assertSame([10], $this->values($observer, $table));
-        $pdo->exec('SET SESSION completion_type = 0');
+            $this->assertIdleSameSession($pdo, $session, 1);
+            self::assertSame([10], $this->values($observer, $table));
+        } finally {
+            self::restoreSession($pdo);
+        }
     }
 
     public function testPdoMysqlInstanceEndsWithoutChain(): void
@@ -113,10 +122,7 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
             $this->assertIdleSameSession($pdo, $session, 1);
             self::assertSame([10], $this->values($observer, $table));
         } finally {
-            $pdo->exec('SET SESSION completion_type = 0');
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
+            self::restoreSession($pdo);
         }
     }
 
@@ -143,10 +149,7 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
             self::assertSame([10], $this->values($observer, $table));
             self::assertTrue($pdo->inTransaction(), 'A subclass keeps the 1.0.0 PDO::commit() session effect.');
         } finally {
-            $pdo->exec('SET SESSION completion_type = 0');
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
-            }
+            self::restoreSession($pdo);
         }
     }
 
@@ -169,11 +172,14 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
             $thrown = $caught;
         }
 
-        self::assertInstanceOf(PDOException::class, $thrown);
-        self::assertSame('There is no active transaction', $thrown->getMessage());
-        $this->assertIdleSameSession($pdo, $session, 1);
-        self::assertSame([10], $this->values($observer, $table));
-        $pdo->exec('SET SESSION completion_type = 0');
+        try {
+            self::assertInstanceOf(PDOException::class, $thrown);
+            self::assertSame('There is no active transaction', $thrown->getMessage());
+            $this->assertIdleSameSession($pdo, $session, 1);
+            self::assertSame([10], $this->values($observer, $table));
+        } finally {
+            self::restoreSession($pdo);
+        }
     }
 
     private function dsn(): string
@@ -186,6 +192,22 @@ final class OwnedTransactionCompletionTypeIntegrationTest extends IntegrationTes
         $pdo->exec('SET SESSION completion_type = ' . $completionType);
 
         return $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+    }
+
+    /**
+     * Ends any leftover transaction without chaining or release and restores the
+     * default completion_type, so a failed assertion cannot cascade into tearDown.
+     */
+    private static function restoreSession(PDO $pdo): void
+    {
+        try {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK AND NO CHAIN NO RELEASE');
+            }
+            $pdo->exec('SET SESSION completion_type = 0');
+        } catch (PDOException) {
+            // A released session has nothing left to restore.
+        }
     }
 
     private function assertIdleSameSession(PDO $pdo, string $session, int $completionType): void
