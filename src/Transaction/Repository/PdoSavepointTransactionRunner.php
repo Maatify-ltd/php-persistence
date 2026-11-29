@@ -19,7 +19,9 @@ use Throwable;
  *   most $maxDeadlockRetries times, when the end of the transaction is
  *   attributed to that deadlock, and the same fail-closed handling of a BEGIN
  *   or COMMIT that returns false (TransactionExecutionException). No savepoint
- *   SQL is issued on this path.
+ *   SQL is issued on this path. On pdo_mysql the owned transaction ends with
+ *   COMMIT or ROLLBACK AND NO CHAIN NO RELEASE, whatever the session
+ *   completion_type.
  * - Active caller-owned transaction: creates an operation-local savepoint
  *   (maatify_persistence_sp_<32 lowercase hex>) through {@see SavepointScope},
  *   releases it on success and rolls back to it (best effort) on failure. It

@@ -184,7 +184,7 @@ final class TransactionOutcomeIntegrationTest extends IntegrationTestCase
     ): void {
         $observer = $this->connect();
         $table = $this->createTable($observer);
-        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'COMMIT', $phase]);
+        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'COMMIT AND NO CHAIN NO RELEASE', $phase]);
 
         try {
             $writer = $this->relayedConnection($relay);
@@ -211,7 +211,7 @@ final class TransactionOutcomeIntegrationTest extends IntegrationTestCase
     {
         $observer = $this->connect();
         $table = $this->createTable($observer);
-        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'ROLLBACK', 'after']);
+        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'ROLLBACK AND NO CHAIN NO RELEASE', 'after']);
         $failure = new RuntimeException('Operation rejected.');
 
         try {

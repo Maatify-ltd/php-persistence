@@ -21,6 +21,7 @@ use Throwable;
  *   transaction and to commit without one.
  * - exec(): consumes the next scripted result (default 0) and records the
  *   statement; a successful result refreshes the reported state from the server.
+ *   A successful explicit COMMIT or ROLLBACK statement ends the transaction.
  * - endTransactionOnServer(): InnoDB rolls back the whole transaction of a
  *   deadlock victim; the reported state stays stale.
  *
@@ -29,6 +30,14 @@ use Throwable;
  */
 final class RetryTransactionPdo extends PDO
 {
+    /** Driver reported to the package. A non-mysql name keeps the PDO::commit() and PDO::rollBack() path. */
+    public string $driverName = 'scripted';
+
+    public function getAttribute(int $attribute): mixed
+    {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? $this->driverName : null;
+    }
+
     public int $beginTransactionCalls = 0;
 
     public int $commitCalls = 0;
@@ -141,6 +150,9 @@ final class RetryTransactionPdo extends PDO
 
         if ($result !== false) {
             $this->transactionActive = $this->serverTransactionActive;
+            if (str_starts_with($statement, 'COMMIT ') || str_starts_with($statement, 'ROLLBACK ')) {
+                $this->setBothStates(false);
+            }
         }
 
         return $result;

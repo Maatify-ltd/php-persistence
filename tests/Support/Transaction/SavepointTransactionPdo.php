@@ -9,6 +9,14 @@ use Throwable;
 
 final class SavepointTransactionPdo extends PDO
 {
+    /** Driver reported to the package. A non-mysql name keeps the PDO::commit() and PDO::rollBack() path. */
+    public string $driverName = 'scripted';
+
+    public function getAttribute(int $attribute): mixed
+    {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? $this->driverName : null;
+    }
+
     public int $beginTransactionCalls = 0;
 
     public int $commitCalls = 0;

@@ -46,6 +46,13 @@ use Throwable;
  * Delays before retry 1, 2 and 3: none, uniform 0-10 ms, uniform 0-20 ms. No
  * transaction (and no lock) is held while waiting.
  *
+ * On pdo_mysql the owned transaction ends with COMMIT or ROLLBACK AND NO CHAIN
+ * NO RELEASE, so a session completion_type of CHAIN or RELEASE neither starts
+ * a follow-up transaction nor closes the session. The session setting itself
+ * is not changed. When the driver already reports no active transaction,
+ * PDO::commit() is called and keeps its failure. Other drivers use
+ * PDO::commit() and PDO::rollBack().
+ *
  * @internal Shared owned-transaction mechanism for the transaction runners and raw Ordering.
  */
 final readonly class OwnedTransactionExecutor
@@ -55,6 +62,8 @@ final readonly class OwnedTransactionExecutor
     private const DEADLOCK_SQLSTATE = '40001';
     private const DEADLOCK_DRIVER_CODE = 1213;
     private const SERVER_STATE_PROBE = 'DO 0';
+    private const MYSQL_COMMIT = 'COMMIT AND NO CHAIN NO RELEASE';
+    private const MYSQL_ROLLBACK = 'ROLLBACK AND NO CHAIN NO RELEASE';
 
     /** @var Closure(int): void */
     private Closure $sleep;
@@ -101,6 +110,7 @@ final readonly class OwnedTransactionExecutor
     public function run(callable $callback, bool $rollBackOnFalse = false): mixed
     {
         $retry = 0;
+        $mysql = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
 
         while (true) {
             if (!$this->pdo->beginTransaction()) {
@@ -119,13 +129,13 @@ final readonly class OwnedTransactionExecutor
                     continue;
                 }
 
-                $this->rollBackIfActive();
+                $this->rollBackIfActive($mysql);
 
                 throw $throwable;
             }
 
             if ($rollBackOnFalse && $result === false) {
-                if (!$this->pdo->inTransaction() || !$this->rollBackToIdle()) {
+                if (!$this->pdo->inTransaction() || !$this->rollBackToIdle($mysql)) {
                     throw new TransactionExecutionException('Unable to confirm rollback of the incomplete operation.');
                 }
 
@@ -133,15 +143,15 @@ final readonly class OwnedTransactionExecutor
             }
 
             try {
-                $committed = $this->pdo->commit();
+                $committed = $this->commit($mysql);
             } catch (Throwable $throwable) {
-                $this->rollBackIfActive();
+                $this->rollBackIfActive($mysql);
 
                 throw $throwable;
             }
 
             if (!$committed) {
-                $this->rollBackIfActive();
+                $this->rollBackIfActive($mysql);
 
                 throw new TransactionExecutionException(
                     'PDO commit() failed without throwing; the transaction is not reported as committed.',
@@ -216,16 +226,35 @@ final readonly class OwnedTransactionExecutor
         ($this->sleep)(($this->randomDelay)(0, $ceilingMicroseconds));
     }
 
-    private function rollBackToIdle(): bool
+    /** Ends the owned transaction without a chained transaction or session release on pdo_mysql. */
+    private function commit(bool $mysql): bool
     {
-        return $this->pdo->rollBack() && !$this->pdo->inTransaction();
+        if (!$mysql || !$this->pdo->inTransaction()) {
+            return $this->pdo->commit();
+        }
+
+        return $this->pdo->exec(self::MYSQL_COMMIT) !== false;
     }
 
-    private function rollBackIfActive(): void
+    private function rollBack(bool $mysql): bool
+    {
+        if (!$mysql) {
+            return $this->pdo->rollBack();
+        }
+
+        return $this->pdo->exec(self::MYSQL_ROLLBACK) !== false;
+    }
+
+    private function rollBackToIdle(bool $mysql): bool
+    {
+        return $this->rollBack($mysql) && !$this->pdo->inTransaction();
+    }
+
+    private function rollBackIfActive(bool $mysql): void
     {
         try {
             if ($this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
+                $this->rollBack($mysql);
             }
         } catch (Throwable) {
             // A failed state check or rollback must not mask the primary failure.

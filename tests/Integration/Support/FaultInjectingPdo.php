@@ -12,7 +12,8 @@ use RuntimeException;
 /**
  * Real database connection that can make a matching control statement fail
  * (exec() returns false or throws, the statement is NOT executed), a
- * matching prepare() throw, or the next rollBack() fail before dispatch.
+ * matching prepare() throw, or the next full rollback fail before dispatch,
+ * whether issued through rollBack() or an explicit ROLLBACK statement.
  * These faults leave the surrounding work on the real server. Originally captured from
  * legacy tests/Support/MySql/FaultInjectingPdo.php (1f6a7aa, provenance gate
  * recorded in the WU-8 pull request).
@@ -48,18 +49,16 @@ final class FaultInjectingPdo extends PDO
 
     public function rollBack(): bool
     {
-        $fault = $this->rollbackFault;
-        $this->rollbackFault = null;
-        if ($fault instanceof PDOException) {
-            throw $fault;
-        }
-
-        return $fault === false ? false : parent::rollBack();
+        return $this->consumeRollbackFault() ?? parent::rollBack();
     }
 
     public function exec(string $statement): int|false
     {
         $this->executed[] = $statement;
+
+        if (preg_match('/^ROLLBACK(?! TO )/', $statement) === 1 && $this->consumeRollbackFault() === false) {
+            return false;
+        }
 
         foreach ($this->execFaults as $fault) {
             if (preg_match($fault['regex'], $statement) === 1) {
@@ -76,6 +75,18 @@ final class FaultInjectingPdo extends PDO
         }
 
         return parent::exec($statement);
+    }
+
+    /** Applies the pending full-rollback fault, or returns null when none is pending. */
+    private function consumeRollbackFault(): ?bool
+    {
+        $fault = $this->rollbackFault;
+        $this->rollbackFault = null;
+        if ($fault instanceof PDOException) {
+            throw $fault;
+        }
+
+        return $fault === false ? false : null;
     }
 
     /** @param array<mixed> $options */
