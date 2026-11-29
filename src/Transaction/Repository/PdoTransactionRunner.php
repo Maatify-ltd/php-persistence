@@ -31,6 +31,14 @@ use PDO;
  * Nothing else is retried: not 1205 or other errors, not BEGIN or COMMIT
  * failures, not caller-owned transactions.
  *
+ * On a native PDO or Pdo\Mysql connection with the mysql driver, the owned
+ * transaction ends with COMMIT AND NO CHAIN NO RELEASE or ROLLBACK AND NO CHAIN
+ * NO RELEASE. After an acknowledged end, a session completion_type of CHAIN or
+ * RELEASE neither chains a new transaction nor releases the session. A failed
+ * or lost end confirms nothing about the session and does not make it safe to
+ * reuse. The setting is not changed. A PDO subclass keeps its commit() and
+ * rollBack() overrides.
+ *
  * Replay re-executes the WHOLE callback. Its effects outside this PDO connection
  * (e-mails, HTTP calls, files, other connections, in-memory state) are not
  * rolled back and would be repeated; keep them outside the callback or make
@@ -64,6 +72,10 @@ final readonly class PdoTransactionRunner implements TransactionRunnerInterface
      * A false BEGIN prevents the callback from running. A false COMMIT
      * suppresses the result after best-effort rollback. Any callback or
      * driver Throwable that escapes this call retains its identity.
+     *
+     * On an exact native PDO or Pdo\Mysql with the mysql driver, owned work
+     * ends with AND NO CHAIN NO RELEASE; a PDO subclass keeps commit() and
+     * rollBack(). See Package Reference §5.1 for the session effect.
      *
      * @template TResult
      *

@@ -8,6 +8,7 @@ use Maatify\PhpPersistence\Ordering\Repository\ScopedOrderingManager;
 use Maatify\PhpPersistence\Tests\Support\Ordering\OrderingFailureInjector;
 use PDO;
 use PDOException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Throwable;
 
@@ -177,6 +178,55 @@ final class ScopedOrderingManagerTransactionTest extends OrderingIntegrationTest
         self::assertFalse($result);
         self::assertSame($before, $this->reader()->globalOrdersById());
         self::assertFalse($this->pdo()->inTransaction());
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function chainingCompletionTypes(): iterable
+    {
+        yield 'CHAIN' => [1];
+        yield 'RELEASE' => [2];
+    }
+
+    /** DEC-039: owned commit and the rollback before false end without chain or release. */
+    #[DataProvider('chainingCompletionTypes')]
+    public function testOwnedMoveAndMissingTargetLeaveTheSameSessionIdleUnderCompletionType(int $completionType): void
+    {
+        $ids = $this->insertGlobalOrders(1, 2, 3);
+        $this->pdo()->exec('SET SESSION completion_type = ' . $completionType);
+        $session = $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()');
+
+        try {
+            self::assertTrue($this->manager->moveWithinScope($this->pdo(), $this->globalConfig(), null, $ids[0], 3));
+            self::assertFalse($this->pdo()->inTransaction(), 'The owned commit must not chain into a new transaction.');
+            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'), 'The owned commit must not release the session.');
+            self::assertFalse($this->pdo()->inTransaction(), 'The server reports no transaction after a successful statement.');
+            self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
+
+            self::assertFalse($this->manager->moveWithinScope($this->pdo(), $this->globalConfig(), null, $ids[2] + 100, 1));
+            self::assertFalse($this->pdo()->inTransaction(), 'The owned rollback must not chain into a new transaction.');
+            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'), 'The owned rollback must not release the session.');
+            self::assertFalse($this->pdo()->inTransaction(), 'The server reports no transaction after a successful statement.');
+            self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
+        } finally {
+            self::endLeftoverWork($this->pdo());
+        }
+    }
+
+    /**
+     * Ends any leftover transaction without chaining or release, so tearDown DDL
+     * cannot wait on its locks, and restores the default completion_type. A
+     * released session cannot replace the original assertion.
+     */
+    private static function endLeftoverWork(PDO $pdo): void
+    {
+        try {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK AND NO CHAIN NO RELEASE');
+            }
+            $pdo->exec('SET SESSION completion_type = 0');
+        } catch (PDOException) {
+            // A released session holds no transaction to clean up.
+        }
     }
 
     public function testNoOpClosesOwnedTransaction(): void

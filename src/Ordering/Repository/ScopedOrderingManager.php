@@ -191,6 +191,11 @@ final readonly class ScopedOrderingManager
      * - false when the target update affects zero rows and the move is undone.
      * A false result from an owned move requires rollback acknowledgement and
      * an idle PDO transaction state. A rollback failure propagates.
+     * On an exact native PDO or Pdo\Mysql with the mysql driver, the owned
+     * commit and rollback use AND NO CHAIN NO RELEASE; a PDO subclass keeps
+     * commit() and rollBack(). An acknowledged end neither chains a new
+     * transaction nor releases the session; a failed or lost end confirms
+     * nothing about it (Package Reference §5.1).
      *
      * In a caller-owned transaction, a range-shift or target-write failure
      * triggers best-effort cleanup of the operation-local savepoint

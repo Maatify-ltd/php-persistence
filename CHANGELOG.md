@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - `PdoHostSnapshotSource::attachExclusive()` rejections no longer expose the Host PDO in B's exception trace arguments when `zend.exception_ignore_args` is disabled.
+- On a native `PDO` or `Pdo\Mysql` connection with the `mysql` driver, package-owned transactions in `PdoTransactionRunner`, `PdoSavepointTransactionRunner` and raw Ordering end with `COMMIT AND NO CHAIN NO RELEASE` or `ROLLBACK AND NO CHAIN NO RELEASE`. After an acknowledged commit or rollback, a session `completion_type` of `CHAIN` or `RELEASE` no longer leaves a chained transaction open or releases the session. A failed or lost end still confirms nothing about the session. The session setting is not changed. A `PDO` subclass keeps its `commit()` and `rollBack()` overrides and their 1.0.0 behavior. See [DEC-039](docs/decisions/DEC-039-owned-transaction-end-without-chain-or-release.md).
 
 ## [1.0.0] - 2026-11-28
 
