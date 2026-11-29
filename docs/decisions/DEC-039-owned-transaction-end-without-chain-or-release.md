@@ -3,7 +3,7 @@
 - **Decision ID:** `DEC-039`
 - **Status:** `ACTIVE`
 - **Date:** `2026-11-29`
-- **Decision Authority:** Project Owner. [Approval recorded in Issue #118](https://github.com/Maatify-ltd/php-persistence/issues/118#issuecomment-7260829477).
+- **Decision Authority:** Project Owner. [Approval recorded in Issue #118](https://github.com/Maatify-ltd/php-persistence/issues/118#issuecomment-7260829477). [Narrowing to native `PDO` and `Pdo\Mysql` confirmed](https://github.com/Maatify-ltd/php-persistence/issues/118#issuecomment-7262637207).
 - **Scope / Concern:** How the package ends a transaction it owns on a native `PDO` or `Pdo\Mysql` connection with the `mysql` driver through `PdoTransactionRunner`, `PdoSavepointTransactionRunner` and raw `ScopedOrderingManager` operations.
 - **Supersedes:** —
 - **Superseded By:** —
