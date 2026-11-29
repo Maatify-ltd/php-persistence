@@ -197,15 +197,15 @@ final class ScopedOrderingManagerTransactionTest extends OrderingIntegrationTest
 
         try {
             self::assertTrue($this->manager->moveWithinScope($this->pdo(), $this->globalConfig(), null, $ids[0], 3));
-            self::assertFalse($this->pdo()->inTransaction());
-            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'));
-            self::assertFalse($this->pdo()->inTransaction());
+            self::assertFalse($this->pdo()->inTransaction(), 'The owned commit must not chain into a new transaction.');
+            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'), 'The owned commit must not release the session.');
+            self::assertFalse($this->pdo()->inTransaction(), 'The server reports no transaction after a successful statement.');
             self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
 
             self::assertFalse($this->manager->moveWithinScope($this->pdo(), $this->globalConfig(), null, $ids[2] + 100, 1));
-            self::assertFalse($this->pdo()->inTransaction());
-            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'));
-            self::assertFalse($this->pdo()->inTransaction());
+            self::assertFalse($this->pdo()->inTransaction(), 'The owned rollback must not chain into a new transaction.');
+            self::assertSame($session, $this->scalar($this->pdo(), 'SELECT CONNECTION_ID()'), 'The owned rollback must not release the session.');
+            self::assertFalse($this->pdo()->inTransaction(), 'The server reports no transaction after a successful statement.');
             self::assertSame([$ids[0] => 3, $ids[1] => 1, $ids[2] => 2], $this->reader($this->controlPdo)->globalOrdersById());
         } finally {
             $this->pdo()->exec('SET SESSION completion_type = 0');

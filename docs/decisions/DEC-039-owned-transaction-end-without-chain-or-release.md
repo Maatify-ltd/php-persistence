@@ -4,7 +4,7 @@
 - **Status:** `ACTIVE`
 - **Date:** `2026-11-29`
 - **Decision Authority:** Project Owner. [Approval recorded in Issue #118](https://github.com/Maatify-ltd/php-persistence/issues/118#issuecomment-7260829477).
-- **Scope / Concern:** How the package ends a transaction it owns on `pdo_mysql` through `PdoTransactionRunner`, `PdoSavepointTransactionRunner` and raw `ScopedOrderingManager` operations.
+- **Scope / Concern:** How the package ends a transaction it owns on a native `PDO` or `Pdo\Mysql` connection with the `mysql` driver through `PdoTransactionRunner`, `PdoSavepointTransactionRunner` and raw `ScopedOrderingManager` operations.
 - **Supersedes:** —
 - **Superseded By:** —
 - **Canonical Contract / Current Owner:** [Package Reference §5.1](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#51-pdotransactionrunnerrun).
@@ -27,7 +27,7 @@ An explicit end settles the database outcome and leaves the same session idle in
 - Signatures, named arguments, results and exception types are unchanged.
 - With the default `NO_CHAIN`, the explicit statements have the same database and session effect as `PDO::commit()` and `PDO::rollBack()`.
 - A native `PDO` or `Pdo\Mysql` object has no Host override to bypass. A subclass keeps its overrides, so inheritance-based Hosts observe no change.
-- With `CHAIN` or `RELEASE`, the 1.0.0 effect contradicted published guarantees. A chained transaction was later joined as a caller-owned transaction, and `RELEASE` closed a connection that the Host owns ([Package Reference §1.1 and §4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#4-ownership-vocabulary)). Raw Ordering raised instead of returning the `false` result it promises after an owned rollback to idle state ([§5.4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager)).
+- With `CHAIN` or `RELEASE`, the 1.0.0 effect contradicted published guarantees. A chained transaction was later joined as a caller-owned transaction, and `RELEASE` closed a connection that the Host owns ([Package Reference §1.1 and §4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#4-ownership-vocabulary)). Under `CHAIN`, raw Ordering raised `TransactionExecutionException` instead of returning the `false` result it promises after an owned rollback to idle state. Under `RELEASE`, it returned `false` on a session that was already closed ([§5.4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager)).
 
 The change therefore restores published guarantees and is a bug fix under [§4.3](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#43-bug-fix-مقابل-تغيير-ضمان-منشور).
 
