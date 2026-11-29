@@ -18,7 +18,7 @@
 1. On a connection that is exactly `PDO` or `Pdo\Mysql` with the `mysql` driver, a package-owned transaction ends with `COMMIT AND NO CHAIN NO RELEASE` or `ROLLBACK AND NO CHAIN NO RELEASE`. This covers the commit, the rollback after a callback or commit failure, and the rollback that raw Ordering requires before a `false` result.
 2. The package does not read, check or change `completion_type`. A session with `CHAIN` or `RELEASE` stays eligible, including when the callback changes the setting during the owned transaction.
 3. If the driver already reports no active transaction when the commit is due, the package calls `PDO::commit()` and keeps that failure, as before. A `PDO` subclass keeps `commit()` and `rollBack()`, so its overrides still run and the session setting still applies to those calls. Other drivers also keep these methods. The exact-class check matches the eligibility rule of B, Protected and Safe Matched Mutation.
-4. An unacknowledged control statement still raises `TransactionExecutionException`. A thrown control failure and the original callback throwable keep their identity. Deadlock replay, caller-owned participation and savepoint behavior are unchanged.
+4. When transaction control is the primary failure, a `false` control return or an unconfirmed mandatory owned rollback raises `TransactionExecutionException`; a driver `Throwable` propagates unchanged. When a callback or commit `Throwable` is already primary, best-effort rollback never replaces it; a `false` commit still raises `TransactionExecutionException` after best-effort cleanup. This follows [DEC-034](./DEC-034-raw-ordering-settlement-failures.md) item 2. Deadlock replay, caller-owned participation and savepoint behavior are unchanged.
 
 ## Rationale
 
