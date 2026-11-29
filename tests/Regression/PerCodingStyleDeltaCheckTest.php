@@ -35,6 +35,8 @@ final class PerCodingStyleDeltaCheckTest extends TestCase
 
     /**
      * Runs the actual verifier and captures its status and both output streams.
+     * Both streams go to temporary files, so output larger than a pipe buffer
+     * cannot block the verifier while the test waits for the other stream.
      *
      * @return array{int, string, string}
      */
@@ -44,14 +46,37 @@ final class PerCodingStyleDeltaCheckTest extends TestCase
         if ($file !== null) {
             $command[] = $file;
         }
-        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
-        self::assertIsResource($process);
-        $output = (string) stream_get_contents($pipes[1]);
-        $errors = (string) stream_get_contents($pipes[2]);
-        fclose($pipes[1]);
-        fclose($pipes[2]);
+        $outputFile = tempnam(sys_get_temp_dir(), 'percs-out-');
+        $errorFile = tempnam(sys_get_temp_dir(), 'percs-err-');
+        self::assertIsString($outputFile);
+        self::assertIsString($errorFile);
 
-        return [proc_close($process), $output, $errors];
+        try {
+            $process = proc_open($command, [1 => ['file', $outputFile, 'w'], 2 => ['file', $errorFile, 'w']], $pipes);
+            self::assertIsResource($process);
+            $status = proc_close($process);
+
+            return [$status, (string) file_get_contents($outputFile), (string) file_get_contents($errorFile)];
+        } finally {
+            unlink($outputFile);
+            unlink($errorFile);
+        }
+    }
+
+    public function testVerifierOutputLargerThanAPipeBufferIsCapturedWithoutBlocking(): void
+    {
+        $script = sys_get_temp_dir() . '/percs-flood-' . bin2hex(random_bytes(8)) . '.php';
+        file_put_contents($script, "<?php\nfwrite(STDERR, str_repeat('e', 262144));\nfwrite(STDOUT, str_repeat('o', 131072));\nexit(3);\n");
+
+        try {
+            [$status, $output, $errors] = self::runVerifier($script);
+        } finally {
+            unlink($script);
+        }
+
+        self::assertSame(3, $status);
+        self::assertSame(131072, strlen($output));
+        self::assertSame(262144, strlen($errors));
     }
 
     /**
