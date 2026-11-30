@@ -35,6 +35,7 @@ $examples = [
     'pagination_static_sort_usage.php',
     'pagination_dynamic_sort_usage.php',
     'pagination_snapshot_usage.php',
+    'pagination_page_read_usage.php',
     'verified_transaction_usage.php',
     'safe_matched_mutation_usage.php',
     'pagination_keyset_usage.php',

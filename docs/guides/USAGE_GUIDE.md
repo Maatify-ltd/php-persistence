@@ -22,6 +22,7 @@ This guide covers Stable `1.0.0`. [Install the published release](../../README.m
 | Pagination | `PdoPaginator::paginate()` | [§2](#2-pagination) | [examples/pagination_basic_usage.php](../../examples/pagination_basic_usage.php) |
 | Pagination · Optional static composite sort | `PdoPaginator::paginateWithStaticSort()` | [Static composite sorting](#optional-static-composite-sorting) | [examples/pagination_static_sort_usage.php](../../examples/pagination_static_sort_usage.php) |
 | Pagination · Optional dynamic sort | `PdoPaginator::paginateWithDynamicSort()` | [Dynamic sorting](#optional-dynamic-sorting) | [examples/pagination_dynamic_sort_usage.php](../../examples/pagination_dynamic_sort_usage.php) |
+| Pagination · Optional page read attempt | `new PdoPageReadAttempt()` then `run()` | [Page read attempt](#optional-page-read-attempt) | [examples/pagination_page_read_usage.php](../../examples/pagination_page_read_usage.php) |
 | Pagination · Optional delegated snapshot (C1) | `PdoSnapshotPaginator::forExclusiveRead()` then `paginate()` | [C1 snapshot pagination](#optional-c1-snapshot-pagination) | [examples/pagination_snapshot_usage.php](../../examples/pagination_snapshot_usage.php) |
 | Pagination · Optional Host transaction snapshot (B) | `PdoHostSnapshotSource::attachExclusive()` then `PdoHostSnapshotPaginator::paginate()` with an authorized page attempt | [B pagination in a Host transaction](#optional-b-pagination-in-a-host-transaction) | [Host integration example](../../examples/pagination_host_snapshot_usage.php) |
 | Pagination · Optional forward-only Keyset | `PdoKeysetPaginator::paginate()` | [Forward-only Keyset pagination](#optional-forward-only-keyset-pagination) | [examples/pagination_keyset_usage.php](../../examples/pagination_keyset_usage.php) |
@@ -256,6 +257,7 @@ See [Package Reference §3.3 and §5.3](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.
 | Numbered pages and counts | `PdoPaginator::paginate()` | Runs total and filtered counts, then the bounded data read when rows match. The Host owns the read view. |
 | A fixed tuple for a named sort | `paginateWithStaticSort()` with `StaticSortPlan` | Same Offset reads. The Host supplies the full stable order and its tie. |
 | Request-selected sort priority | `paginateWithDynamicSort()` | Same Offset reads. The Host allowlists keys, configures a unique tie, and keeps input adaptation. |
+| One consistent page on the Host's own idle PDO, without delegation | `(new PdoPageReadAttempt())->run()` | Owns one read-only snapshot on an eligible idle session with server autocommit. The receipt names any Host action. |
 | One consistent page on a delegated idle reader | `PdoSnapshotPaginator::forExclusiveRead()` then `paginate()` | C1 owns one read-only transaction. The Host handles the checkout outcome before reuse. |
 | Pages that include earlier writes in the same Host transaction | [B pagination](#optional-b-pagination-in-a-host-transaction) on an idle, exclusively delegated PDO | The Host starts the transaction through the checkout. Registered writes and page reads share the confirmed transaction. |
 | Forward continuation without counts | [Keyset pagination](#optional-forward-only-keyset-pagination) | Keyset v1 seeks on one immutable, unique positive integer ID. The authenticated cursor binds the query and Host scope. The Host owns the connection and signing keys. |
@@ -279,6 +281,17 @@ Use this Offset path when a grid or other caller selects up to three sort keys i
 - **Public call** — pass the descriptor, request, configuration, sort list and mapper to `PdoPaginator::paginateWithDynamicSort()`. An empty list uses the configured default order.
 - **Result** — `MultiSortPageResultDTO::page` holds the existing page. The two sort lists expose the normalized selection and the effective order. An automatically appended tie appears with `key: null` and its actual direction. The [runnable example](../../examples/pagination_dynamic_sort_usage.php) checks the resulting order across three pages.
 - **Boundary** — the Host owns the SQL, identifiers, connection and unique ordering on the actual result rows. `allowTieBreakerSelection` is a Host policy for the configured public tie key. To reserve the physical column from selection also omit its public aliases. Sort order alone provides no shared snapshot across requests. See the [dynamic sort contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#535-optional-dynamic-offset-sorting).
+
+### Optional page read attempt
+
+Use the page read attempt when the application already holds one Host PDO and needs total, filtered count and data from one read view. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
+
+1. Build the same descriptor, request and configuration used for standard pagination. The queries are trusted, non-locking reads, and the mapper does not use the same PDO.
+2. Call `(new PdoPageReadAttempt())->run($pdo, $query, $request, $config, $mapper)`. On an idle session with server autocommit, the call owns one read-only `REPEATABLE READ` snapshot, ends it explicitly and returns the page. It writes no transaction SQL into your application.
+3. Inside your own transaction, choose `new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction)`. The page then runs in your transaction without any control statement, and your transaction defines its consistency. The default policy refuses that case instead.
+4. On an exception, the original throwable escapes. Keep the attempt to read `settlement()` and apply `hostAction`. `ResolveHostScope` means your session remains, so resolve your transaction scope before continuing. `StopAndReconcileConnection` means stop using that PDO and reconcile or retire it. The package never retries, closes or replaces the connection, and an observed idle state does not certify pool reuse.
+
+Do not leave a pending `SET TRANSACTION` for the next transaction when calling the owned path, because the attempt overrides and consumes it. See the [contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#536-optional-page-read-attempt) and the [runnable example](../../examples/pagination_page_read_usage.php).
 
 ### Optional C1 snapshot pagination
 

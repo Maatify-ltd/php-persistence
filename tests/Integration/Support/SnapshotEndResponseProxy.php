@@ -78,6 +78,8 @@ $b1Phases = ['precheck', 'park', 'shift', 'finalize', 'delete', 'compact', 'veri
 $b1Fault = $stage === 'b1-invalid-statement' || $stage === 'b1-empty-update';
 if ($host === false || $port === false || !in_array($target, [
     'START TRANSACTION READ ONLY',
+    'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ',
+    'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY',
     'START TRANSACTION READ WRITE',
     'COMMIT',
     'ROLLBACK',
@@ -104,6 +106,7 @@ if ($host === false || $port === false || !in_array($target, [
     'matched-arrival',
     'matched-contender',
     'matched-timeout',
+    'page-read-barrier',
 ], true)
     || ($b1Fault && !in_array($fixtureTable, $b1Phases, true))
     || ($stage === 'protected-tail-churn' && preg_match('/\Ait_ordering_scoped_[0-9a-f]{12}\z/', $fixtureTable) !== 1)
@@ -113,6 +116,8 @@ if ($host === false || $port === false || !in_array($target, [
         || !in_array($matchedAction, ['', 'gap-open', 'gap-blocked'], true)))
     || ($stage === 'matched-contender' && ($target !== 'UPDATE' || !in_array($matchedAction, ['update', 'delete'], true)))
     || ($stage === 'matched-timeout' && $target !== 'ROLLBACK TO SAVEPOINT')
+    || ($stage === 'page-read-barrier' && ($target !== 'UPDATE' || preg_match('/\Ait_pagination_[0-9a-f]{12}\z/', $fixtureTable) !== 1
+        || !in_array($matchedKey, ['insert', 'update', 'delete'], true)))
 ) {
     throw new InvalidArgumentException('Missing relay target.');
 }
@@ -138,6 +143,7 @@ try {
             stream_set_timeout($server, 10);
             $awaitingTargetResponse = false;
             $savepointSent = false;
+            $barrierWritten = false;
             $orderingErrorSent = false;
             $b1Updates = 0;
             $b1Delete = false;
@@ -177,6 +183,27 @@ try {
                 }
                 if ($peer === $client && $sequence === 0) {
                     $timeoutFence?->acceptCommand($payload);
+                }
+                if ($stage === 'page-read-barrier' && !$barrierWritten && $peer === $client && $sequence === 0
+                    && (str_starts_with($payload, "\x03") || str_starts_with($payload, "\x16"))
+                    && str_contains($payload, $matchedKey === 'insert' ? 'AS filtered_count' : 'SELECT id, tenant_id')
+                ) {
+                    // Commit one concurrent write on another session before the page read sees this statement.
+                    $barrierWriter = new PDO(
+                        'mysql:host=' . $host . ';port=' . $port . ';dbname=' . getenv('PHP_PERSISTENCE_IT_DATABASE'),
+                        (string) getenv('PHP_PERSISTENCE_IT_USER'),
+                        (string) getenv('PHP_PERSISTENCE_IT_PASSWORD'),
+                        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 4],
+                    );
+                    $barrierWriter->exec(match ($matchedKey) {
+                        'insert' => "INSERT INTO `$fixtureTable` (tenant_id, category, name, score, is_active, nullable_code, created_at) VALUES (1, 'book', 'Concurrent', 40, 1, NULL, '2026-01-04 00:00:00.000000')",
+                        'update' => "UPDATE `$fixtureTable` SET is_active = 0 WHERE tenant_id = 1 AND name = 'Beta'",
+                        default => "DELETE FROM `$fixtureTable` WHERE tenant_id = 1 AND name = 'Beta'",
+                    });
+                    $barrierWriter = null;
+                    $barrierWritten = true;
+                    echo "BARRIER WRITE COMMITTED\n";
+                    fflush(STDOUT);
                 }
                 if ($matchedMode && $peer === $client && $sequence === 0) {
                     if (str_starts_with($payload, "\x16SELECT ") && str_contains($payload, '.`' . $fixtureTable . '`')

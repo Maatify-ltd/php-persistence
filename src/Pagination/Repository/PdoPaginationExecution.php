@@ -14,7 +14,6 @@ use Maatify\PhpPersistence\Pagination\Exception\InvalidPaginationQueryException;
 use Maatify\PhpPersistence\Pagination\Exception\PaginationExecutionException;
 use Maatify\PhpPersistence\Pagination\ValueObject\ResolvedDynamicSort;
 use PDO;
-use PDOStatement;
 use Throwable;
 
 /** @internal Executes the common page SQL without taking transaction ownership. */
@@ -57,6 +56,33 @@ final readonly class PdoPaginationExecution
         ?StaticSortPlan $staticSort = null,
         ?ResolvedDynamicSort $dynamicSort = null,
     ): PageResultDTO {
+        return $this->paginateOn(new PaginationConnection($pdo), $query, $request, $config, $mapper, $resources, $staticSort, $dynamicSort);
+    }
+
+    /**
+     * Runs the same page engine on a driver holder, so these library frames
+     * carry the holder instead of the driver or its statements.
+     *
+     * @throws PaginationExecutionException When a statement fails without throwing
+     *                                      or a count, row, or mapped item is invalid.
+     * @throws InvalidPaginationQueryException When a static plan excludes the resolved sort key.
+     *
+     * @template TItem of array<array-key, mixed>|object
+     *
+     * @param callable(array<string, mixed>): TItem $mapper
+     *
+     * @return PageResultDTO<TItem>
+     */
+    public function paginateOn(
+        PaginationConnection $connection,
+        PdoPaginationQueryDescriptor $query,
+        PageRequest $request,
+        PaginationConfig $config,
+        callable $mapper,
+        ?SnapshotReadResources $resources = null,
+        ?StaticSortPlan $staticSort = null,
+        ?ResolvedDynamicSort $dynamicSort = null,
+    ): PageResultDTO {
         $page = $this->normalizePage($request->page);
         $perPage = $this->normalizePerPage($request->perPage, $config);
         $sortBy = $dynamicSort?->primaryKey() ?? $this->resolveSortBy($request->sortBy, $config);
@@ -64,8 +90,8 @@ final readonly class PdoPaginationExecution
         $trailingTerms = $staticSort?->trailingTermsFor($sortBy);
         /** @var list<TItem> $data */
         $data = [];
-        $total = $this->executeCount($pdo, $query->totalSql, $query->totalParams, $resources);
-        $filtered = $this->executeCount($pdo, $query->filteredCountSql, $query->filteredCountParams, $resources);
+        $total = $this->executeCount($connection, $query->totalSql, $query->totalParams, $resources);
+        $filtered = $this->executeCount($connection, $query->filteredCountSql, $query->filteredCountParams, $resources);
         $totalPages = $filtered === 0 ? 0 : intdiv($filtered - 1, $perPage) + 1;
 
         if ($filtered === 0) {
@@ -85,7 +111,7 @@ final readonly class PdoPaginationExecution
                 ? $this->buildDataSql($query->dataSql, $primary, $sortDirection, $config->sortWhitelist->quotedIdentifierFor($config->tieBreakerSortBy), $config->tieBreakerDirection)
                 : $this->buildStaticDataSql($query->dataSql, $primary, $sortDirection, $trailingTerms);
         }
-        $statement = $this->prepareStatement($pdo, $sql);
+        $statement = $this->prepareStatement($connection, $sql);
         $resources?->track($statement);
         $this->bindParameters($statement, $query->dataParams);
         $this->bindValue($statement, self::LIMIT_PARAMETER, $perPage);
@@ -226,9 +252,9 @@ final readonly class PdoPaginationExecution
      *
      * @param array<string, string|int|bool|null> $params
      */
-    private function executeCount(PDO $pdo, string $sql, array $params, ?SnapshotReadResources $resources): int
+    private function executeCount(PaginationConnection $connection, string $sql, array $params, ?SnapshotReadResources $resources): int
     {
-        $statement = $this->prepareStatement($pdo, $sql);
+        $statement = $this->prepareStatement($connection, $sql);
         $resources?->track($statement);
         $this->bindParameters($statement, $params);
         if (! $statement->execute()) {
@@ -264,10 +290,10 @@ final readonly class PdoPaginationExecution
         return $this->normalizeCountValue(reset($row));
     }
 
-    private function prepareStatement(PDO $pdo, string $sql): PDOStatement
+    private function prepareStatement(PaginationConnection $connection, string $sql): PaginationStatement
     {
-        $statement = $pdo->prepare($sql);
-        if ($statement === false) {
+        $statement = $connection->prepare($sql);
+        if ($statement === null) {
             throw new PaginationExecutionException('Failed to prepare pagination query.');
         }
 
@@ -275,7 +301,7 @@ final readonly class PdoPaginationExecution
     }
 
     /** @param array<string, string|int|bool|null> $params */
-    private function bindParameters(PDOStatement $statement, array $params): void
+    private function bindParameters(PaginationStatement $statement, array $params): void
     {
         foreach ($params as $key => $value) {
             $this->bindValue($statement, $key, $value);
@@ -286,7 +312,7 @@ final readonly class PdoPaginationExecution
      * Binds a bare placeholder name using the appropriate PDO type. A driver
      * failure reported as false raises PaginationExecutionException.
      */
-    private function bindValue(PDOStatement $statement, string $key, string|int|bool|null $value): void
+    private function bindValue(PaginationStatement $statement, string $key, string|int|bool|null $value): void
     {
         if (! $statement->bindValue(':' . $key, $value, $this->pdoParameterType($value))) {
             throw new PaginationExecutionException('Failed to bind pagination parameter.');
@@ -309,7 +335,7 @@ final readonly class PdoPaginationExecution
      *
      * @return array<string, mixed>|false
      */
-    private function fetchAssociativeOrEof(PDOStatement $statement): array|false
+    private function fetchAssociativeOrEof(PaginationStatement $statement): array|false
     {
         /** @var mixed $row The PDO stub is narrower than what a driver or test double may return. */
         $row = $statement->fetch(PDO::FETCH_ASSOC);
