@@ -1,0 +1,29 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Command;
+
+/**
+ * An explicit decision for PdoTransactionAttempt::runWithDecision(), with an
+ * independent application payload. Payloads, including false, null and
+ * objects, pass through unchanged when the attempt confirms the effect.
+ * Only runWithDecision() interprets this command; run() returns it as an
+ * ordinary result.
+ */
+final readonly class TransactionDecisionCommand
+{
+    private function __construct(public bool $isApply, public mixed $payload) {}
+
+    /** Commits the owned transaction, or keeps the work pending in the Host transaction. */
+    public static function apply(mixed $payload = null): self
+    {
+        return new self(true, $payload);
+    }
+
+    /** Rolls back the owned transaction, or undoes the work to the Host operation savepoint. */
+    public static function discard(mixed $payload = null): self
+    {
+        return new self(false, $payload);
+    }
+}

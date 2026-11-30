@@ -79,11 +79,12 @@ src/
 │   ├── Repository/{HostSnapshotRetirement,PdoPageReadAttempt,PdoPaginator}.php
 │   └── ValueObject/SortWhitelist.php
 └── Transaction/
-    ├── Command/VerifiedTransactionDecisionCommand.php
+    ├── Command/{TransactionDecisionCommand,VerifiedTransactionDecisionCommand}.php
     ├── Exception/{InvalidTransactionConfigurationException,
     │              TransactionExecutionException}.php
     └── Repository/{TransactionRunnerInterface,
                     SavepointTransactionRunnerInterface,
+                    PdoTransactionAttempt,
                     PdoTransactionRunner,
                     PdoSavepointTransactionRunner}.php
                     + @internal executor and savepoint helper

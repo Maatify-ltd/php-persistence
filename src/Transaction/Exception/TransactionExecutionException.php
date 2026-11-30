@@ -13,7 +13,10 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
  * Reports a non-throwing PDO transaction-control failure, including the
  * required rollback for a raw Ordering move. Also reports an unconfirmed
  * owned Ordering rollback or a caller transaction that has ended at an
- * operation boundary that requires it to remain active.
+ * operation boundary that requires it to remain active. The transaction
+ * attempt also uses it when it cannot confirm a session, savepoint,
+ * transaction state or control operation, and when runWithDecision()
+ * receives a value that is not a TransactionDecisionCommand.
  */
 final class TransactionExecutionException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
 {

@@ -123,7 +123,7 @@ if ($host === false || $port === false || !in_array($target, [
     || ($stage === 'matched-timeout' && $target !== 'ROLLBACK TO SAVEPOINT')
     || ($stage === 'page-read-barrier' && ($target !== 'UPDATE' || preg_match('/\Ait_pagination_[0-9a-f]{12}\z/', $fixtureTable) !== 1
         || !in_array($matchedKey, ['insert', 'update', 'delete', 'soft-delete'], true)))
-    || ($stage === 'withhold-reply' && !in_array($target, ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY'], true))
+    || ($stage === 'withhold-reply' && !in_array($target, ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY', 'START TRANSACTION READ WRITE', 'SAVEPOINT'], true))
 ) {
     throw new InvalidArgumentException('Missing relay target.');
 }
@@ -242,7 +242,10 @@ try {
                     $withheld = true;
                     continue;
                 }
-                if ($stage === 'withhold-reply' && $peer === $client && $sequence === 0 && $payload === $targetPayload) {
+                if ($stage === 'withhold-reply' && $peer === $client && $sequence === 0 && !$withheld
+                    && ($payload === $targetPayload
+                        || ($target === 'SAVEPOINT' && preg_match('/\A\x03SAVEPOINT maatify_persistence_sp_[0-9a-f]{32}\z/', $payload) === 1))
+                ) {
                     $withholding = true;
                     writePacketBytes($server, $header . $payload);
                     continue;

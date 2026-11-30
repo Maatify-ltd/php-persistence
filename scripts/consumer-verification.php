@@ -177,6 +177,7 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         'pagination_static_sort_usage.php',
         'pagination_dynamic_sort_usage.php',
         'pagination_page_read_usage.php',
+        'transaction_attempt_usage.php',
     ];
     foreach (['_bootstrap.php', ...$examples] as $example) {
         $relativePath = '/examples/' . $example;
@@ -192,6 +193,7 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
     $publicApiScenarios = [
         'keyset-api.php',
         'page-read-api.php',
+        'transaction-attempt-api.php',
         'host-snapshot-api.php',
         'protected-transaction-api.php',
         'safe-matched-mutation-api.php',
