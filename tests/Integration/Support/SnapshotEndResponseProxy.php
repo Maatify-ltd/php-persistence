@@ -9,6 +9,9 @@ require_once __DIR__ . '/MatchedTimeoutRelayFence.php';
 /**
  * Test-only packet relay for transaction control. It can disconnect before a
  * command reaches the server or withhold the real server's acknowledgement.
+ * The ledger stages print every client command. The withhold-reply stage
+ * forwards the target, withholds its reply, keeps the server session open
+ * after the client gives up, and releases it only on a RELEASE line.
  * The fixture uses local, non-TLS pdo_mysql; credentials are never printed.
  */
 
@@ -107,6 +110,8 @@ if ($host === false || $port === false || !in_array($target, [
     'matched-contender',
     'matched-timeout',
     'page-read-barrier',
+    'ledger',
+    'withhold-reply',
 ], true)
     || ($b1Fault && !in_array($fixtureTable, $b1Phases, true))
     || ($stage === 'protected-tail-churn' && preg_match('/\Ait_ordering_scoped_[0-9a-f]{12}\z/', $fixtureTable) !== 1)
@@ -117,7 +122,8 @@ if ($host === false || $port === false || !in_array($target, [
     || ($stage === 'matched-contender' && ($target !== 'UPDATE' || !in_array($matchedAction, ['update', 'delete'], true)))
     || ($stage === 'matched-timeout' && $target !== 'ROLLBACK TO SAVEPOINT')
     || ($stage === 'page-read-barrier' && ($target !== 'UPDATE' || preg_match('/\Ait_pagination_[0-9a-f]{12}\z/', $fixtureTable) !== 1
-        || !in_array($matchedKey, ['insert', 'update', 'delete'], true)))
+        || !in_array($matchedKey, ['insert', 'update', 'delete', 'soft-delete'], true)))
+    || ($stage === 'withhold-reply' && !in_array($target, ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY'], true))
 ) {
     throw new InvalidArgumentException('Missing relay target.');
 }
@@ -152,12 +158,15 @@ try {
             $matchedReadExecuted = false;
             $matchedChallengeDone = false;
             $timeoutFence = null;
+            $ledger = $stage === 'ledger' || $stage === 'withhold-reply';
+            $withholding = false;
+            $withheld = false;
             $targetPayload = "\x03" . $target;
             // mysqlnd pads native commit() and rollBack() with one trailing space.
             $nativeCompletion = $target === 'COMMIT' || $target === 'ROLLBACK';
             for (;;) {
                 $readable = [$client, $server];
-                if ($timeoutFence !== null) {
+                if ($timeoutFence !== null || $withheld) {
                     $readable[] = STDIN;
                 }
                 $write = $except = null;
@@ -166,6 +175,29 @@ try {
                     throw new RuntimeException('The relay did not receive a ready peer.');
                 }
                 $peer = reset($readable);
+                if ($ledger && $peer === $client && feof($client)) {
+                    echo "CLIENT CLOSED\n";
+                    fflush(STDOUT);
+                    if ($stage === 'withhold-reply') {
+                        // The server session stays open until the test has observed it.
+                        $release = [STDIN];
+                        if (stream_select($release, $write, $except, 30) !== 1 || fgets(STDIN) !== "RELEASE\n") {
+                            throw new RuntimeException('The retained server session was not released by the test.');
+                        }
+                        echo "SERVER SESSION RELEASED\n";
+                        fflush(STDOUT);
+                    }
+                    break;
+                }
+                if ($peer === STDIN && $withheld) {
+                    // Every client packet sent before this line was already relayed and logged.
+                    if (fgets(STDIN) !== "RELEASE\n") {
+                        throw new RuntimeException('The retained server session was not released by the test.');
+                    }
+                    echo "SERVER SESSION RELEASED\n";
+                    fflush(STDOUT);
+                    break;
+                }
                 if ($peer === STDIN) {
                     if (fgets(STDIN) !== "CHECK\n" || $timeoutFence?->complete() !== true) {
                         throw new RuntimeException('The real timeout must be followed only by the same-session proof of Host loss.');
@@ -174,7 +206,15 @@ try {
                     fflush(STDOUT);
                     break;
                 }
-                $header = readPacketBytes($peer, 4);
+                try {
+                    $header = readPacketBytes($peer, 4);
+                } catch (RuntimeException $closed) {
+                    if (!$ledger || $peer !== $client) {
+                        throw $closed;
+                    }
+                    // Report the closed client on the next pass.
+                    continue;
+                }
                 $length = ord($header[0]) | (ord($header[1]) << 8) | (ord($header[2]) << 16);
                 $sequence = ord($header[3]);
                 $payload = readPacketBytes($peer, $length);
@@ -183,6 +223,26 @@ try {
                 }
                 if ($peer === $client && $sequence === 0) {
                     $timeoutFence?->acceptCommand($payload);
+                }
+                if ($ledger && $peer === $client && $sequence === 0) {
+                    $command = $payload[0] ?? '';
+                    echo 'COMMAND ' . ($command === "\x03" || $command === "\x16"
+                        ? preg_replace('/\s+/', ' ', substr($payload, 1))
+                        : '#' . bin2hex($command)) . "\n";
+                    fflush(STDOUT);
+                }
+                if ($stage === 'withhold-reply' && $peer === $server && $withholding) {
+                    // The target ran on the live server session; its reply never reaches the client.
+                    echo "SERVER REPLY WITHHELD\n";
+                    fflush(STDOUT);
+                    $withholding = false;
+                    $withheld = true;
+                    continue;
+                }
+                if ($stage === 'withhold-reply' && $peer === $client && $sequence === 0 && $payload === $targetPayload) {
+                    $withholding = true;
+                    writePacketBytes($server, $header . $payload);
+                    continue;
                 }
                 if ($stage === 'page-read-barrier' && !$barrierWritten && $peer === $client && $sequence === 0
                     && (str_starts_with($payload, "\x03") || str_starts_with($payload, "\x16"))
@@ -198,6 +258,7 @@ try {
                     $barrierWriter->exec(match ($matchedKey) {
                         'insert' => "INSERT INTO `$fixtureTable` (tenant_id, category, name, score, is_active, nullable_code, created_at) VALUES (1, 'book', 'Concurrent', 40, 1, NULL, '2026-01-04 00:00:00.000000')",
                         'update' => "UPDATE `$fixtureTable` SET is_active = 0 WHERE tenant_id = 1 AND name = 'Beta'",
+                        'soft-delete' => "UPDATE `$fixtureTable` SET deleted_at = '2026-02-01 00:00:00.000000' WHERE tenant_id = 1 AND name = 'Beta'",
                         default => "DELETE FROM `$fixtureTable` WHERE tenant_id = 1 AND name = 'Beta'",
                     });
                     $barrierWriter = null;

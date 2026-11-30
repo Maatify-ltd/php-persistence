@@ -24,6 +24,7 @@ use Maatify\PhpPersistence\Pagination\Exception\PaginationExecutionException;
 use Maatify\PhpPersistence\Pagination\Repository\SnapshotReadResources;
 use Maatify\PhpPersistence\Tests\Integration\Support\PartnerProcess;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadFalseCloseStatement;
+use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadSelectiveCloseStatement;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadThrowingCloseStatement;
 use PDO;
 use PDOException;
@@ -256,26 +257,27 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         self::assertTrue($reader->rollBack());
     }
 
-    /** @return iterable<string, array{string, string, string, string}> */
+    /** @return iterable<string, array{string, string, string, string, string}> */
     public static function lostControlReplies(): iterable
     {
         $set = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ';
         $start = 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY';
         $commit = 'COMMIT AND NO CHAIN NO RELEASE';
-        yield 'SET not forwarded' => [$set, 'before', 'SET_ISOLATION', 'NOT_STARTED'];
-        yield 'SET executed, reply lost' => [$set, 'after', 'SET_ISOLATION', 'NOT_STARTED'];
-        yield 'SET acknowledged, then START lost' => [$set, 'after-ack', 'START', 'UNKNOWN'];
-        yield 'START not forwarded' => [$start, 'before', 'START', 'UNKNOWN'];
-        yield 'START executed, reply lost' => [$start, 'after', 'START', 'UNKNOWN'];
-        yield 'START acknowledged, confirmation lost' => [$start, 'after-ack', 'CONFIRM_START', 'UNKNOWN'];
-        yield 'COMMIT not forwarded' => [$commit, 'before', 'COMMIT', 'UNKNOWN'];
-        yield 'COMMIT executed, reply lost' => [$commit, 'after', 'COMMIT', 'UNKNOWN'];
-        yield 'COMMIT acknowledged, post-check lost' => [$commit, 'after-ack', 'CONFIRM_AFTER_END', 'COMMITTED'];
+        // Cleanup is owed and unconfirmed whenever an owned scope may still be open.
+        yield 'SET not forwarded' => [$set, 'before', 'SET_ISOLATION', 'NOT_STARTED', 'NOT_NEEDED'];
+        yield 'SET executed, reply lost' => [$set, 'after', 'SET_ISOLATION', 'NOT_STARTED', 'NOT_NEEDED'];
+        yield 'SET acknowledged, then START lost' => [$set, 'after-ack', 'START', 'UNKNOWN', 'UNCONFIRMED'];
+        yield 'START not forwarded' => [$start, 'before', 'START', 'UNKNOWN', 'UNCONFIRMED'];
+        yield 'START executed, reply lost' => [$start, 'after', 'START', 'UNKNOWN', 'UNCONFIRMED'];
+        yield 'START acknowledged, confirmation lost' => [$start, 'after-ack', 'CONFIRM_START', 'UNKNOWN', 'UNCONFIRMED'];
+        yield 'COMMIT not forwarded' => [$commit, 'before', 'COMMIT', 'UNKNOWN', 'UNCONFIRMED'];
+        yield 'COMMIT executed, reply lost' => [$commit, 'after', 'COMMIT', 'UNKNOWN', 'UNCONFIRMED'];
+        yield 'COMMIT acknowledged, post-check lost' => [$commit, 'after-ack', 'CONFIRM_AFTER_END', 'COMMITTED', 'NOT_NEEDED'];
     }
 
     /** No page, no blind end and no retry after a lost control reply. Acknowledged evidence is kept. */
     #[DataProvider('lostControlReplies')]
-    public function testLostControlReplyNeverReturnsAPage(string $target, string $stage, string $failureStage, string $outcome): void
+    public function testLostControlReplyNeverReturnsAPage(string $target, string $stage, string $failureStage, string $outcome, string $cleanup): void
     {
         [$admin, $table] = $this->connectWithPaginationTable();
         $this->insertMultiTenantDataset($admin, $table);
@@ -295,11 +297,15 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
             'connectionObservation' => 'UNCONFIRMED',
             'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
             'failureStage' => $failureStage,
-            'cleanupStatus' => 'NOT_NEEDED',
+            'cleanupStatus' => $cleanup,
             'failureSqlState' => 'HY000',
             'failureDriverCode' => $code,
         ] + array_slice(self::SUCCESS_OWNED, 9), $this->receipt($attempt));
-        self::assertContains($relay->readLine(12.0), ['COMMAND NOT FORWARDED', 'SERVER OK WITHHELD', 'SERVER OK FORWARDED']);
+        self::assertSame(
+            ['before' => 'COMMAND NOT FORWARDED', 'after' => 'SERVER OK WITHHELD', 'after-ack' => 'SERVER OK FORWARDED'][$stage],
+            $relay->readLine(12.0),
+            'The relay acted exactly at the requested phase.',
+        );
     }
 
     /** @return iterable<string, array{string, string, string}> */
@@ -451,7 +457,7 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         $evidence->failed(new RuntimeException('primary read failure'));
 
         (new ReflectionMethod(PdoPageReadAttempt::class, 'rollBackAfterReadFailure'))
-            ->invoke(new PdoPageReadAttempt(), new PaginationConnection($reader), $resources, $evidence, $session);
+            ->invoke(new PdoPageReadAttempt(), new PaginationConnection($reader, true), $resources, $evidence, $session);
         $receipt = $evidence->settle()->jsonSerialize();
 
         self::assertSame('UNKNOWN', $receipt['transactionOutcome']);
@@ -518,22 +524,31 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         $this->insertMultiTenantDataset($reader, $table);
         $attempt = new PdoPageReadAttempt();
         $reentry = null;
+        $previous = ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
 
-        self::assertNull($attempt->settlement());
-        $page = $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), function (array $row) use ($attempt, $reader, $table, &$reentry): array {
-            if ($reentry === null) {
-                self::assertNull($attempt->settlement(), 'The receipt is null while the attempt runs.');
-                $reentry = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
-            }
+        try {
+            self::assertNull($attempt->settlement());
+            $page = $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), function (array $row) use ($attempt, $reader, $table, &$reentry): array {
+                if ($reentry === null) {
+                    self::assertNull($attempt->settlement(), 'The receipt is null while the attempt runs.');
+                    $reentry = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
+                }
 
-            return $row;
-        });
-        $receipt = $attempt->settlement();
+                return $row;
+            });
+            $receipt = $attempt->settlement();
+            $repeat = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '1' : $previous);
+        }
 
         self::assertInstanceOf(LogicException::class, $reentry);
+        self::assertSame([], $this->driverFrames($reentry), 'A reentrant refusal carries no driver in library frames.');
         self::assertSame(3, $page->filtered);
         self::assertSame(self::SUCCESS_OWNED, $this->receipt($attempt));
-        self::assertInstanceOf(LogicException::class, $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row)));
+        self::assertInstanceOf(LogicException::class, $repeat);
+        self::assertSame([], $this->driverFrames($repeat), 'A repeated call drops the driver before its refusal.');
         self::assertSame($receipt, $attempt->settlement(), 'A rejected call never overwrites the terminal receipt.');
         self::assertInstanceOf(LogicException::class, $this->thrownBy(static fn() => serialize($attempt)));
         self::assertInstanceOf(\Error::class, $this->thrownBy(static fn() => clone($attempt)));
@@ -568,6 +583,452 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         ] + array_slice(self::SUCCESS_OWNED, 7), $this->receipt($attempt));
         // The Host applies the required action.
         $reader->exec('ROLLBACK');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function liveHostScopes(): iterable
+    {
+        yield 'active Host transaction with a pending write' => ['active'];
+        yield 'autocommit=0 with a pending write' => ['autocommit=0'];
+    }
+
+    /**
+     * A Host-managed mapper failure on a live session: the cursor is released,
+     * the same session is observed, and only then is RESOLVE_HOST_SCOPE given.
+     * The ledger proves no transaction control; the Host's own control commands
+     * in the same ledger are the negative control.
+     */
+    #[DataProvider('liveHostScopes')]
+    public function testHostMapperFailureOnALiveSessionResolvesTheHostScope(string $scope): void
+    {
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($admin, $table);
+        $relay = $this->relay('UPDATE', 'ledger');
+        $reader = $this->relayed($relay);
+        if ($scope === 'active') {
+            self::assertTrue($reader->beginTransaction());
+        } else {
+            $reader->exec('SET SESSION autocommit = 0');
+        }
+        $reader->exec("UPDATE `$table` SET score = score + 1 WHERE tenant_id = 2");
+        // An unrelated earlier Host diagnostic on the same PDO must not leak into the receipt.
+        self::assertInstanceOf(PDOException::class, $this->thrownBy(static fn() => $reader->query('SELECT missing_column FROM missing_table_for_diagnostic')));
+        $reader->query("SELECT 'attempt-begin'");
+        $primary = new RuntimeException('mapper rejected the row');
+        $attempt = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+
+        try {
+            $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): never => throw $primary));
+            $reader->query("SELECT 'attempt-end'");
+
+            self::assertSame($primary, $failure);
+            self::assertSame([
+                'scope' => 'HOST_MANAGED',
+                'consistency' => 'NOT_ESTABLISHED',
+                'transactionOutcome' => 'NOT_OWNED',
+                'connectionObservation' => 'ACTIVE_OBSERVED',
+                'hostAction' => 'RESOLVE_HOST_SCOPE',
+                'failureStage' => 'READ',
+                'cleanupStatus' => 'CONFIRMED',
+            ] + array_slice(self::SUCCESS_OWNED, 7), $this->receipt($attempt));
+            self::assertTrue($reader->inTransaction(), 'The Host scope is left to the Host.');
+            self::assertSame('51', $this->scalar($reader, "SELECT score FROM `$table` WHERE tenant_id = 2"), 'The Host write is still pending in its own session.');
+            self::assertSame('50', $this->scalar($this->rootConnection(), "SELECT score FROM `$table` WHERE tenant_id = 2"), 'An observer does not see the pending Host write.');
+        } finally {
+            $reader->exec('ROLLBACK');
+            $reader->exec('SET SESSION autocommit = 1');
+        }
+
+        $ledger = $this->ledgerBetween($relay, "SELECT 'attempt-begin'", "SELECT 'attempt-end'");
+        self::assertSame([], self::controlCommands($ledger['during']), 'No transaction control on the Host-managed path.');
+        self::assertContains('COMMAND SELECT CONNECTION_ID()', $ledger['during'], 'The same session was inspected after the failure.');
+        self::assertNotSame([], self::controlCommands($ledger['before']), 'Negative control: the ledger records the Host control commands.');
+    }
+
+    /** A Host connection killed during the read: the released cursor alone never justifies RESOLVE_HOST_SCOPE. */
+    public function testHostConnectionKilledDuringTheReadStopsTheConnection(): void
+    {
+        [$query, $config, $request] = $this->streamingFixture();
+        $reader = $this->nativeConnection([\Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false]);
+        $session = $this->scalar($reader, 'SELECT CONNECTION_ID()');
+        self::assertTrue($reader->beginTransaction());
+        $root = $this->rootConnection();
+        $attempt = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+        $rows = 0;
+        $page = null;
+
+        $failure = $this->thrownBy(function () use ($attempt, $reader, $query, $request, $config, $root, $session, &$rows, &$page): void {
+            $page = $attempt->run($reader, $query, $request, $config, static function (array $row) use ($root, $session, &$rows): array {
+                if (++$rows === 1) {
+                    $root->exec("KILL CONNECTION $session");
+                }
+
+                return $row;
+            });
+        });
+
+        self::assertInstanceOf(PDOException::class, $failure, 'The original driver failure escapes unchanged.');
+        self::assertNull($page);
+        $receipt = $this->receipt($attempt);
+        self::assertSame([
+            'scope' => 'HOST_MANAGED',
+            'consistency' => 'NOT_ESTABLISHED',
+            'transactionOutcome' => 'NOT_OWNED',
+            'connectionObservation' => 'UNCONFIRMED',
+            'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+            'failureStage' => 'READ',
+            'failureSqlState' => $failure->errorInfo[0] ?? null,
+            'failureDriverCode' => $failure->errorInfo[1] ?? null,
+        ], array_intersect_key($receipt, array_flip(['scope', 'consistency', 'transactionOutcome', 'connectionObservation', 'hostAction', 'failureStage', 'failureSqlState', 'failureDriverCode'])));
+    }
+
+    /** A lost post-read confirmation in the Host-managed state never returns the page. */
+    public function testHostLostPostReadConfirmationReturnsNoPage(): void
+    {
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($admin, $table);
+        $reader = $this->nativeConnection();
+        $session = $this->scalar($reader, 'SELECT CONNECTION_ID()');
+        self::assertTrue($reader->beginTransaction());
+        $reader->exec("UPDATE `$table` SET score = score + 1 WHERE tenant_id = 2");
+        $root = $this->rootConnection();
+        $attempt = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+        $rows = 0;
+        $page = null;
+
+        // Buffered rows are already local: the read completes, then the session is lost before the check.
+        $failure = $this->thrownBy(function () use ($attempt, $reader, $table, $root, $session, &$rows, &$page): void {
+            $page = $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static function (array $row) use ($root, $session, &$rows): array {
+                if (++$rows === 2) {
+                    $root->exec("KILL CONNECTION $session");
+                }
+
+                return $row;
+            });
+        });
+
+        self::assertInstanceOf(PDOException::class, $failure);
+        self::assertNull($page, 'No ordinary page without the required observation.');
+        self::assertSame([
+            'scope' => 'HOST_MANAGED',
+            'consistency' => 'NOT_ESTABLISHED',
+            'transactionOutcome' => 'NOT_OWNED',
+            'connectionObservation' => 'UNCONFIRMED',
+            'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+            'failureStage' => 'READ',
+            'cleanupStatus' => 'NOT_NEEDED',
+            'failureSqlState' => 'HY000',
+            'failureDriverCode' => $failure->errorInfo[1] ?? null,
+        ] + array_slice(self::SUCCESS_OWNED, 9), $this->receipt($attempt));
+        self::assertContains($failure->errorInfo[1] ?? null, [2006, 2013]);
+        self::assertSame('50', $this->scalar($root, "SELECT score FROM `$table` WHERE tenant_id = 2"), 'The killed Host scope never committed its write.');
+    }
+
+    /** An admitted active Host scope that ended during the read is not a normal completion. */
+    public function testHostScopeThatEndedDuringTheReadIsNotANormalCompletion(): void
+    {
+        [$reader, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($reader, $table);
+        self::assertTrue($reader->beginTransaction());
+        $attempt = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+        $ended = false;
+        $page = null;
+
+        // Deliberate Host contract breach on buffered rows, to end the Host scope mid-read.
+        $failure = $this->thrownBy(function () use ($attempt, $reader, $table, &$ended, &$page): void {
+            $page = $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static function (array $row) use ($reader, &$ended): array {
+                if (! $ended) {
+                    $ended = $reader->commit();
+                }
+
+                return $row;
+            });
+        });
+
+        self::assertInstanceOf(PaginationExecutionException::class, $failure);
+        self::assertNull($page);
+        self::assertSame([
+            'scope' => 'HOST_MANAGED',
+            'consistency' => 'NOT_ESTABLISHED',
+            'transactionOutcome' => 'NOT_OWNED',
+            'connectionObservation' => 'IDLE_OBSERVED',
+            'hostAction' => 'RESOLVE_HOST_SCOPE',
+            'failureStage' => 'READ',
+        ] + array_slice(self::SUCCESS_OWNED, 6), $this->receipt($attempt));
+        self::assertFalse($reader->inTransaction());
+    }
+
+    /** PDO::connect() returns the exact Pdo\Mysql class, which is admitted. */
+    public function testPdoConnectMysqlSubclassIsAdmitted(): void
+    {
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($admin, $table);
+        $reader = PDO::connect('mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE'), self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        self::assertSame(\Pdo\Mysql::class, $reader::class);
+        $attempt = new PdoPageReadAttempt();
+
+        $page = $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row);
+
+        self::assertSame([4, 3], [$page->total, $page->filtered]);
+        self::assertSame(self::SUCCESS_OWNED, $this->receipt($attempt));
+    }
+
+    /** @return iterable<string, array{array<int, mixed>}> */
+    public static function ineligibleNativeAttributes(): iterable
+    {
+        yield 'persistent connection' => [[PDO::ATTR_PERSISTENT => true]];
+        yield 'silent error mode' => [[PDO::ATTR_ERRMODE => PDO::ERRMODE_SILENT]];
+        yield 'warning error mode' => [[PDO::ATTR_ERRMODE => PDO::ERRMODE_WARNING]];
+        yield 'custom statement class' => [[PDO::ATTR_STATEMENT_CLASS => [PageReadSelectiveCloseStatement::class]]];
+    }
+
+    /**
+     * Each locally ineligible attribute of a native PDO is refused before any
+     * SQL: the session Questions counter moves only for the test's own probe.
+     *
+     * @param array<int, mixed> $attributes
+     */
+    #[DataProvider('ineligibleNativeAttributes')]
+    public function testIneligibleNativeAttributeIsRefusedBeforeAnySql(array $attributes): void
+    {
+        PageReadSelectiveCloseStatement::reset('', false);
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($admin, $table);
+        $reader = $this->nativeConnection($attributes);
+        $before = $this->questions($reader);
+        $attempt = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+        $mapped = 0;
+
+        $failure = $this->thrownBy(function () use ($attempt, $reader, $table, &$mapped): void {
+            $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static function (array $row) use (&$mapped): array {
+                ++$mapped;
+
+                return $row;
+            });
+        });
+
+        self::assertSame(1, $this->questions($reader) - $before, 'Only the probe itself reached the server.');
+        self::assertInstanceOf(InvalidPaginationQueryException::class, $failure);
+        self::assertSame(0, $mapped);
+        self::assertSame([
+            'scope' => 'NOT_ADMITTED',
+            'consistency' => 'NOT_ESTABLISHED',
+            'transactionOutcome' => 'NOT_STARTED',
+            'connectionObservation' => 'NOT_OBSERVED',
+            'hostAction' => 'NONE',
+            'failureStage' => 'ADMISSION',
+        ] + array_slice(self::SUCCESS_OWNED, 6), $this->receipt($attempt));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function withheldControlReplies(): iterable
+    {
+        yield 'SET executed, reply withheld' => ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', 'NOT_STARTED'];
+        yield 'START executed, reply withheld' => ['START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY', 'UNKNOWN'];
+    }
+
+    /**
+     * Controlled live-session seam: the server runs SET or START and stays
+     * connected, but the reply is withheld until the client gives up. The
+     * attempt dispatches nothing more: no retry, no end and no fallback.
+     */
+    #[DataProvider('withheldControlReplies')]
+    public function testUnacknowledgedControlOnARetainedServerSessionSendsNothingMore(string $target, string $outcome): void
+    {
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($admin, $table);
+        $relay = $this->relay($target, 'withhold-reply');
+        $attempt = new PdoPageReadAttempt();
+        // The client gives up on the withheld reply after two seconds; the server session lives on.
+        $previous = ini_get('mysqlnd.net_read_timeout');
+        ini_set('mysqlnd.net_read_timeout', '2');
+        try {
+            $reader = $this->relayed($relay);
+            $session = $this->scalar($reader, 'SELECT CONNECTION_ID()');
+            $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
+        } finally {
+            ini_set('mysqlnd.net_read_timeout', $previous === false ? '86400' : $previous);
+        }
+
+        self::assertInstanceOf(PDOException::class, $failure);
+        self::assertSame([
+            'scope' => 'OWNED',
+            'consistency' => 'NOT_ESTABLISHED',
+            'transactionOutcome' => $outcome,
+            'connectionObservation' => 'UNCONFIRMED',
+            'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+            'failureStage' => $outcome === 'UNKNOWN' ? 'START' : 'SET_ISOLATION',
+            'cleanupStatus' => $outcome === 'UNKNOWN' ? 'UNCONFIRMED' : 'NOT_NEEDED',
+            'failureSqlState' => $failure->errorInfo[0] ?? null,
+            'failureDriverCode' => $failure->errorInfo[1] ?? null,
+        ] + array_slice(self::SUCCESS_OWNED, 9), $this->receipt($attempt));
+        $lines = [];
+        while (($line = $relay->readLine(12.0)) !== 'SERVER REPLY WITHHELD') {
+            $lines[] = $line;
+        }
+        self::assertSame('COMMAND ' . $target, end($lines), 'The target reached the live server session last.');
+        self::assertSame(1, (int) $this->scalar($this->rootConnection(), "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = $session"), 'The server session is still alive.');
+        $relay->writeLine('RELEASE');
+        $later = [];
+        while (($line = $relay->readLine(12.0)) !== 'SERVER SESSION RELEASED') {
+            if ($line !== 'COMMAND #01' && $line !== 'CLIENT CLOSED') {
+                $later[] = $line;
+            }
+        }
+        self::assertSame([], $later, 'No command, retry or end followed the unacknowledged control.');
+    }
+
+    /** @return iterable<string, array{bool, bool}> */
+    public static function engineReleaseFailures(): iterable
+    {
+        yield 'owned, close returns false' => [true, false];
+        yield 'owned, close throws' => [true, true];
+        yield 'Host-managed, close returns false' => [false, false];
+        yield 'Host-managed, close throws' => [false, true];
+    }
+
+    /**
+     * Synthetic seam on the real tracked read path: the engine's own count
+     * cursor release fails. The receipt names CURSOR_RELEASE as the first
+     * failure, the close is never attempted again, no second error is made
+     * up, and no end or probe follows.
+     */
+    #[DataProvider('engineReleaseFailures')]
+    public function testEngineCursorReleaseFailureIsTheFirstFailure(bool $owned, bool $throw): void
+    {
+        [$reader, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($reader, $table);
+        $session = $this->scalar($reader, 'SELECT CONNECTION_ID()');
+        if (! $owned) {
+            self::assertTrue($reader->beginTransaction());
+        }
+        PageReadSelectiveCloseStatement::reset('AS filtered_count', $throw);
+        $reader->setAttribute(PDO::ATTR_STATEMENT_CLASS, [PageReadSelectiveCloseStatement::class]);
+        [$evidence, $failure] = $this->invokeReadPath($reader, $table, $owned, $session, static fn(array $row): array => $row);
+        $reader->setAttribute(PDO::ATTR_STATEMENT_CLASS, [PDOStatement::class]);
+        $closes = PageReadSelectiveCloseStatement::$closes;
+        $receipt = $evidence->settle()->jsonSerialize();
+
+        try {
+            if ($throw) {
+                self::assertInstanceOf(PDOException::class, $failure);
+            } else {
+                self::assertInstanceOf(PaginationExecutionException::class, $failure);
+                self::assertSame('Could not release snapshot read resources.', $failure->getMessage());
+            }
+            self::assertSame([
+                'scope' => $owned ? 'OWNED' : 'HOST_MANAGED',
+                'consistency' => 'NOT_ESTABLISHED',
+                'transactionOutcome' => $owned ? 'UNKNOWN' : 'NOT_OWNED',
+                'connectionObservation' => 'UNCONFIRMED',
+                'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+                'failureStage' => 'CURSOR_RELEASE',
+                'cleanupStatus' => 'UNCONFIRMED',
+                'failureSqlState' => $throw ? 'HY000' : null,
+                'failureDriverCode' => $throw ? 2014 : null,
+                'cleanupFailureStage' => null,
+                'cleanupSqlState' => null,
+                'cleanupDriverCode' => null,
+            ], $receipt);
+            self::assertCount(1, array_filter($closes, static fn(string $sql): bool => str_contains($sql, 'AS filtered_count')), 'The failed close is never retried.');
+            self::assertCount($owned ? 1 : 0, array_filter($closes, static fn(string $sql): bool => $sql === 'SELECT CONNECTION_ID()'), 'Only the start confirmation ran: no probe follows an unconfirmed release.');
+            self::assertTrue($reader->inTransaction(), 'No end statement was sent.');
+        } finally {
+            $reader->exec('ROLLBACK');
+        }
+    }
+
+    /** A mapper failure is primary; the failed data-cursor release is the first, latched cleanup failure. */
+    public function testDataCursorReleaseFailureAfterAMapperFailureIsLatchedAsCleanup(): void
+    {
+        [$reader, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($reader, $table);
+        $session = $this->scalar($reader, 'SELECT CONNECTION_ID()');
+        PageReadSelectiveCloseStatement::reset('SELECT id, tenant_id', true);
+        $reader->setAttribute(PDO::ATTR_STATEMENT_CLASS, [PageReadSelectiveCloseStatement::class]);
+        $primary = new RuntimeException('mapper rejected the row');
+        [$evidence, $failure] = $this->invokeReadPath($reader, $table, true, $session, static fn(array $row): never => throw $primary);
+        $reader->setAttribute(PDO::ATTR_STATEMENT_CLASS, [PDOStatement::class]);
+
+        try {
+            self::assertSame($primary, $failure);
+            self::assertSame([
+                'scope' => 'OWNED',
+                'consistency' => 'NOT_ESTABLISHED',
+                'transactionOutcome' => 'UNKNOWN',
+                'connectionObservation' => 'UNCONFIRMED',
+                'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+                'failureStage' => 'READ',
+                'cleanupStatus' => 'UNCONFIRMED',
+                'failureSqlState' => null,
+                'failureDriverCode' => null,
+                'cleanupFailureStage' => 'CURSOR_RELEASE',
+                'cleanupSqlState' => 'HY000',
+                'cleanupDriverCode' => 2014,
+            ], $evidence->settle()->jsonSerialize());
+            self::assertCount(1, array_filter(PageReadSelectiveCloseStatement::$closes, static fn(string $sql): bool => str_contains($sql, 'SELECT id, tenant_id')));
+            self::assertTrue($reader->inTransaction(), 'No ROLLBACK after an unconfirmed release.');
+        } finally {
+            $reader->exec('ROLLBACK');
+        }
+    }
+
+    /** Product-like soft delete committed between page statements is invisible to the owned snapshot. */
+    public function testSoftDeleteDuringTheReadStaysOutsideTheSnapshot(): void
+    {
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $original = $this->insertMultiTenantDataset($admin, $table);
+        $relay = $this->relay('UPDATE', 'page-read-barrier', $table, 'soft-delete');
+        $reader = $this->relayed($relay);
+        $reader->exec('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $attempt = new PdoPageReadAttempt();
+
+        $page = $attempt->run($reader, $this->descriptor($table), new PageRequest(1, 10, 'id', 'ASC'), $this->config(), static fn(array $row): array => $row);
+
+        self::assertSame('BARRIER WRITE COMMITTED', $relay->readLine(12.0));
+        self::assertSame([4, 3], [$page->total, $page->filtered]);
+        self::assertSame(array_slice($original, 0, 3), array_map(static fn(mixed $id): int => is_numeric($id) ? (int) $id : 0, array_column($page->data, 'id')));
+        self::assertSame(self::SUCCESS_OWNED, $this->receipt($attempt));
+        self::assertFalse($reader->inTransaction());
+        self::assertSame('2026-02-01 00:00:00.000000', $this->scalar($this->rootConnection(), "SELECT deleted_at FROM `$table` WHERE name = 'Beta'"), 'An observer sees the committed soft delete.');
+        $after = (new PdoPaginator())->paginate($reader, $this->descriptor($table), new PageRequest(1, 10, 'id', 'ASC'), $this->config(), static fn(array $row): array => $row);
+        self::assertSame([3, 2], [$after->total, $after->filtered]);
+    }
+
+    /** @return iterable<string, array{PageRequest}> */
+    public static function softDeleteParityRequests(): iterable
+    {
+        yield 'first page' => [new PageRequest(1, 2, 'id', 'ASC')];
+        yield 'last page' => [new PageRequest(2, 2, 'score', 'DESC')];
+        yield 'beyond the last page' => [new PageRequest(9, 2, 'created_at', 'DESC')];
+    }
+
+    /** A Product-like soft-delete-only predicate gives the same page as the raw paginator. */
+    #[DataProvider('softDeleteParityRequests')]
+    public function testSoftDeletePredicateMatchesTheRawPaginator(PageRequest $request): void
+    {
+        [$reader, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($reader, $table);
+        $reader->exec("UPDATE `$table` SET deleted_at = '2026-02-01 00:00:00.000000' WHERE name = 'Beta'");
+        $descriptor = new PdoPaginationQueryDescriptor(
+            "SELECT COUNT(*) FROM `$table` WHERE deleted_at IS NULL",
+            [],
+            "SELECT COUNT(*) FROM `$table` WHERE deleted_at IS NULL AND category = :category_count",
+            ['category_count' => 'book'],
+            "SELECT id, name, score, created_at FROM `$table` WHERE deleted_at IS NULL AND category = :category_data",
+            ['category_data' => 'book'],
+        );
+        $mapper = static fn(array $row): array => ['id' => is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0, 'name' => $row['name'] ?? null];
+        $attempt = new PdoPageReadAttempt();
+
+        $raw = (new PdoPaginator())->paginate($reader, $descriptor, $request, $this->config(), $mapper);
+        $page = $attempt->run($reader, $descriptor, $request, $this->config(), $mapper);
+
+        self::assertSame([4, 3], [$page->total, $page->filtered], 'Deleted rows are outside both counts.');
+        self::assertSame(json_encode($raw, JSON_THROW_ON_ERROR), json_encode($page, JSON_THROW_ON_ERROR));
+        self::assertNotContains('Beta', array_column($page->data, 'name'));
+        self::assertSame(self::SUCCESS_OWNED, $this->receipt($attempt));
+        self::assertFalse($reader->inTransaction());
     }
 
     /** @return iterable<string, array{PageRequest}> */
@@ -629,7 +1090,13 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         ];
     }
 
-    /** @return list<string> Library frames whose ordinary arguments carry a driver object or a recoverable wrapper of one. */
+    /**
+     * Library frames, along the whole previous chain, whose ordinary arguments
+     * carry a driver object directly, inside ordinary arrays, or inside a
+     * SensitiveParameterValue. Arbitrary object graphs are out of scope.
+     *
+     * @return list<string>
+     */
     private function driverFrames(Throwable $failure): array
     {
         $found = [];
@@ -637,19 +1104,106 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
             foreach ($current->getTrace() as $frame) {
                 $data = (array) $frame;
                 $class = $data['class'] ?? null;
-                if (! is_string($class) || ! str_starts_with($class, 'Maatify\\PhpPersistence\\Pagination\\')) {
+                if (! is_string($class) || ! str_starts_with($class, 'Maatify\\PhpPersistence\\') || str_starts_with($class, 'Maatify\\PhpPersistence\\Tests\\')) {
                     continue;
                 }
-                foreach ($data['args'] ?? [] as $argument) {
-                    $value = $argument instanceof SensitiveParameterValue ? $argument->getValue() : $argument;
-                    if ($value instanceof PDO || $value instanceof PDOStatement) {
-                        $found[] = $class . '::' . $frame['function'];
-                    }
+                if (self::carriesDriver($data['args'] ?? [])) {
+                    $found[] = $class . '::' . $frame['function'];
                 }
             }
         }
 
         return $found;
+    }
+
+    private static function carriesDriver(mixed $value, int $depth = 0): bool
+    {
+        if ($value instanceof SensitiveParameterValue) {
+            return self::carriesDriver($value->getValue(), $depth + 1);
+        }
+        if ($value instanceof PDO || $value instanceof PDOStatement) {
+            return true;
+        }
+        if (is_array($value) && $depth < 16) {
+            foreach ($value as $item) {
+                if (self::carriesDriver($item, $depth + 1)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function questions(PDO $pdo): int
+    {
+        $statement = $pdo->query("SHOW SESSION STATUS LIKE 'Questions'");
+        self::assertInstanceOf(PDOStatement::class, $statement);
+        $row = $statement->fetch(PDO::FETCH_NUM);
+        $statement->closeCursor();
+        self::assertIsArray($row);
+
+        return is_numeric($row[1] ?? null) ? (int) $row[1] : -1;
+    }
+
+    /**
+     * Reads the relay command ledger up to the end marker.
+     *
+     * @return array{before: list<string>, during: list<string>}
+     */
+    private function ledgerBetween(PartnerProcess $relay, string $begin, string $end): array
+    {
+        $ledger = ['before' => [], 'during' => []];
+        $part = 'before';
+        while (($line = $relay->readLine(12.0)) !== 'COMMAND ' . $end) {
+            if ($line === 'COMMAND ' . $begin) {
+                $part = 'during';
+
+                continue;
+            }
+            $ledger[$part][] = $line;
+        }
+
+        return $ledger;
+    }
+
+    /**
+     * @param list<string> $ledger
+     * @return list<string>
+     */
+    private static function controlCommands(array $ledger): array
+    {
+        return array_values(array_filter($ledger, static fn(string $line): bool => preg_match('/\ACOMMAND (START|BEGIN|SET|COMMIT|ROLLBACK|XA|SAVEPOINT|RELEASE|LOCK|UNLOCK)\b/i', $line) === 1
+            || in_array($line, ['COMMAND #11', 'COMMAND #1f'], true)));
+    }
+
+    /**
+     * Runs the private owned or Host-managed read path on a connection whose
+     * statement class is a synthetic seam. Admission is bypassed on purpose.
+     *
+     * @param callable(array<string, mixed>): (array<array-key, mixed>|object) $mapper
+     * @return array{PageReadEvidence, Throwable}
+     */
+    private function invokeReadPath(PDO $reader, string $table, bool $owned, string $session, callable $mapper): array
+    {
+        $evidence = new PageReadEvidence();
+        $arguments = [
+            new PaginationConnection($reader, true),
+            $this->descriptor($table),
+            new PageRequest(),
+            $this->config(),
+            $mapper,
+            new SnapshotReadResources(static fn(string $message): Throwable => new PaginationExecutionException($message)),
+            $evidence,
+            $session,
+        ];
+        if (! $owned) {
+            $arguments[] = true;
+        }
+        $method = new ReflectionMethod(PdoPageReadAttempt::class, $owned ? 'readOwned' : 'readHostManaged');
+        $failure = $this->thrownBy(static fn() => $method->invoke(new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction), ...$arguments));
+
+        return [$evidence, $failure];
     }
 
     /** @return array<string, mixed> */

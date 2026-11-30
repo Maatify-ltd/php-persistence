@@ -53,6 +53,12 @@ final class PdoPageReadAttempt
 
     private ?PageReadSettlementDTO $settlement = null;
 
+    /**
+     * @param PageReadPolicyEnum $policy SnapshotRequired, the default, admits only an idle session with server
+     *                                   autocommit and reads it in one owned read-only snapshot. SnapshotOrHostTransaction
+     *                                   also reads an active or autocommit-off session in the Host-managed state, without
+     *                                   any transaction control and without a single-snapshot guarantee.
+     */
     public function __construct(
         private readonly PageReadPolicyEnum $policy = PageReadPolicyEnum::SnapshotRequired,
     ) {}
@@ -60,19 +66,26 @@ final class PdoPageReadAttempt
     /**
      * Returns one page after the required settlement is confirmed.
      *
-     * The attempt is consumed before any driver call. The original driver,
-     * mapper or library Throwable escapes unchanged. Library-detected failures
-     * use PaginationExecutionException, and known ineligibility uses
-     * InvalidPaginationQueryException. The receipt is available afterwards
-     * from settlement(), including after an exception.
+     * The attempt is consumed before any driver call, and the PDO argument is
+     * dropped from this frame before any library exception is created. The
+     * original driver, mapper or library Throwable escapes unchanged.
+     * Library-detected failures use PaginationExecutionException, and known
+     * ineligibility uses InvalidPaginationQueryException. The receipt is
+     * available afterwards from settlement(), including after an exception.
+     * After an exception the Host acts on its hostAction before any further
+     * SQL on the same PDO: RESOLVE_HOST_SCOPE means the same session was
+     * observed afterwards and the Host resolves its own scope;
+     * STOP_AND_RECONCILE_CONNECTION means the connection must not be reused
+     * until the Host reconciles it. No observation authorizes reuse by itself.
      *
      * @template TItem of array<array-key, mixed>|object
      *
-     * @param callable(array<string, mixed>): TItem $mapper
+     * @param PDO $pdo The Host's connection. The Host keeps ownership and serializes its use during this call.
+     * @param callable(array<string, mixed>): TItem $mapper Must not use the same PDO.
      *
      * @return PageResultDTO<TItem>
      *
-     * @throws LogicException When this attempt already started.
+     * @throws LogicException When this attempt already started. No I/O is made and the receipt is not replaced.
      * @throws InvalidPaginationQueryException When the PDO or its observed state is ineligible for the policy.
      * @throws PaginationExecutionException When the library cannot confirm a read, resource, session or end.
      */
@@ -84,11 +97,14 @@ final class PdoPageReadAttempt
         callable $mapper,
     ): PageResultDTO {
         if ($this->started) {
+            // A repeated or reentrant call never keeps the driver in this frame's trace.
+            unset($pdo);
+
             throw new LogicException('A page read attempt can only run once.');
         }
         $this->started = true;
         // Library frames below carry the holder, never the driver.
-        $connection = new PaginationConnection($pdo);
+        $connection = new PaginationConnection($pdo, true);
         unset($pdo);
         $evidence = new PageReadEvidence();
 
@@ -164,8 +180,8 @@ final class PdoPageReadAttempt
             [$session, $autocommit] = $this->sessionSettings($connection, $resources);
             $activeAfter = $connection->inTransaction();
         } catch (Throwable $failure) {
-            $evidence->failed($failure, $connection->lastErrorFacts());
-            $this->releaseAfterFailure($connection, $resources, $evidence, Stage::CursorRelease);
+            $this->failedAt($connection, $resources, $evidence, $failure);
+            $this->releaseAfterFailure($connection, $resources, $evidence);
             $evidence->finish(Consistency::NotEstablished, Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
 
             throw $failure;
@@ -190,14 +206,23 @@ final class PdoPageReadAttempt
                 throw $failure;
             }
 
-            return $this->readHostManaged($connection, $query, $request, $config, $mapper, $resources, $evidence);
+            return $this->readHostManaged($connection, $query, $request, $config, $mapper, $resources, $evidence, $session, $activeAfter);
         }
 
         return $this->readOwned($connection, $query, $request, $config, $mapper, $resources, $evidence, $session);
     }
 
     /**
-     * Reads in the Host-managed state. No transaction control is sent on any path.
+     * Reads in the Host-managed state. No transaction control is sent on any
+     * path. After the cursor is confirmed released, the same session is
+     * inspected with a tracked CONNECTION_ID() and the refreshed driver state.
+     * A page is returned only with that confirmed observation. An admitted
+     * active scope that disappeared is not a normal completion. An idle
+     * autocommit-off session may become active through the read itself.
+     *
+     * After a read failure: an unconfirmed cursor release stops without a
+     * probe. Otherwise only a confirmed same-session observation yields
+     * RESOLVE_HOST_SCOPE; anything else is STOP_AND_RECONCILE_CONNECTION.
      *
      * @template TItem of array<array-key, mixed>|object
      * @param callable(array<string, mixed>): TItem $mapper
@@ -211,28 +236,48 @@ final class PdoPageReadAttempt
         callable $mapper,
         SnapshotReadResources $resources,
         PageReadEvidence $evidence,
+        string $session,
+        bool $admittedActive,
     ): PageResultDTO {
         $evidence->scope(Scope::HostManaged);
         $evidence->enter(Stage::Read);
         try {
             $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $mapper, $resources);
         } catch (Throwable $failure) {
-            $evidence->failed($failure, $connection->lastErrorFacts());
-            $released = $this->releaseAfterFailure($connection, $resources, $evidence, Stage::CursorRelease);
+            $this->failedAt($connection, $resources, $evidence, $failure);
+            if (! $this->releaseAfterFailure($connection, $resources, $evidence)) {
+                $evidence->finish(Consistency::NotEstablished, Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
+
+                throw $failure;
+            }
+            $active = $this->observeAfterFailure($connection, $resources, $evidence, $session);
             $evidence->finish(
                 Consistency::NotEstablished,
-                Observation::Unconfirmed,
-                $released ? HostAction::ResolveHostScope : HostAction::StopAndReconcileConnection,
+                $active === null ? Observation::Unconfirmed : ($active ? Observation::ActiveObserved : Observation::IdleObserved),
+                $active === null ? HostAction::StopAndReconcileConnection : HostAction::ResolveHostScope,
             );
 
             throw $failure;
         }
 
-        $evidence->finish(
-            Consistency::HostDefined,
-            $connection->inTransaction() ? Observation::ActiveObserved : Observation::IdleObserved,
-            HostAction::None,
-        );
+        try {
+            $active = $this->sessionActive($connection, $resources, $session);
+        } catch (Throwable $failure) {
+            $this->failedAt($connection, $resources, $evidence, $failure);
+            $this->releaseAfterFailure($connection, $resources, $evidence);
+            $evidence->finish(Consistency::NotEstablished, Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
+
+            throw $failure;
+        }
+        if ($admittedActive && ! $active) {
+            $failure = new PaginationExecutionException('The Host transaction scope ended during the page read.');
+            $evidence->failed($failure);
+            $evidence->finish(Consistency::NotEstablished, Observation::IdleObserved, HostAction::ResolveHostScope);
+
+            throw $failure;
+        }
+
+        $evidence->finish(Consistency::HostDefined, $active ? Observation::ActiveObserved : Observation::IdleObserved, HostAction::None);
 
         return $page;
     }
@@ -272,7 +317,7 @@ final class PdoPageReadAttempt
         try {
             $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $mapper, $resources);
         } catch (Throwable $failure) {
-            $evidence->failed($failure, $connection->lastErrorFacts());
+            $this->failedAt($connection, $resources, $evidence, $failure);
             $this->rollBackAfterReadFailure($connection, $resources, $evidence, $session);
 
             throw $failure;
@@ -295,8 +340,8 @@ final class PdoPageReadAttempt
 
     /**
      * Runs one owned-path step. On failure it records the stage, attempts only
-     * to release an outstanding cursor, and stops: no end is sent for a scope
-     * that is not confirmed.
+     * to release an outstanding cursor whose release was not yet attempted,
+     * and stops: no end is sent for a scope that is not confirmed.
      *
      * @param callable(): void $step
      */
@@ -305,8 +350,8 @@ final class PdoPageReadAttempt
         try {
             $step();
         } catch (Throwable $failure) {
-            $evidence->failed($failure, $connection->lastErrorFacts());
-            $this->releaseAfterFailure($connection, $resources, $evidence, Stage::CursorRelease);
+            $this->failedAt($connection, $resources, $evidence, $failure);
+            $this->releaseAfterFailure($connection, $resources, $evidence);
             $evidence->finish(Consistency::NotEstablished, Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
 
             throw $failure;
@@ -324,11 +369,8 @@ final class PdoPageReadAttempt
         PageReadEvidence $evidence,
         string $session,
     ): void {
-        $unresolved = static function (PageReadEvidence $evidence): void {
+        if (! $this->releaseAfterFailure($connection, $resources, $evidence)) {
             $evidence->finish(Consistency::NotEstablished, Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
-        };
-        if (! $this->releaseAfterFailure($connection, $resources, $evidence, Stage::CursorRelease)) {
-            $unresolved($evidence);
 
             return;
         }
@@ -341,11 +383,13 @@ final class PdoPageReadAttempt
             try {
                 $cleanup();
             } catch (Throwable $failure) {
-                $evidence->cleanupFailed($stage, $failure, $connection->lastErrorFacts());
-                if ($resources->isOutstanding()) {
-                    $this->releaseAfterFailure($connection, $resources, $evidence, $stage);
-                }
-                $unresolved($evidence);
+                $evidence->cleanupFailed(
+                    $resources->releaseFailure() === $failure ? Stage::CursorRelease : $stage,
+                    $failure,
+                    $connection->failureFacts(),
+                );
+                $this->releaseAfterFailure($connection, $resources, $evidence);
+                $evidence->finish(Consistency::NotEstablished, Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
 
                 return;
             }
@@ -359,26 +403,66 @@ final class PdoPageReadAttempt
     }
 
     /**
-     * Attempts to release an outstanding cursor once without replacing the
-     * primary failure. Returns whether no cursor remains outstanding.
+     * Records the primary failure with facts read at the failed call. A failed
+     * tracked cursor release is recorded as CURSOR_RELEASE wherever it occurs.
      */
-    private function releaseAfterFailure(
-        PaginationConnection $connection,
-        SnapshotReadResources $resources,
-        PageReadEvidence $evidence,
-        Stage $stage,
-    ): bool {
+    private function failedAt(PaginationConnection $connection, SnapshotReadResources $resources, PageReadEvidence $evidence, Throwable $failure): void
+    {
+        $evidence->failed(
+            $failure,
+            $connection->failureFacts(),
+            $resources->releaseFailure() === $failure ? Stage::CursorRelease : null,
+        );
+    }
+
+    /**
+     * Settles an outstanding cursor after a failure without replacing the
+     * primary failure. A cursor whose release already failed is never closed
+     * again and leaves cleanup unresolved without a new error. Returns
+     * whether no cursor remains outstanding.
+     */
+    private function releaseAfterFailure(PaginationConnection $connection, SnapshotReadResources $resources, PageReadEvidence $evidence): bool
+    {
         if (! $resources->isOutstanding()) {
             return true;
         }
-        try {
-            $resources->release();
-
-            return true;
-        } catch (Throwable $failure) {
-            $evidence->cleanupFailed($stage, $failure, $connection->lastErrorFacts());
+        if ($resources->releaseFailure() !== null) {
+            $evidence->cleanupUnresolved();
 
             return false;
+        }
+        try {
+            $resources->release();
+        } catch (Throwable $failure) {
+            $evidence->cleanupFailed(Stage::CursorRelease, $failure, $connection->failureFacts());
+
+            return false;
+        }
+        $evidence->cleanupConfirmed();
+
+        return true;
+    }
+
+    /**
+     * Inspects the same Host session after a Host-managed read failure whose
+     * cursor is confirmed released. Returns the refreshed active state, or
+     * null when the same session cannot be confirmed. Never throws.
+     */
+    private function observeAfterFailure(
+        PaginationConnection $connection,
+        SnapshotReadResources $resources,
+        PageReadEvidence $evidence,
+        string $session,
+    ): ?bool {
+        try {
+            return $this->sessionActive($connection, $resources, $session);
+        } catch (Throwable $failure) {
+            if ($resources->releaseFailure() === $failure) {
+                $evidence->cleanupFailed(Stage::CursorRelease, $failure, $connection->failureFacts());
+            }
+            $this->releaseAfterFailure($connection, $resources, $evidence);
+
+            return null;
         }
     }
 
@@ -406,10 +490,24 @@ final class PdoPageReadAttempt
 
     private function confirmSession(PaginationConnection $connection, SnapshotReadResources $resources, string $session, bool $active): void
     {
-        $row = $this->rows($connection, $resources, 'SELECT CONNECTION_ID()')[0] ?? [];
-        if ($this->sessionId($row[0] ?? null) !== $session || $connection->inTransaction() !== $active) {
+        if ($this->sessionActive($connection, $resources, $session) !== $active) {
             throw new PaginationExecutionException('Could not confirm the page read session and transaction state.');
         }
+    }
+
+    /**
+     * Confirms the same session with a tracked and released read-only
+     * CONNECTION_ID() and returns the driver state refreshed by that reply.
+     * Reads no table and sends no transaction control.
+     */
+    private function sessionActive(PaginationConnection $connection, SnapshotReadResources $resources, string $session): bool
+    {
+        $row = $this->rows($connection, $resources, 'SELECT CONNECTION_ID()')[0] ?? [];
+        if ($this->sessionId($row[0] ?? null) !== $session) {
+            throw new PaginationExecutionException('Could not confirm the page read session.');
+        }
+
+        return $connection->inTransaction();
     }
 
     private function sessionId(mixed $id): string

@@ -10,7 +10,10 @@ enum PageReadHostActionEnum: string
     /** This attempt requires no additional recovery. */
     case None = 'NONE';
 
-    /** The session remains, but the Host must resolve its transaction scope before continuing. */
+    /**
+     * The same session was observed after the failure with its cursor released,
+     * and the Host must resolve its own transaction scope before continuing.
+     */
     case ResolveHostScope = 'RESOLVE_HOST_SCOPE';
 
     /** Stop using the connection and reconcile or retire it before any reuse. */

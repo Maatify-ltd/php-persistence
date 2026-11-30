@@ -30,12 +30,13 @@ final class PageReadEvidence
     private HostAction $action = HostAction::None;
     private Stage $stage = Stage::Admission;
     private ?Stage $failureStage = null;
-    private Cleanup $cleanup = Cleanup::NotNeeded;
     private ?string $failureSqlState = null;
     private ?int $failureDriverCode = null;
     private ?Stage $cleanupStage = null;
     private ?string $cleanupSqlState = null;
     private ?int $cleanupDriverCode = null;
+    private bool $cleanupUnresolved = false;
+    private bool $cleanupDone = false;
     private bool $terminal = false;
     private bool $transactionMayExist = false;
 
@@ -66,34 +67,46 @@ final class PageReadEvidence
     }
 
     /**
-     * Records the first failure with the driver facts available at that point.
+     * Records the first failure with the driver facts captured at the failed
+     * call. A later failure never replaces it.
      *
-     * @param array{?string, ?int} $fallbackFacts Driver facts read locally after a failure reported without a driver throwable.
+     * @param array{?string, ?int} $boundaryFacts Facts recorded at the holder call that reported failure by return value; null otherwise.
+     * @param Stage|null $stage The failed operation when it differs from the current stage, such as a tracked cursor release.
      */
-    public function failed(Throwable $failure, array $fallbackFacts = [null, null]): void
+    public function failed(Throwable $failure, array $boundaryFacts = [null, null], ?Stage $stage = null): void
     {
         if ($this->failureStage !== null) {
             return;
         }
-        $this->failureStage = $this->stage;
-        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $fallbackFacts);
+        $this->failureStage = $stage ?? $this->stage;
+        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts);
     }
 
     /**
-     * Records the stage and driver facts at which required cleanup stopped.
+     * Records the first cleanup command that failed, with its own driver
+     * facts. A later cleanup failure never replaces it.
      *
-     * @param array{?string, ?int} $fallbackFacts
+     * @param array{?string, ?int} $boundaryFacts
      */
-    public function cleanupFailed(Stage $stage, Throwable $failure, array $fallbackFacts = [null, null]): void
+    public function cleanupFailed(Stage $stage, Throwable $failure, array $boundaryFacts = [null, null]): void
     {
-        $this->cleanup = Cleanup::Unconfirmed;
+        if ($this->cleanupStage !== null) {
+            return;
+        }
         $this->cleanupStage = $stage;
-        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $fallbackFacts);
+        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $boundaryFacts);
     }
 
+    /** Required cleanup could not be attempted, for example a cursor whose release already failed. No stage or facts are invented. */
+    public function cleanupUnresolved(): void
+    {
+        $this->cleanupUnresolved = true;
+    }
+
+    /** Required cleanup was performed and confirmed. A failed or unresolved cleanup still wins. */
     public function cleanupConfirmed(): void
     {
-        $this->cleanup = Cleanup::Confirmed;
+        $this->cleanupDone = true;
     }
 
     /** Terminal state of the attempt. Observation and action describe this attempt only. */
@@ -107,9 +120,16 @@ final class PageReadEvidence
 
     public function settle(): PageReadSettlementDTO
     {
+        $cleanup = Cleanup::NotNeeded;
         if ($this->transactionMayExist) {
             // START was sent and no end was acknowledged, whatever the terminal path.
             $this->outcome = Outcome::Unknown;
+        }
+        if ($this->transactionMayExist || $this->cleanupStage !== null || $this->cleanupUnresolved) {
+            // An owned scope that may still be open, or cleanup that failed or could not be attempted.
+            $cleanup = Cleanup::Unconfirmed;
+        } elseif ($this->cleanupDone) {
+            $cleanup = Cleanup::Confirmed;
         }
         if (! $this->terminal) {
             // No recorded terminal state: claim nothing about consistency or the connection.
@@ -117,8 +137,8 @@ final class PageReadEvidence
             $this->consistency = Consistency::NotEstablished;
             $this->observation = Observation::Unconfirmed;
             $this->action = HostAction::StopAndReconcileConnection;
-            if ($this->cleanup !== Cleanup::Confirmed) {
-                $this->cleanup = Cleanup::Unconfirmed;
+            if ($cleanup !== Cleanup::Confirmed) {
+                $cleanup = Cleanup::Unconfirmed;
             }
         }
 
@@ -129,7 +149,7 @@ final class PageReadEvidence
             $this->observation,
             $this->action,
             $this->failureStage,
-            $this->cleanup,
+            $cleanup,
             $this->failureSqlState,
             $this->failureDriverCode,
             $this->cleanupStage,
@@ -141,12 +161,15 @@ final class PageReadEvidence
     /**
      * Accepts only a well-formed SQLSTATE and a positive driver code. Invents nothing.
      *
-     * @param array{?string, ?int} $fallback
+     * A thrown driver error carries its own errorInfo. Any other Throwable
+     * uses only the facts recorded at a holder call that reported failure.
+     *
+     * @param array{?string, ?int} $boundaryFacts
      * @return array{?string, ?int}
      */
-    private static function facts(Throwable $failure, array $fallback): array
+    private static function facts(Throwable $failure, array $boundaryFacts): array
     {
-        $info = $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $fallback;
+        $info = $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
         $state = $info[0] ?? null;
         $code = $info[1] ?? null;
 

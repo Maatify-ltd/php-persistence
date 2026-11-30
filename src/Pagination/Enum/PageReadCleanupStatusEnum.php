@@ -7,12 +7,15 @@ namespace Maatify\PhpPersistence\Pagination\Enum;
 /** Whether the cleanup required by a failure was evidenced. */
 enum PageReadCleanupStatusEnum: string
 {
-    /** No settlement cleanup was required. */
+    /** No cursor release or owned transaction end was owed by this attempt. */
     case NotNeeded = 'NOT_NEEDED';
 
-    /** All required cleanup was acknowledged and confirmed. */
+    /** Every owed cursor release, and any owed owned end, was acknowledged and confirmed. */
     case Confirmed = 'CONFIRMED';
 
-    /** Required cleanup failed or could not be confirmed. */
+    /**
+     * Owed cleanup failed, could not be attempted, or could not be authorized,
+     * for example an owned transaction whose START or end was not acknowledged.
+     */
     case Unconfirmed = 'UNCONFIRMED';
 }

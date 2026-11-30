@@ -13,7 +13,7 @@ enum PageReadConnectionObservationEnum: string
     /** The same session was observed without an active transaction. */
     case IdleObserved = 'IDLE_OBSERVED';
 
-    /** The session was observed with an active transaction. */
+    /** The same session was observed with an active transaction. */
     case ActiveObserved = 'ACTIVE_OBSERVED';
 
     /** The session or its transaction state could not be confirmed. */

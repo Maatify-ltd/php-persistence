@@ -20,6 +20,8 @@ final class SnapshotReadResources
 
     private bool $closeAttempted = false;
 
+    private ?Throwable $releaseFailure = null;
+
     /** @var Closure(string): Throwable */
     private Closure $failure;
 
@@ -55,12 +57,31 @@ final class SnapshotReadResources
             throw ($this->failure)('The previous snapshot cursor release was not confirmed.');
         }
         $this->closeAttempted = true;
-        if (! $this->statement->closeCursor()) {
-            throw ($this->failure)('Could not release snapshot read resources.');
+        try {
+            $closed = $this->statement->closeCursor();
+        } catch (Throwable $failure) {
+            $this->releaseFailure = $failure;
+
+            throw $failure;
+        }
+        if (! $closed) {
+            $this->releaseFailure = ($this->failure)('Could not release snapshot read resources.');
+
+            throw $this->releaseFailure;
         }
 
         $this->statement = null;
         $this->closeAttempted = false;
+    }
+
+    /**
+     * The Throwable of the first failed release attempt of the outstanding
+     * cursor, or null when no release attempt failed. A later release call
+     * never replaces it. Performs no driver call.
+     */
+    public function releaseFailure(): ?Throwable
+    {
+        return $this->statement === null ? null : $this->releaseFailure;
     }
 
     /** Whether a tracked cursor has not been confirmed closed. Performs no driver call. */

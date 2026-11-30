@@ -22,10 +22,10 @@ enum PageReadFailureStageEnum: string
     /** Confirmation of the same session with an active transaction after START. */
     case ConfirmStart = 'CONFIRM_START';
 
-    /** Counts, data rows and the mapper. */
+    /** Counts, data rows, the mapper, and the Host-managed same-session observation. */
     case Read = 'READ';
 
-    /** Release of the outstanding read cursor. */
+    /** A tracked cursor release that failed, wherever it occurred, or the cleanup release after a failure. */
     case CursorRelease = 'CURSOR_RELEASE';
 
     /** Confirmation of the same active session before the explicit end. */
