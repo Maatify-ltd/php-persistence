@@ -5,6 +5,14 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Tests\Regression;
 
 use Maatify\PhpPersistence\Pagination\DTO\HostSnapshotPageSettlementDTO;
+use Maatify\PhpPersistence\Pagination\DTO\PageReadSettlementDTO;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadCleanupStatusEnum;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadConnectionObservationEnum;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadConsistencyEnum;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadFailureStageEnum;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadHostActionEnum;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadScopeEnum;
+use Maatify\PhpPersistence\Pagination\Enum\PageReadTransactionOutcomeEnum;
 use Maatify\PhpPersistence\Pagination\DTO\SnapshotConnectionOutcomeDTO;
 use Maatify\PhpPersistence\Pagination\Enum\HostSnapshotPageDispositionEnum as PageDisposition;
 use Maatify\PhpPersistence\Pagination\Enum\HostSnapshotPageSettlementReasonEnum as PageReason;
@@ -150,6 +158,29 @@ final class SettlementJsonContractTest extends TestCase
         self::assertSame(
             '{"operationOutcome":null,"operationReason":null,"transactionOutcome":null,"checkoutReason":null,"disposition":null}',
             json_encode(new VerifiedTransactionSettlementDTO(null, null, null, null, null), JSON_THROW_ON_ERROR),
+        );
+    }
+
+    public function testPageReadSettlementPublishesFixedKeysAndCodes(): void
+    {
+        $settlement = new PageReadSettlementDTO(
+            PageReadScopeEnum::Owned,
+            PageReadConsistencyEnum::NotEstablished,
+            PageReadTransactionOutcomeEnum::Committed,
+            PageReadConnectionObservationEnum::Unconfirmed,
+            PageReadHostActionEnum::StopAndReconcileConnection,
+            PageReadFailureStageEnum::ConfirmAfterEnd,
+            PageReadCleanupStatusEnum::NotNeeded,
+            'HY000',
+            2006,
+            null,
+            null,
+            null,
+        );
+
+        self::assertSame(
+            '{"scope":"OWNED","consistency":"NOT_ESTABLISHED","transactionOutcome":"COMMITTED","connectionObservation":"UNCONFIRMED","hostAction":"STOP_AND_RECONCILE_CONNECTION","failureStage":"CONFIRM_AFTER_END","cleanupStatus":"NOT_NEEDED","failureSqlState":"HY000","failureDriverCode":2006,"cleanupFailureStage":null,"cleanupSqlState":null,"cleanupDriverCode":null}',
+            json_encode($settlement, JSON_THROW_ON_ERROR),
         );
     }
 }

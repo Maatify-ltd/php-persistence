@@ -2,6 +2,8 @@
 
 This is the public runtime contract for Stable `1.0.0` of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
+**Unreleased in this source candidate:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) is not part of the tagged `1.0.0` release. Its entries below describe the current source only. For the tagged release, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
+
 This document is the single canonical Package Reference required by the pinned [Package Building Standard](docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md) §3. It owns the stable public Runtime API inventory, behavior and exception guarantees, and package boundaries. It supersedes [docs/architecture/CONTRACT_MATRIX.md](docs/architecture/CONTRACT_MATRIX.md) and [docs/architecture/BEHAVIOR_CONTRACT.md](docs/architecture/BEHAVIOR_CONTRACT.md) as the *current* public-contract surface; those documents remain as dated design/evidence records (legacy mapping and the test evidence recorded per behavior) and are not a second competing contract.
 
 Composer package identity, PHP/extension requirements, dependencies, autoloading, configuration and distribution are owned exclusively by [`composer.json`](composer.json) under the pinned [Composer Package Standard](docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md). This document explains runtime implications of that manifest; it does not restate or override it.
@@ -113,6 +115,7 @@ src/
 │   ├── DTO/HostSnapshotPageSettlementDTO.php
 │   ├── DTO/KeysetPageResultDTO.php
 │   ├── DTO/MultiSortPageResultDTO.php
+│   ├── DTO/PageReadSettlementDTO.php
 │   ├── DTO/PageResultDTO.php
 │   ├── DTO/SnapshotConnectionOutcomeDTO.php
 │   ├── Enum/HostSnapshotAccessModeEnum.php
@@ -123,6 +126,14 @@ src/
 │   ├── Enum/HostSnapshotPageDispositionEnum.php
 │   ├── Enum/HostSnapshotPageSettlementReasonEnum.php
 │   ├── Enum/HostSnapshotRetirementDispositionEnum.php
+│   ├── Enum/PageReadCleanupStatusEnum.php
+│   ├── Enum/PageReadConnectionObservationEnum.php
+│   ├── Enum/PageReadConsistencyEnum.php
+│   ├── Enum/PageReadFailureStageEnum.php
+│   ├── Enum/PageReadHostActionEnum.php
+│   ├── Enum/PageReadPolicyEnum.php
+│   ├── Enum/PageReadScopeEnum.php
+│   ├── Enum/PageReadTransactionOutcomeEnum.php
 │   ├── Enum/SnapshotConnectionDispositionEnum.php
 │   ├── Enum/SortDirectionEnum.php
 │   ├── Exception/HostSnapshotPaginationException.php
@@ -138,10 +149,15 @@ src/
 │   ├── Repository/HostSnapshotPageReader.php   (@internal)
 │   ├── Repository/HostSnapshotRetirement.php
 │   ├── Repository/KeysetCursor.php   (@internal)
+│   ├── Repository/PageReadEvidence.php   (@internal)
+│   ├── Repository/PaginationConnection.php   (@internal)
+│   ├── Repository/PaginationDriverFacts.php   (@internal)
+│   ├── Repository/PaginationStatement.php   (@internal)
 │   ├── Repository/PdoHostSnapshotCheckout.php
 │   ├── Repository/PdoHostSnapshotPaginator.php
 │   ├── Repository/PdoHostSnapshotSource.php
 │   ├── Repository/PdoKeysetPaginator.php
+│   ├── Repository/PdoPageReadAttempt.php
 │   ├── Repository/PdoPaginationExecution.php   (@internal)
 │   ├── Repository/PdoPaginator.php
 │   ├── Repository/PdoSnapshotPaginator.php
@@ -605,6 +621,32 @@ public function connectionOutcome(): ?SnapshotConnectionOutcomeDTO;
 
 Behavior: see §5.3.1.
 
+#### `Repository\PdoPageReadAttempt` (final, one page per instance) — Unreleased
+
+Unreleased: available in the current source candidate, not in the tagged `1.0.0` release. An opt-in, one-shot read of one page on the Host's own PDO with an explicit policy and a settlement receipt. It reuses the descriptor, request, configuration, mapper and result types of `PdoPaginator`. Construction performs no I/O. The first `run()` consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
+
+```php
+public function __construct(
+    PageReadPolicyEnum $policy = PageReadPolicyEnum::SnapshotRequired,
+);
+
+public function run(
+    PDO $pdo,
+    PdoPaginationQueryDescriptor $query,
+    PageRequest $request,
+    PaginationConfig $config,
+    callable $mapper,
+): PageResultDTO;
+
+public function settlement(): ?PageReadSettlementDTO;
+```
+
+- `Enum\PageReadPolicyEnum` has cases `SnapshotRequired` (default) and `SnapshotOrHostTransaction`.
+- `DTO\PageReadSettlementDTO` is a final readonly, data-only receipt. Its constructor and public readonly properties are, in order: `scope` (`PageReadScopeEnum`), `consistency` (`PageReadConsistencyEnum`), `transactionOutcome` (`PageReadTransactionOutcomeEnum`), `connectionObservation` (`PageReadConnectionObservationEnum`), `hostAction` (`PageReadHostActionEnum`), `failureStage` (`?PageReadFailureStageEnum`), `cleanupStatus` (`PageReadCleanupStatusEnum`), `failureSqlState` (`?string`), `failureDriverCode` (`?int`), `cleanupFailureStage` (`?PageReadFailureStageEnum`), `cleanupSqlState` (`?string`) and `cleanupDriverCode` (`?int`). Its JSON object uses the same keys, with the stable codes in [§3.6](#36-settlement-enum-json-codes) and null where a value is unavailable. It never contains a driver object, message or payload.
+- `settlement()` returns null before and during the attempt and the same immutable DTO afterward, including after an exception. The accessor performs no I/O.
+
+Behavior: see §5.3.6.
+
 #### Optional Keyset API (forward by stable `id`)
 
 The three types below are `final readonly`. Keyset is an opt-in reader on the Host's existing PDO connection. It has its own result and leaves the injection, counting, ordering, and navigation contracts of `PdoPaginator` and `PdoSnapshotPaginator` in effect. See §5.3.2 for registration and continuation requirements.
@@ -836,10 +878,12 @@ The last three methods belong to `Repository\ProtectedScopedOrderingManager`. Pa
 PHP can load these classes and reach public members marked `@internal`. These implementation details carry **no SemVer guarantee** and may change in any release. Consumers use the public inventory in §§3.1–3.4.
 
 - **`Pagination\Repository\KeysetCursor`** and **`Pagination\Criteria\KeysetQueryDescriptor::registration()`** — internal cursor protocol and the repository’s registration accessor.
-- **`Pagination\Repository\PdoPaginationExecution`** — executes counts and data for ordinary, static composite and dynamic Offset pagination and C1. B reuses its pagination normalization and SQL construction.
+- **`Pagination\Repository\PdoPaginationExecution`** — executes counts and data for ordinary, static composite and dynamic Offset pagination, C1 and the page read attempt. B reuses its pagination normalization and SQL construction.
+- **`Pagination\Repository\PaginationConnection`** and **`PaginationStatement`** — driver holders so the page engine's own frames carry no PDO or statement argument. For the page read attempt only, they record the `errorInfo()` of the object whose call returned failure, through **`PaginationDriverFacts`**, and clear it on every later call.
+- **`Pagination\Repository\PageReadEvidence`** — collects one page read attempt's evidence and builds its terminal receipt.
 - **`Pagination\ValueObject\SortIdentifier`** and the `@internal` members of **`Pagination\Config\StaticSortPlan`** support plan resolution and trusted identifier quoting.
 - **`Pagination\ValueObject\ResolvedDynamicSort`** and the `@internal` members of **`Pagination\DTO\MultiSortPageResultDTO`** carry the validated order into Offset SQL and result construction.
-- **`Pagination\Repository\SnapshotReadResources`** — tracks and confirms release of C1 statement cursors.
+- **`Pagination\Repository\SnapshotReadResources`** — tracks and confirms release of C1 and page read attempt cursors, with a capability-specific exception for its own failures.
 - **`Pagination\Repository\HostSnapshotConnection`** — tracks B's PDO and statement lifetimes, executes SQL, and verifies session state.
 - **`Pagination\Repository\HostSnapshotPageReader`** — reads the registered page and releases statement resources before mapping.
 - **`Pagination\Repository\HostSnapshotAttemptRecord`** — holds one attempt's state and published settlement.
@@ -859,7 +903,7 @@ PHP can load these classes and reach public members marked `@internal`. These im
 
 ### 3.6 Settlement enum JSON codes
 
-C1, B, Protected, and Verified settlement DTOs project the following strings in fields that hold PHP enum values. The property retains its original unit enum type and the DTO preserves null fields. Enum case names in PHP use PascalCase. The JSON code remains stable if the PHP name changes.
+C1, B, the page read attempt, Protected, and Verified settlement DTOs project the following strings in fields that hold PHP enum values. The property retains its original enum type and the DTO preserves null fields. The C1, B, Protected and Verified settlement enums are unit enums. The page read enums are string-backed enums whose backing values are these same codes. Enum case names in PHP use PascalCase. The JSON code remains stable if the PHP name changes.
 
 | PHP enum | PHP case → JSON code |
 | --- | --- |
@@ -870,13 +914,20 @@ C1, B, Protected, and Verified settlement DTOs project the following strings in 
 | `ProtectedTransactionReasonEnum` | `CancelledBeforeQualification` → `CANCELLED_BEFORE_QUALIFICATION`, `ServerQualificationFailed` → `SERVER_QUALIFICATION_FAILED`, `StartUnconfirmed` → `START_UNCONFIRMED`, `TransactionLost` → `TRANSACTION_LOST`, `OperationUnconfirmed` → `OPERATION_UNCONFIRMED`, `CommitOutcomeUnknown` → `COMMIT_OUTCOME_UNKNOWN`, `CommitConfirmedConnectionUnsafe` → `COMMIT_CONFIRMED_CONNECTION_UNSAFE`, `RollbackUnconfirmed` → `ROLLBACK_UNCONFIRMED`, `Committed` → `COMMITTED`, `RolledBack` → `ROLLED_BACK`, `HostDiscarded` → `HOST_DISCARDED` |
 | `VerifiedTransactionOutcomeEnum` | `NotStarted` → `NOT_STARTED`, `PendingHost` → `PENDING_HOST`, `LocalUndone` → `LOCAL_UNDONE`, `Committed` → `COMMITTED`, `RolledBack` → `ROLLED_BACK`, `Unknown` → `UNKNOWN` |
 | `VerifiedTransactionReasonEnum` | `QualificationFailed` → `QUALIFICATION_FAILED`, `StartUnconfirmed` → `START_UNCONFIRMED`, `ContinuityUnconfirmed` → `CONTINUITY_UNCONFIRMED`, `SavepointUnconfirmed` → `SAVEPOINT_UNCONFIRMED`, `CallbackFailed` → `CALLBACK_FAILED`, `CommandFailed` → `COMMAND_FAILED`, `CursorUnconfirmed` → `CURSOR_UNCONFIRMED`, `RollbackToUnconfirmed` → `ROLLBACK_TO_UNCONFIRMED`, `ReleaseUnconfirmed` → `RELEASE_UNCONFIRMED`, `CommitOutcomeUnknown` → `COMMIT_OUTCOME_UNKNOWN`, `RollbackUnconfirmed` → `ROLLBACK_UNCONFIRMED`, `HandoffUnconfirmed` → `HANDOFF_UNCONFIRMED`, `TransactionLost` → `TRANSACTION_LOST`, `HostDiscarded` → `HOST_DISCARDED` |
+| `PageReadScopeEnum` | `NotAdmitted` → `NOT_ADMITTED`, `Owned` → `OWNED`, `HostManaged` → `HOST_MANAGED` |
+| `PageReadConsistencyEnum` | `NotEstablished` → `NOT_ESTABLISHED`, `SingleSnapshot` → `SINGLE_SNAPSHOT`, `HostDefined` → `HOST_DEFINED` |
+| `PageReadTransactionOutcomeEnum` | `NotStarted` → `NOT_STARTED`, `NotOwned` → `NOT_OWNED`, `Committed` → `COMMITTED`, `RolledBack` → `ROLLED_BACK`, `Unknown` → `UNKNOWN` |
+| `PageReadConnectionObservationEnum` | `NotObserved` → `NOT_OBSERVED`, `IdleObserved` → `IDLE_OBSERVED`, `ActiveObserved` → `ACTIVE_OBSERVED`, `Unconfirmed` → `UNCONFIRMED` |
+| `PageReadHostActionEnum` | `None` → `NONE`, `ResolveHostScope` → `RESOLVE_HOST_SCOPE`, `StopAndReconcileConnection` → `STOP_AND_RECONCILE_CONNECTION` |
+| `PageReadFailureStageEnum` | `Admission` → `ADMISSION`, `Preflight` → `PREFLIGHT`, `SetIsolation` → `SET_ISOLATION`, `Start` → `START`, `ConfirmStart` → `CONFIRM_START`, `Read` → `READ`, `CursorRelease` → `CURSOR_RELEASE`, `ConfirmBeforeEnd` → `CONFIRM_BEFORE_END`, `Commit` → `COMMIT`, `Rollback` → `ROLLBACK`, `ConfirmAfterEnd` → `CONFIRM_AFTER_END`, `Lifecycle` → `LIFECYCLE` |
+| `PageReadCleanupStatusEnum` | `NotNeeded` → `NOT_NEEDED`, `Confirmed` → `CONFIRMED`, `Unconfirmed` → `UNCONFIRMED` |
 
 ## 4. Ownership vocabulary
 
 - **Caller-owned transaction** — a transaction under the caller's control. When a Transaction runner or Ordering operation joins an active caller transaction, the caller retains all final transaction control. A savepoint, where used, limits the effects of that individual operation. Ordinary and Keyset pagination read in the context supplied by the caller.
 - **Host-owned transaction through B** — the Host keeps transaction and connection ownership while delegating exclusive use of its PDO to a source. The source issues transaction control under the shared reservation in response to explicit Host commands, including `beginRepeatableRead()`, `commit()`, and `rollBack()`. Page reads participate in that transaction. The Host decides how to resolve failures and when to end the transaction, request handoff, or discard the source. See [§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction).
 - **Host-owned transaction through the protected write checkout** — the Host delegates exclusive PDO use for one write transaction. The checkout starts and ends that transaction under reservation in response to the Host's explicit `begin()`, `commit()`, or `rollBack()` calls. Registered commands and protected Ordering participate in the transaction. The Host directs handoff or discard and reconciles any unconfirmed outcome. See [§5.2.1](#521-optional-protected-host-write-transaction).
-- **Package-owned transaction** — begun by the package itself because none was active when a Transaction-runner method, or `ScopedOrderingManager::moveWithinScope()`, was called, or when C1 accepted a qualified exclusive grant and confirmed the start of its read-only transaction. The package commits it on success. Transaction runners and Ordering attempt a best-effort rollback when their transaction is still active after an original error. An ordinary false result from raw Ordering requires acknowledged rollback and idle PDO state (§5.4). C1 only attempts rollback after a read failure once cursor release and ownership of the active transaction on the same session are confirmed. See [§5.3.1](#531-optional-c1-snapshot-pagination).
+- **Package-owned transaction** — begun by the package itself because none was active when a Transaction-runner method, or `ScopedOrderingManager::moveWithinScope()`, was called, or when C1 accepted a qualified exclusive grant and confirmed the start of its read-only transaction, or when the page read attempt admitted a stable idle session with server autocommit (§5.3.6). The package commits it on success. Transaction runners and Ordering attempt a best-effort rollback when their transaction is still active after an original error. An ordinary false result from raw Ordering requires acknowledged rollback and idle PDO state (§5.4). C1 only attempts rollback after a read failure once cursor release and ownership of the active transaction on the same session are confirmed. See [§5.3.1](#531-optional-c1-snapshot-pagination).
 
 ---
 
@@ -1064,6 +1115,50 @@ See the [runnable example](examples/pagination_static_sort_usage.php) and [DEC-0
 
 Existing `paginate()`, static sort, C1, B, and Keyset calls keep their own result contracts. See [DEC-025](docs/decisions/DEC-025-optional-dynamic-offset-sort-contract.md) and the [runnable dynamic example](examples/pagination_dynamic_sort_usage.php).
 
+### 5.3.6 Optional page read attempt
+
+**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+
+`PdoPageReadAttempt::run()` reads one page on the Host's own PDO. It uses the page engine of [§5.3](#53-pdopaginatorpaginate), so normalization, counts, the empty-result shortcut, page reset, sorting, mapper validation and `PageResultDTO` are the same as `paginate()`. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-040](docs/decisions/DEC-040-page-read-attempt.md) and the [runnable example](examples/pagination_page_read_usage.php).
+
+**Host obligations.** The Host gives this call serialized use of the PDO: no alias activity, reconnect, multiplexing or interleaving Fiber, and no use of a PDO that another capability has claimed or retired. In the owned path the Host attests that no next-transaction setting or other pending session effect is present. The attempt overrides and consumes a pending isolation setting, which cannot be detected. Queries are trusted, single-statement, non-locking InnoDB reads without side effects that are compatible with a snapshot. The descriptor rejects `;` but is not a parser. The mapper only maps the row and does not use the same PDO. The library cannot enforce these obligations against a Host that breaks them.
+
+**Admission.** Before any SQL, the attempt requires an exact native `PDO` or `Pdo\Mysql` object with the `mysql` driver, `PDO::ERRMODE_EXCEPTION`, the default `PDOStatement` class and a non-persistent connection. It does not change PDO attributes or session defaults. Native and emulated prepares and buffered and unbuffered queries are supported. A refusal throws `InvalidPaginationQueryException`.
+
+**Preflight.** It samples `inTransaction()`, reads `CONNECTION_ID()` and `@@SESSION.autocommit` with a tracked and released cursor, and samples `inTransaction()` again. A changed state, for example a stale report refreshed by the read, is never an idle admission.
+
+| Observed state | `SnapshotRequired` (default) | `SnapshotOrHostTransaction` |
+| --- | --- | --- |
+| Stable idle, server autocommit=1 | Owned | Owned |
+| Stable active | Refused before control | Host-managed |
+| Stable idle, server autocommit=0 | Refused before control | Host-managed; the read can begin an implicit transaction for the Host |
+| Changed during preflight, or unreadable | Refused, no control or data SQL | Same |
+| Ineligible PDO object | Refused before SQL | Same |
+
+**Owned path.** `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ` for the next transaction only, then `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY`, then confirmation of the same active session. The page is read with tracked cursors. Release and the same active session are confirmed, then `COMMIT AND NO CHAIN NO RELEASE`, then the same idle session. The page is returned only after that confirmation. After a read or mapper failure, the attempt releases the cursor once, confirms the same active session, sends `ROLLBACK AND NO CHAIN NO RELEASE` and confirms the same idle session. An unconfirmed release, start or session, or a lost reply, stops the attempt without any end statement. Nothing is retried, and the mapper is never called again.
+
+**Host-managed path.** The page runs in the Host's transaction state without `SET`, `START`, `COMMIT` or `ROLLBACK`, including on failure. Consistency is whatever the Host transaction provides. Under `READ COMMITTED` the counts and data can see different commits. After the cursor is confirmed released, the attempt inspects the same session with a tracked and released `SELECT CONNECTION_ID()`, which reads no table, and with the driver state that reply refreshes. A page is returned only with that confirmed observation. An admitted active scope that ended during the read is a failure, not a completion; an admitted idle session with server autocommit off may become active through the read itself. After a read failure, an unconfirmed cursor release stops without that probe. Otherwise only a confirmed same-session observation yields `ResolveHostScope`; any other result yields `Unconfirmed` and `StopAndReconcileConnection`. A released cursor alone is never evidence that the session remains.
+
+**Exceptions.** The original driver, mapper or library throwable escapes unchanged. A failure the library detects, such as a statement that returns `false`, a changed state or an unconfirmed session, throws `PaginationExecutionException`. A second or reentrant call throws `LogicException`.
+
+**Receipt.** `settlement()` describes this attempt only. An observation is never authority to reuse a pooled connection.
+
+| Field | Meaning |
+| --- | --- |
+| `scope` | `NotAdmitted`, `Owned` or `HostManaged`. `Owned` is recorded when the owned path is selected, before `START` is acknowledged; `transactionOutcome` says whether it started and ended. |
+| `consistency` | `SingleSnapshot` only for a returned owned page. `HostDefined` only for a returned Host-managed page. Otherwise `NotEstablished`. |
+| `transactionOutcome` | `Committed` or `RolledBack` only after the end was acknowledged; a later failed check never erases it. `Unknown` when `START` was sent and no end was acknowledged. `NotOwned` for the Host-managed path. |
+| `connectionObservation` | `IdleObserved` or `ActiveObserved` when the attempt confirmed or sampled that state; `Unconfirmed` otherwise. |
+| `hostAction` | `None`: no extra recovery. `ResolveHostScope`: the same session was observed after the failure with its cursor released, and the Host resolves its own transaction scope before any further SQL. `StopAndReconcileConnection`: no further SQL on that PDO; reconcile or retire it. |
+| `failureStage`, `failureSqlState`, `failureDriverCode` | The first failure. A failed tracked cursor release is `CursorRelease` wherever it occurs; the Host-managed observation is `Read`. The SQLSTATE and code come from the failed call only: a thrown driver error's own `errorInfo`, or the `errorInfo()` of the statement or PDO whose call returned `false`. A mapper, validation or continuity failure has none, and an earlier diagnostic on the PDO is never used. |
+| `cleanupStatus`, `cleanupFailureStage`, `cleanupSqlState`, `cleanupDriverCode` | `NotNeeded` only when no cursor release or owned end was owed. `Confirmed` when every owed release, and any owed rollback, was confirmed. `Unconfirmed` when owed cleanup failed, could not be attempted, or could not be authorized, including an owned transaction whose `START` or end was not acknowledged. The first cleanup command that failed is kept with its own facts; the stage is null when no cleanup command failed. A failed release is never attempted again and no second error is invented. No rollback is owed after an acknowledged end. |
+
+An attempt that ends without a terminal record, for example when a suspended Fiber is destroyed inside the mapper, publishes a conservative receipt with `Unconfirmed` and `StopAndReconcileConnection`.
+
+**Trace boundary.** With `zend.exception_ignore_args=0`, the attempt's own frames and the page engine frames it uses carry driver holders instead of the PDO or its statements, including on an early refusal. This boundary excludes Host frames, the caller's closure graph and arbitrary object introspection. The throwable's identity is never changed.
+
+**Limits.** One page only. There is no consistency across pages, no reuse certification, no recovery of a half-open connection, and no protection against SQL with side effects.
+
 ### 5.4 `ScopedOrderingManager`
 
 The host owns the table schema. The locking and rollback behavior described below requires a transactional storage engine that provides row locks and savepoints. Integration tests use InnoDB on MySQL and MariaDB. On a nontransactional table, a failed move can leave earlier shifts in place.
@@ -1201,8 +1296,8 @@ The required `message` is a library explanation without SQL, bound values or dri
 | Exception | Base | Thrown when |
 |---|---|---|
 | `InvalidPaginationConfigurationException` | `SystemMaatifyException` | Invalid `PaginationConfig` or `StaticSortPlan` construction; an empty or malformed `SortWhitelist`; `SortWhitelist::quotedIdentifierFor()` called with a key outside the whitelist; ambiguous qualifier casing in dynamic sorting (§5.3.5); invalid Keyset limit policy or signing keyring (see §3.3). |
-| `InvalidPaginationQueryException` | `SystemMaatifyException` | Invalid `PdoPaginationQueryDescriptor` construction (blank/`;`-containing/reserved-placeholder SQL, or an invalid parameter key/value); a whitelisted request key excluded from a static sort plan (§5.3.4); invalid or forbidden dynamic sort input (§5.3.5); an invalid Keyset registration, request or binding map, or an ineligible Keyset connection (see §5.3.2). |
-| `PaginationExecutionException` | `SystemMaatifyException` | Offset execution failure in the standard, static or dynamic path (§5.3); an invalid `PageResultDTO`, inconsistent dynamic result metadata, or attempted native restoration of a dynamic result (§3.3); an invalid Keyset result, a failed Keyset execution or unsupported paginator serialization or restoration (§3.3/§5.3.2); rejected B page results such as invalid counts, data rows, or mapper return values (§5.3.3). |
+| `InvalidPaginationQueryException` | `SystemMaatifyException` | Invalid `PdoPaginationQueryDescriptor` construction (blank/`;`-containing/reserved-placeholder SQL, or an invalid parameter key/value); a whitelisted request key excluded from a static sort plan (§5.3.4); invalid or forbidden dynamic sort input (§5.3.5); an invalid Keyset registration, request or binding map, or an ineligible Keyset connection (see §5.3.2); an ineligible PDO object or observed state for the page read attempt (§5.3.6, unreleased). |
+| `PaginationExecutionException` | `SystemMaatifyException` | Offset execution failure in the standard, static or dynamic path (§5.3); an invalid `PageResultDTO`, inconsistent dynamic result metadata, or attempted native restoration of a dynamic result (§3.3); an invalid Keyset result, a failed Keyset execution or unsupported paginator serialization or restoration (§3.3/§5.3.2); rejected B page results such as invalid counts, data rows, or mapper return values (§5.3.3); a page read attempt failure the library detects, such as an unconfirmed session, cursor release, transaction control or Host scope (§5.3.6, unreleased). |
 | `SnapshotPaginationException` | `SystemMaatifyException` | C1 rejects the delegated connection or operation state, cannot confirm resources or owned transaction control, or is given an invalid discard outcome. Driver and mapper throwables retain their identities. |
 | `InvalidKeysetCursorException` | `ValidationMaatifyException` | A supplied Keyset cursor is malformed, out of range, unauthentic, uses an unavailable key, or does not match the authorized query context. |
 | `HostSnapshotPaginationException` | `SystemMaatifyException` | B reports invalid registration or bindings, an ineligible connection, an unavailable checkout or attempt, a rejected retirement, blocked serialization or restoration, a registered command exceeding its row bound, or a driver return value or observation that prevents confirmation of resources, session, or transaction state. External driver or mapper throwables retain their identities under the failure rules in [§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction). |
@@ -1231,7 +1326,7 @@ The required `message` is a library explanation without SQL, bound values or dri
 | Deadlock or any error in a caller-owned transaction | Never replayed by this package; it propagates to the caller, which decides. |
 | Engine ends the transaction on the server (e.g. MariaDB `1020`, §7.3) | A thrown error propagates unchanged. Ordering reports a return-value failure as described in §5.4. The package never retries the caller's work and never changes a setting to work around it. |
 
-Ordinary and Keyset pagination use the transaction context supplied by the Host ([§5.3](#53-pdopaginatorpaginate) and [§5.3.2](#532-optional-forward-only-keyset-pagination)). C1 manages the read transaction it starts on an eligible delegated connection and reports a terminal outcome to the Host ([§5.3.1](#531-optional-c1-snapshot-pagination)). In B, the Host directs transaction control through explicit commands and keeps ownership throughout the checkout. The source serializes those commands with page attempts, and the Host decides remediation, handoff, or discard ([§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction)).
+Ordinary and Keyset pagination use the transaction context supplied by the Host ([§5.3](#53-pdopaginatorpaginate) and [§5.3.2](#532-optional-forward-only-keyset-pagination)). C1 manages the read transaction it starts on an eligible delegated connection and reports a terminal outcome to the Host ([§5.3.1](#531-optional-c1-snapshot-pagination)). The page read attempt owns one read-only transaction only on a stable idle session with server autocommit, reads a Host-managed state without control under its opt-in policy, and reports a receipt ([§5.3.6](#536-optional-page-read-attempt)). In B, the Host directs transaction control through explicit commands and keeps ownership throughout the checkout. The source serializes those commands with page attempts, and the Host decides remediation, handoff, or discard ([§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction)).
 
 The protected write checkout executes explicit Host transaction commands and refuses further work after the transaction becomes unsafe (§5.2.1).
 
@@ -1287,6 +1382,7 @@ This section exists so that every behavioral claim above can be checked directly
 | Optional Keyset | `harness/keyset-api.php` and the installed Composer example via `composer test:consumer` | `tests/Unit/Pagination/{KeysetContractTest,PdoKeysetPaginatorTest}.php` (registration, JSON, SQL/wire golden, diagnostics and failure); `tests/Integration/Pagination/PdoKeysetPaginatorIntegrationTest.php` (PDO, native/emulated, Host transaction, scope, and bounds) |
 | Optional B | `harness/host-snapshot-api.php` from Consumer Verification | `tests/Integration/Pagination/PdoHostSnapshot*Test.php` (source, isolation, commands, settlement, handoff and discard) |
 | Optional static composite Offset | `tests/Unit/Pagination/StaticSortPaginationTest.php` (Reflection, SQL/DTO golden, validation and failure) | `tests/Integration/Pagination/StaticSortPaginationIntegrationTest.php` (Product-like window parity, I18n-like Unicode grid, Host transaction and cursor); the installed example via `composer test:consumer` |
+| Optional page read attempt | `tests/Regression/Pagination/PageReadPublicApiRegressionTest.php`, `harness/page-read-api.php` from Consumer Verification | `tests/Unit/Pagination/PdoPageReadAttemptTest.php`; `tests/Integration/Pagination/{PdoPageReadAttemptIntegrationTest,PdoPageReadAttemptStaleStateTest}.php` (relay barrier for one snapshot under RR and RC defaults and a soft delete, Product-like soft-delete parity, Host scopes, Host mapper failure on a live session with a command ledger and negative control, Host connection kill and lost post-read confirmation, an ended Host scope, `PDO::connect()` admission and native ineligible attributes refused before SQL, lost control replies with exact relay phases, unacknowledged `SET`/`START` on a retained server session, real interrupted reads, engine and cleanup cursor-release seams, recursive trace frames for repeat and reentry, lifecycle and a genuine stale deadlock state) |
 | Optional dynamic Offset | `tests/Unit/Pagination/DynamicSortPaginationTest.php` (Reflection, SQL/bindings, request and alias preflight, result invariants, failure precedence) | `tests/Integration/Pagination/DynamicSortPaginationIntegrationTest.php` (mixed-direction joined grid, Unicode/NULLs, snapshot drift, PDO modes and cursor release); the installed example via `composer test:consumer` |
 | Caller-owned PDO composition | `tests/Integration/Pagination/PaginationOrderingSavepointTest.php` | An unbuffered mapper fails inside an operation savepoint. The original exception escapes, only the local write is undone, and the Host can allocate an Ordering position and finish the outer transaction on the same PDO. |
 | Ordering | `tests/Regression/Ordering/OrderingPublicApiRegressionTest.php` | `tests/Unit/Ordering/{Config/ScopedOrderingConfigTest,Repository/ScopedOrderingManagerSavepointWiringTest,Repository/ScopedOrderingManagerExecutionFailureTest}.php`; `tests/Integration/Ordering/{ScopedOrderingManagerReadOperationsTest,ScopedOrderingManagerStaleSnapshotTest,ScopedOrderingManagerMoveStaleSnapshotTest,ScopedOrderingManagerLazySavepointTest,ScopedOrderingManagerMariaDbSnapshotIsolationHazardTest,ScopedOrderingManagerGlobalMoveTest,ScopedOrderingManagerScopedMoveTest,ScopedOrderingManagerSoftDeleteMoveTest,ScopedOrderingManagerTransactionTest,ScopedOrderingManagerRollbackTest,ScopedOrderingManagerSettlementTest}.php` (real stale-snapshot concurrency, a genuine deadlock while acquiring the scope lock, and the mandatory owned rollback after a real range shift on native and subclass connections) |

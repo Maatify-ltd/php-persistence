@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- Optional page read attempt `PdoPageReadAttempt` for one page on the Host's own PDO. On an eligible idle session with server autocommit it owns one read-only `REPEATABLE READ` snapshot for total, filtered count and data, ends it explicitly without chain or release, and returns the same `PageResultDTO` as `PdoPaginator`. Inside a Host transaction it refuses by default or reads without transaction control under `PageReadPolicyEnum::SnapshotOrHostTransaction`. Every attempt publishes a `PageReadSettlementDTO` receipt with a Host action; a Host-managed page is returned, and `RESOLVE_HOST_SCOPE` given, only after the same session is observed with the cursor released. Existing APIs are unchanged. See [DEC-040](docs/decisions/DEC-040-page-read-attempt.md).
+
 ### Fixed
 
 - `PdoHostSnapshotSource::attachExclusive()` rejections no longer expose the Host PDO in B's exception trace arguments when `zend.exception_ignore_args` is disabled.

@@ -76,7 +76,7 @@ src/
 │   ├── Exception/{InvalidPaginationConfigurationException,
 │   │              InvalidPaginationQueryException,
 │   │              PaginationExecutionException}.php
-│   ├── Repository/{HostSnapshotRetirement,PdoPaginator}.php
+│   ├── Repository/{HostSnapshotRetirement,PdoPageReadAttempt,PdoPaginator}.php
 │   └── ValueObject/SortWhitelist.php
 └── Transaction/
     ├── Command/VerifiedTransactionDecisionCommand.php
