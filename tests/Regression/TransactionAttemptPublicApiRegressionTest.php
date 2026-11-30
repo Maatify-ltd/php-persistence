@@ -66,7 +66,8 @@ final class TransactionAttemptPublicApiRegressionTest extends TestCase
         foreach (['apply', 'discard'] as $factory) {
             $method = $class->getMethod($factory);
             self::assertTrue($method->isStatic());
-            self::assertSame(TransactionDecisionCommand::class, (string) $method->getReturnType());
+            // PHP 8.4 reports the declared `self`; later versions may report the resolved class name.
+            self::assertContains((string) $method->getReturnType(), ['self', TransactionDecisionCommand::class]);
             self::assertSame(['payload'], array_map(static fn(\ReflectionParameter $p): string => $p->getName(), $method->getParameters()));
             self::assertNull($method->getParameters()[0]->getDefaultValue());
         }
