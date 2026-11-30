@@ -5,7 +5,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-composer-package`
-- **Standard Version:** `8.0.0`
+- **Standard Version:** `9.0.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This document defines the canonical Composer manifest contract represented by `composer.json` for standalone, reusable PHP libraries in the Maatify ecosystem.
@@ -149,8 +149,8 @@ Templates in this Standard use the following placeholders:
 - `{ROOT_NAMESPACE}`: The PSR-4 root namespace without the final separator.
 - `{TEST_NAMESPACE}`: The test namespace root without the final separator; normally `{ROOT_NAMESPACE}\Tests`.
 - `{MINIMUM_PHP_VERSION}`: The minimum supported PHP minor, such as `8.4`.
-- `{PHP_REQUIRE_CONSTRAINT}`: The complete `require.php` constraint resolved under §15.1, such as `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0` for a package with a PHP 8 forward range.
-- `{MINIMUM_PHP_PATCH_VERSION}`: The lowest PHP patch version admitted by `{PHP_REQUIRE_CONSTRAINT}` (the security patch floor of the lowest supported minor under §15.1.1), such as `8.4.27`.
+- `{PHP_REQUIRE_CONSTRAINT}`: The complete `require.php` constraint resolved under §15.1, such as `>=8.4.28 <8.5.0 || >=8.5.13 <9.0.0` for a package with a PHP 8 forward range.
+- `{MINIMUM_PHP_PATCH_VERSION}`: The lowest PHP patch version admitted by `{PHP_REQUIRE_CONSTRAINT}` (the security patch floor of the lowest supported minor under §15.1.1), such as `8.4.28`.
 - `{LICENSE_VALUE}`: The approved Composer license value, including `proprietary` for an approved proprietary license.
 - `{PRIMARY_DOMAIN_KEYWORD}`: The main searchable domain term for the library.
 - `{RUNTIME_EXTENSION_NAME}`: A directly used runtime PHP extension name without the `ext-` prefix.
@@ -559,13 +559,13 @@ For a new package supporting PHP 8.4 and 8.5 with forward Composer
 eligibility inside PHP 8, the current floors allow this form:
 
 ```json
-"php": ">=8.4.27 <8.5.0 || >=8.5.12 <9.0.0"
+"php": ">=8.4.28 <8.5.0 || >=8.5.13 <9.0.0"
 ```
 
 Rules:
 
 - For new Maatify PHP libraries and modules, the oldest supported minor MUST be genuinely supported and MUST be PHP 8.4 or later.
-- For each admitted minor with a floor in §15.1.1, the constraint MUST reject every patch below that floor. Use separate ranges where necessary to preserve those exclusions. Forms such as `^8.4`, `^8.4.27`, or `>=8.4` do not satisfy the current floors.
+- For each admitted minor with a floor in §15.1.1, the constraint MUST reject every patch below that floor. Use separate ranges where necessary to preserve those exclusions. Forms such as `^8.4`, `^8.4.28`, or `>=8.4` do not satisfy the current floors.
 - A package MAY declare forward Composer eligibility within a supported PHP major. A minor's absence from the floor table MUST NOT, on its own, require an upper bound at that minor. A package MAY retain a narrower range for a demonstrated incompatibility or a documented compatibility scope. Forward eligibility does not cross a PHP major boundary without an explicit package compatibility decision.
 - Composer eligibility is the public install-time range. It does not establish security qualification or tested support for a future minor. Once a forward-eligible minor reaches Stable, any subsequent package release admitting it MUST verify it under the CI Workflow Standard. A package MUST verify a minor before claiming it as supported. A PHP prerelease MUST NOT count as production Stable qualification.
 - Existing published packages MUST retain their declared compatibility until their own approved release boundary authorizes a change. This Standard does not rewrite published artifacts or require any particular constraint syntax.
@@ -578,10 +578,10 @@ This section is the single canonical source of the per-minor PHP security patch 
 
 | PHP minor | Minimum accepted patch | Rejected |
 |---|---|---|
-| 8.4 | 8.4.27 | 8.4.0 through 8.4.26 |
-| 8.5 | 8.5.12 | 8.5.0 through 8.5.11 |
+| 8.4 | 8.4.28 | 8.4.0 through 8.4.27 |
+| 8.5 | 8.5.13 | 8.5.0 through 8.5.12 |
 
-Basis: the official `php.net` security releases PHP 8.4.27 and PHP 8.5.12 published on 21 October 2026. A later advisory that is not accompanied by a released corrected patch does not create a floor and MUST NOT be encoded as one.
+Basis: the official `php.net` security releases PHP 8.4.28 and PHP 8.5.13 published on 19 November 2026. A later advisory that is not accompanied by a released corrected patch does not create a floor and MUST NOT be encoded as one.
 
 A floor changes only by a revision of this Standard backed by an official
 `php.net` release. A minor absent from the table has no canonical numeric
@@ -1033,7 +1033,7 @@ The canonical form is:
 
 Rules:
 
-- The value MUST be the lowest PHP patch version admitted by the declared `require.php` constraint (for example `8.4.27` for a package supporting 8.4 and 8.5 under §15.1.1), so that root dependency resolution emulates the lowest supported, security-patched interpreter.
+- The value MUST be the lowest PHP patch version admitted by the declared `require.php` constraint (for example `8.4.28` for a package supporting 8.4 and 8.5 under §15.1.1), so that root dependency resolution emulates the lowest supported, security-patched interpreter.
 - It MUST be a single concrete version. It MUST NOT be a range or a disjunction, and it MUST NOT be below a §15.1.1 floor for a package governed by that section.
 - It MUST NOT be higher than the lowest admitted version, and MUST NOT be used to hide an incompatibility.
 - It is a root dependency-resolution setting only. It is not the consumer-facing eligibility contract, which is `require.php` under §15.1, and it does not select, certify, or configure the PHP executing in any environment.
@@ -1510,6 +1510,13 @@ Primary Composer references:
 Official Composer documentation remains authoritative for Composer mechanics. This Standard remains authoritative for Maatify package policy.
 
 ## Version History
+
+### `9.0.0`
+
+- Issue #221: raise the §15.1.1 security patch floors to PHP 8.4.28 and 8.5.13, the official `php.net` security releases of 19 November 2026 (14 and 17 GitHub security advisories respectively in the `php.net` ChangeLog, including fixes described as remote code execution). The `require.php` example, placeholder examples, and `config.platform.php` example follow the new floors. A previously compliant new-package constraint that admits PHP 8.4.27 or 8.5.12, such as the `8.0.0` example, becomes non-compliant. `NORMATIVE / BREAKING_CONTRACT_CHANGE` (Major).
+- PHP 8.6 stays outside the floor table. Its first Stable release, 8.6.0, has no earlier patch for a floor to reject. Its eligibility and qualification continue to follow §15.1 and the absent-minor verification rule in §15.1.1.
+- `std-ci-workflow` does not restate floor numbers. Its existing §15.1.1 verification applies the new floors without a separate CI Standard change.
+- Frozen Version Baseline `8.0.0`, exact artifact blob `1c0d58b98f4fddf0e6266f5283a6d2ff5b587a9f`, proven by completed VALID consumer Adoption at upstream Adoption Commit `c1dbb2da062a35c45638abf2bcb2ae210140eb5d` (identity withheld per `DEC-042`). The calculation is made once from this baseline: Major → Mutable Candidate `9.0.0`. This is a candidate only. No Owner Version Finalization, Freeze, release, or consumer Adoption/Upgrade is claimed. Existing published packages keep their declared compatibility under §15.1.
 
 ### `8.0.0`
 
