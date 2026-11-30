@@ -248,21 +248,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # The current checkout supplies the PHP setup with the pinned security floors and the reference guard.
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php-composer
+        with:
+          php-version: "8.4"
+      # Historical archive checks: each published tag runs its own tagged verifier after the guard.
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: refs/tags/v1.0.0
-      - uses: ./.github/actions/setup-php-composer
-        with:
-          php-version: "8.4"
+          path: published-1.0.0
       - name: Verify the published Stable 1.0.0 archive with its tagged verifier
         env:
           ARTIFACT_SHA: c6aeab8863aa34a43387d0698c42e50841cfa263
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"
-          composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"
+          bash scripts/historical-release-guard.sh --checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$ARTIFACT_SHA" \
+            -- composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -270,13 +277,12 @@ jobs:
           ref: refs/tags/v1.0.0-rc.2
           path: published-rc2
       - name: Verify the historical RC.2 archive with its tagged verifier
-        working-directory: published-rc2
         env:
           ARTIFACT_SHA: 71dc61548e48fd053376db69149a00bc87069b70
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"
-          composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"
+          bash scripts/historical-release-guard.sh --checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$ARTIFACT_SHA" \
+            -- composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"
 
   exploratory:
     name: Exploratory MySQL Innovation (not required)

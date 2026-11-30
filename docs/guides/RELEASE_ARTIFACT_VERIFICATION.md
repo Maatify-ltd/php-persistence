@@ -2,29 +2,32 @@
 
 ## Verify the Stable 1.0.0 target
 
-[`maatify/php-persistence:1.0.0`](https://packagist.org/packages/maatify/php-persistence#v1.0.0) was published from the qualified commit tagged [`v1.0.0`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0). Run the archive check from a separate Git checkout at that tag with Git, tar, PHP, and Composer available.
+[`maatify/php-persistence:1.0.0`](https://packagist.org/packages/maatify/php-persistence#v1.0.0) was published from the qualified commit tagged [`v1.0.0`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0). This is a historical archive check. Run it from the root of a current checkout of this repository, with Git, tar, PHP, and Composer available. Clone the tag into a separate clean directory, then run the tagged verifier through the reference guard:
 
 ```sh
 QUALIFIED_SHA=c6aeab8863aa34a43387d0698c42e50841cfa263
-test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
-git rev-parse HEAD 'HEAD^{tree}'
-composer release:verify -- --target=1.0.0 --sha="$QUALIFIED_SHA"
+git clone --quiet --branch v1.0.0 https://github.com/Maatify-ltd/php-persistence.git published-1.0.0
+bash scripts/historical-release-guard.sh --checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$QUALIFIED_SHA" \
+  -- composer release:verify -- --target=1.0.0 --sha="$QUALIFIED_SHA"
 ```
+
+`QUALIFIED_SHA` is the independently recorded qualified commit, not a tag lookup. Before it runs the verifier, the guard fails if the tag is missing or resolves to another commit, if the checkout is not at that commit, or if the checkout has local changes, extra or ignored files, or any file whose bytes or executable mode differ from the qualified tree. Git object replacement is disabled for these checks. The verifier itself is the one from the tag, unchanged.
 
 The verifier accepts only the exact `1.0.0` target and a full commit SHA. It checks the selected commit in an isolated checkout and produces independent Git and Composer archives. For each archive it checks required consumer files and examples, the full runtime source, exclusions for repository-only and sensitive paths, and byte equality against the selected commit. The verifier checks Composer identity and production PSR-4 autoloading, exact target and installation markers in the README, the undated CHANGELOG target heading, and the SECURITY lifecycle and support markers. The output records package target, commit, tree, sorted file inventories, SHA-256 hashes, and the verification result. The temporary workspace is removed when verification ends.
 
 Structural checks cover archive paths and private key markers. The release review verifies claims and their context, the allocation of CHANGELOG entries and any remaining unreleased changes, support semantics, local links, and archive contents for sensitive data.
 
-The required CI job checks out `v1.0.0`, confirms the qualified commit, and runs its tagged verifier. For a future release, run Release Artifact Verification for the new exact target on its actual `main` candidate SHA.
+The required CI job sets up PHP with the current security floors from the current checkout, checks out `v1.0.0` into `published-1.0.0`, and runs the same guard and tagged verifier. For a future release, run Release Artifact Verification for the new exact target on its actual `main` candidate SHA.
 
 ## Verify the historical RC.2 archive
 
-[`maatify/php-persistence:1.0.0-rc.2`](https://packagist.org/packages/maatify/php-persistence#v1.0.0-rc.2) was published from the qualified commit tagged [`v1.0.0-rc.2`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0-rc.2). The CI job verifies this target separately with the verifier from that tag. Use a separate checkout at that tag for the same historical check.
+[`maatify/php-persistence:1.0.0-rc.2`](https://packagist.org/packages/maatify/php-persistence#v1.0.0-rc.2) was published from the qualified commit tagged [`v1.0.0-rc.2`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0-rc.2). The CI job verifies this target separately with the verifier from that tag. Run the same historical check from the root of a current checkout:
 
 ```sh
 QUALIFIED_SHA=71dc61548e48fd053376db69149a00bc87069b70
-test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"
-composer release:verify -- --target=1.0.0-rc.2 --sha="$QUALIFIED_SHA"
+git clone --quiet --branch v1.0.0-rc.2 https://github.com/Maatify-ltd/php-persistence.git published-rc2
+bash scripts/historical-release-guard.sh --checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$QUALIFIED_SHA" \
+  -- composer release:verify -- --target=1.0.0-rc.2 --sha="$QUALIFIED_SHA"
 ```
 
 ## Release evidence handoff
@@ -35,7 +38,7 @@ Before requesting publication authorization, record `maatify/php-persistence`, t
 
 ## Published Artifact Verification
 
-To verify the published Stable `1.0.0` distribution, run this command from the separate `v1.0.0` checkout with the same `QUALIFIED_SHA` defined above.
+To verify the published Stable `1.0.0` distribution, run this command inside the separate `published-1.0.0` checkout created above, with the same `QUALIFIED_SHA`.
 
 ```sh
 composer release:verify-published -- --target=1.0.0 --sha="$QUALIFIED_SHA"

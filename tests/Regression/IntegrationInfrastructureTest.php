@@ -176,7 +176,8 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringContainsString('Review condition: when a tagged setup-php release that contains 2001cd31 exists', $action);
         self::assertStringContainsString('43 commits ahead of 2.40.0', $action);
         self::assertSame(2, substr_count($action, 'pcntl, posix'));
-        self::assertStringContainsString('is not a stable release of the requested minor', $action);
+        self::assertStringContainsString('bash "$GITHUB_ACTION_PATH/check-php-floor.sh" "$PHP_MINOR" "$actual" "$version_id"', $action);
+        self::assertStringContainsString('is not a stable release of the requested minor', self::read('.github/actions/setup-php-composer/check-php-floor.sh'));
         self::assertStringContainsString('test "$(uname -m)" = x86_64', $action);
         self::assertStringContainsString('for extension in PDO pdo_mysql pcntl posix', $action);
     }
@@ -332,30 +333,32 @@ final class IntegrationInfrastructureTest extends TestCase
         [, $following] = array_pad(explode("\n  release-artifact:\n", $workflow, 2), 2, '');
         [$job] = explode("\n  exploratory:\n", $following, 2);
         $verificationSteps = explode('      - uses: actions/checkout@', $job);
-        self::assertCount(3, $verificationSteps);
-        [, $stable, $historical] = $verificationSteps;
-        $headCheck = '          test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"';
+        self::assertCount(4, $verificationSteps);
+        [, $current, $stable, $historical] = $verificationSteps;
 
-        self::assertStringContainsString("          ref: refs/tags/v1.0.0\n", $stable);
-        self::assertStringContainsString("          persist-credentials: false\n", $stable);
-        self::assertStringContainsString("          ARTIFACT_SHA: c6aeab8863aa34a43387d0698c42e50841cfa263\n", $stable);
-        self::assertStringContainsString('set -euo pipefail', $stable);
-        self::assertStringContainsString(
-            $headCheck . "\n" . '          composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"' . "\n",
-            $stable,
-        );
-        self::assertStringNotContainsString('working-directory:', $stable);
-        self::assertStringContainsString("          ref: refs/tags/v1.0.0-rc.2\n", $historical);
-        self::assertStringContainsString("          persist-credentials: false\n", $historical);
-        self::assertStringContainsString("          path: published-rc2\n", $historical);
-        self::assertStringContainsString("        working-directory: published-rc2\n", $historical);
-        self::assertStringContainsString("          ARTIFACT_SHA: 71dc61548e48fd053376db69149a00bc87069b70\n", $historical);
-        self::assertStringContainsString('set -euo pipefail', $historical);
-        self::assertStringContainsString(
-            $headCheck . "\n" . '          composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"' . "\n",
-            $historical,
-        );
+        // The current checkout supplies the floor-enforcing PHP setup and the guard; tags supply only their verifiers.
+        self::assertStringNotContainsString('ref:', $current);
+        self::assertStringContainsString("      - uses: ./.github/actions/setup-php-composer\n", $current);
+        foreach ([
+            [$stable, 'v1.0.0', 'published-1.0.0', 'c6aeab8863aa34a43387d0698c42e50841cfa263', '1.0.0'],
+            [$historical, 'v1.0.0-rc.2', 'published-rc2', '71dc61548e48fd053376db69149a00bc87069b70', '1.0.0-rc.2'],
+        ] as [$step, $tag, $path, $sha, $target]) {
+            self::assertStringContainsString("          ref: refs/tags/$tag\n", $step);
+            self::assertStringContainsString("          path: $path\n", $step);
+            self::assertStringContainsString("          persist-credentials: false\n", $step);
+            self::assertStringContainsString("          ARTIFACT_SHA: $sha\n", $step);
+            self::assertStringContainsString('set -euo pipefail', $step);
+            $invocation = "          bash scripts/historical-release-guard.sh --checkout=$path --ref=refs/tags/$tag --sha=\"\$ARTIFACT_SHA\" \\\n            -- composer release:verify -- --target=$target --sha=\"\$ARTIFACT_SHA\"\n";
+            self::assertStringContainsString($invocation, $step);
+            self::assertStringNotContainsString('working-directory:', $step, 'the guard enters the tagged checkout itself');
+        }
         self::assertStringContainsString('"release:verify": "@php scripts/release-artifact.php"', self::read('composer.json'));
+
+        $guide = self::read('docs/guides/RELEASE_ARTIFACT_VERIFICATION.md');
+        foreach (['--checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$QUALIFIED_SHA"', '--checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$QUALIFIED_SHA"'] as $localInvocation) {
+            self::assertStringContainsString('bash scripts/historical-release-guard.sh ' . $localInvocation, $guide, 'the documented local command uses the same guard');
+        }
+        self::assertStringNotContainsString('test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"', $guide, 'a HEAD-only check is not the documented guard');
     }
 
     public function testPublishedVerificationAcceptsOnlyTheStableTarget(): void
