@@ -10,7 +10,7 @@ require_once __DIR__ . '/MatchedTimeoutRelayFence.php';
  * Test-only packet relay for transaction control. It can disconnect before a
  * command reaches the server or withhold the real server's acknowledgement.
  * The ledger stages print every client command. The withhold-reply stage
- * forwards the target, withholds its reply, keeps the server session open
+ * forwards the target, withholds the server's real OK reply, keeps the server session open
  * after the client gives up, and releases it only on a RELEASE line.
  * The fixture uses local, non-TLS pdo_mysql; credentials are never printed.
  */
@@ -232,8 +232,11 @@ try {
                     fflush(STDOUT);
                 }
                 if ($stage === 'withhold-reply' && $peer === $server && $withholding) {
-                    // The target ran on the live server session; its reply never reaches the client.
-                    echo "SERVER REPLY WITHHELD\n";
+                    // Only the real server OK for the target is withheld; an error fails the fixture.
+                    if ($sequence !== 1 || !str_starts_with($payload, "\x00")) {
+                        throw new RuntimeException('The real server did not acknowledge the withheld target command.');
+                    }
+                    echo "SERVER OK WITHHELD\n";
                     fflush(STDOUT);
                     $withholding = false;
                     $withheld = true;

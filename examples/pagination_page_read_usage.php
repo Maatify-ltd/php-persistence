@@ -10,10 +10,13 @@ declare(strict_types=1);
  * Host-transaction policy, and failure handling through the receipt. Every
  * attempt is kept so its receipt can be read. After a failure the Host applies
  * the receipt's Host action before any further SQL on the same PDO and
- * rethrows the original failure unchanged; nothing is retried. Fixture setup
- * and cleanup use a separate connection, and cleanup runs only after the Host
- * session is resolved or retired. In a Composer project, copy this file and
- * _bootstrap.php to examples/ and run this example there.
+ * rethrows the original failure unchanged, whatever happens during recovery;
+ * nothing is retried. A failed or unacknowledged recovery stops all use of the
+ * PDO at once. Fixture setup and cleanup use a separate connection, and the
+ * fixture table is dropped only when no Host session is left unresolved;
+ * otherwise it is left to the disposable database's lifecycle cleanup.
+ * In a Composer project, copy this file and _bootstrap.php to examples/ and
+ * run this example there.
  */
 use Maatify\PhpPersistence\Pagination\Config\PaginationConfig;
 use Maatify\PhpPersistence\Pagination\Criteria\PageRequest;
@@ -26,14 +29,16 @@ use Maatify\PhpPersistence\Pagination\Enum\SortDirectionEnum;
 use Maatify\PhpPersistence\Pagination\Repository\PdoPageReadAttempt;
 use Maatify\PhpPersistence\Pagination\ValueObject\SortWhitelist;
 
-require __DIR__ . '/../vendor/autoload.php';
-require __DIR__ . '/_bootstrap.php';
+require_once __DIR__ . '/../vendor/autoload.php';
+require_once __DIR__ . '/_bootstrap.php';
 
 /**
- * The Host's connection as an application would hold it. A retired connection
- * is never used again.
+ * The Host's connection as an application would hold it. The recovery state
+ * is kept apart from the PDO reference: `usable` may run SQL, `unresolved`
+ * was stopped without proof that its server session ended, and `retired` was
+ * stopped with that proof (or never opened).
  *
- * @return array{pdo: ?PDO, session: int}
+ * @return array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'}
  */
 function php_persistence_example_host(PDO $pdo): array
 {
@@ -42,74 +47,194 @@ function php_persistence_example_host(PDO $pdo): array
         throw new RuntimeException('Could not identify the Host session.');
     }
 
-    return ['pdo' => $pdo, 'session' => php_persistence_example_to_int($statement->fetchColumn())];
+    return ['pdo' => $pdo, 'session' => php_persistence_example_to_int($statement->fetchColumn()), 'state' => 'usable'];
 }
 
-/** @param array{pdo: ?PDO, session: int} $host */
+/** @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host */
 function php_persistence_example_host_pdo(array $host): PDO
 {
-    return $host['pdo'] ?? throw new LogicException('A retired Host connection is never reused.');
+    if ($host['state'] !== 'usable' || $host['pdo'] === null) {
+        throw new LogicException('A stopped Host connection is never used again.');
+    }
+
+    return $host['pdo'];
 }
 
 /**
- * Stops all use of the Host PDO. No SQL is sent on it; the Host ends the
- * server session from its separate administration connection.
+ * Stops all use of the Host PDO first, then asks for its server session to
+ * end. The state becomes `retired` only when that end is confirmed; otherwise
+ * it stays `unresolved`. Never throws: a failure is returned as secondary
+ * evidence so it cannot replace the original failure.
  *
- * @param array{pdo: ?PDO, session: int} $host
+ * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
+ * @param Closure(int): void $endSession Ends the server session from another connection; throws when that is not confirmed.
+ * @return list<Throwable>
  */
-function php_persistence_example_retire(array &$host, PDO $admin): void
+function php_persistence_example_retire(array &$host, Closure $endSession): array
 {
     $host['pdo'] = null;
+    $host['state'] = 'unresolved';
     try {
-        $admin->exec('KILL CONNECTION ' . $host['session']);
+        $endSession($host['session']);
+    } catch (Throwable $notConfirmed) {
+        return [$notConfirmed];
+    }
+    $host['state'] = 'retired';
+
+    return [];
+}
+
+/**
+ * Applies the receipt's Host action. Never throws. NONE means the attempt
+ * needs no extra action; it is not a certificate for unlimited reuse.
+ * RESOLVE_HOST_SCOPE runs the Host's own resolution, which must acknowledge
+ * success; otherwise the connection is stopped. STOP_AND_RECONCILE_CONNECTION,
+ * or a missing receipt, stops the connection without any further SQL on it.
+ *
+ * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
+ * @param Closure(PDO): bool $resolveHostScope Resolves the Host's own scope on the same session and returns its acknowledgement.
+ * @param Closure(int): void $endSession
+ * @return list<Throwable> Secondary recovery evidence, never the original failure.
+ */
+function php_persistence_example_apply_host_action(
+    ?PageReadHostActionEnum $action,
+    array &$host,
+    Closure $resolveHostScope,
+    Closure $endSession,
+): array {
+    if ($action === PageReadHostActionEnum::None) {
+        return [];
+    }
+    if ($action === PageReadHostActionEnum::ResolveHostScope) {
+        try {
+            if ($resolveHostScope(php_persistence_example_host_pdo($host)) === true) {
+                return [];
+            }
+            $secondary = [new RuntimeException('The Host scope resolution was not acknowledged.')];
+        } catch (Throwable $resolutionFailure) {
+            $secondary = [$resolutionFailure];
+        }
+
+        return [...$secondary, ...php_persistence_example_retire($host, $endSession)];
+    }
+
+    return php_persistence_example_retire($host, $endSession);
+}
+
+/**
+ * Runs one attempt on the Host connection. On failure it applies the receipt's
+ * Host action before any further SQL on that PDO, records any recovery
+ * failure in $secondary, and rethrows the original failure unchanged.
+ *
+ * @template TItem of array<array-key, mixed>|object
+ * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
+ * @param callable(array<string, mixed>): TItem $mapper
+ * @param Closure(PDO): bool $resolveHostScope
+ * @param Closure(int): void $endSession
+ * @param list<Throwable> $secondary
+ * @return PageResultDTO<TItem>
+ */
+function php_persistence_example_read_page(
+    PdoPageReadAttempt $attempt,
+    array &$host,
+    PdoPaginationQueryDescriptor $query,
+    PaginationConfig $config,
+    callable $mapper,
+    Closure $resolveHostScope,
+    Closure $endSession,
+    array &$secondary,
+): PageResultDTO {
+    try {
+        return $attempt->run(php_persistence_example_host_pdo($host), $query, new PageRequest(), $config, $mapper);
+    } catch (Throwable $failure) {
+        php_persistence_example_fail_after_host_action($failure, $attempt->settlement()?->hostAction, $host, $resolveHostScope, $endSession, $secondary);
+    }
+}
+
+/**
+ * Applies the Host action for a failed attempt, records any recovery failure
+ * in $secondary, and always rethrows the original failure itself.
+ *
+ * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
+ * @param Closure(PDO): bool $resolveHostScope
+ * @param Closure(int): void $endSession
+ * @param list<Throwable> $secondary
+ */
+function php_persistence_example_fail_after_host_action(
+    Throwable $failure,
+    ?PageReadHostActionEnum $action,
+    array &$host,
+    Closure $resolveHostScope,
+    Closure $endSession,
+    array &$secondary,
+): never {
+    $secondary = [...$secondary, ...php_persistence_example_apply_host_action($action, $host, $resolveHostScope, $endSession)];
+
+    throw $failure;
+}
+
+/**
+ * Fixture cleanup on the separate connection. A usable Host connection that
+ * may still hold a scope is stopped first. The fixture is dropped only when
+ * no Host session is unresolved. With an original failure in flight, cleanup
+ * failures are only recorded; without one, they propagate.
+ *
+ * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
+ * @param Closure(int): void $endSession
+ * @param Closure(): void $drop
+ * @param list<Throwable> $secondary
+ * @return bool Whether the fixture was dropped.
+ */
+function php_persistence_example_cleanup(array &$host, Closure $endSession, Closure $drop, ?Throwable $primary, array &$secondary): bool
+{
+    if ($host['state'] === 'usable' && ($primary !== null || $host['pdo']?->inTransaction() !== false)) {
+        $secondary = [...$secondary, ...php_persistence_example_retire($host, $endSession)];
+    }
+    if ($host['state'] === 'unresolved') {
+        if ($primary === null && $secondary !== []) {
+            throw $secondary[0];
+        }
+
+        return false;
+    }
+    try {
+        $drop();
+    } catch (Throwable $dropFailure) {
+        if ($primary === null) {
+            throw $dropFailure;
+        }
+        $secondary[] = $dropFailure;
+
+        return false;
+    }
+
+    return true;
+}
+
+$exampleScript = $_SERVER['SCRIPT_FILENAME'] ?? null;
+if (! is_string($exampleScript) || realpath($exampleScript) !== __FILE__) {
+    // Loaded only for the helper functions above, for example by a test.
+    return;
+}
+
+$admin = php_persistence_example_connect();
+// Fixture-only way to end a stopped Host session; it is not part of the package API.
+$endSession = static function (int $session) use ($admin): void {
+    try {
+        $admin->exec('KILL CONNECTION ' . $session);
     } catch (PDOException $alreadyGone) {
         // 1094: the server session had already ended.
         if (($alreadyGone->errorInfo[1] ?? null) !== 1094) {
             throw $alreadyGone;
         }
     }
-}
-
-/**
- * Runs one attempt on the Host connection. On failure it applies the receipt's
- * Host action before any further SQL on that PDO, then rethrows the original
- * failure unchanged. It never retries and never falls back to another path.
- *
- * @template TItem of array<array-key, mixed>|object
- * @param array{pdo: ?PDO, session: int} $host
- * @param callable(array<string, mixed>): TItem $mapper
- * @param Closure(): void $resolveHostScope The Host's own resolution of its scope on the same session.
- * @return PageResultDTO<TItem>
- */
-function php_persistence_example_read_page(
-    PdoPageReadAttempt $attempt,
-    array &$host,
-    PDO $admin,
-    PdoPaginationQueryDescriptor $query,
-    PaginationConfig $config,
-    callable $mapper,
-    Closure $resolveHostScope,
-): PageResultDTO {
-    try {
-        return $attempt->run(php_persistence_example_host_pdo($host), $query, new PageRequest(), $config, $mapper);
-    } catch (Throwable $failure) {
-        match ($attempt->settlement()?->hostAction) {
-            // The attempt settled its own work; the session may continue.
-            PageReadHostActionEnum::None => null,
-            // The same session was observed; the Host resolves its own scope before anything else.
-            PageReadHostActionEnum::ResolveHostScope => $resolveHostScope(),
-            // STOP_AND_RECONCILE_CONNECTION, or no receipt: no further SQL on this PDO.
-            default => php_persistence_example_retire($host, $admin),
-        };
-
-        throw $failure;
-    }
-}
-
-$admin = php_persistence_example_connect();
+};
 $table = php_persistence_example_table_name('page_read');
 $admin->exec("CREATE TABLE `{$table}` (id INT PRIMARY KEY, visible TINYINT NOT NULL) ENGINE=InnoDB");
-$host = ['pdo' => null, 'session' => 0];
+// No Host session is open yet.
+$host = ['pdo' => null, 'session' => 0, 'state' => 'retired'];
+/** @var list<Throwable> $secondary */
+$secondary = [];
 
 $exampleFailure = null;
 try {
@@ -124,15 +249,13 @@ try {
     );
     $config = new PaginationConfig(new SortWhitelist(['id' => 'id']), 'id', SortDirectionEnum::Asc, 'id', SortDirectionEnum::Asc);
     $mapper = static fn(array $row): array => ['id' => php_persistence_example_to_int($row['id'])];
-    $noHostScope = static fn() => throw new LogicException('No Host scope is open here.');
+    $noHostScope = static fn(PDO $pdo): bool => false;
+    $rollBackHostScope = static fn(PDO $pdo): bool => $pdo->rollBack();
     $host = php_persistence_example_host(php_persistence_example_connect());
-    $rollBackHostScope = static function () use (&$host): void {
-        php_persistence_example_host_pdo($host)->rollBack();
-    };
 
     // Simple use: the Host's idle PDO, no transaction SQL in the application.
     $read = new PdoPageReadAttempt();
-    $page = php_persistence_example_read_page($read, $host, $admin, $query, $config, $mapper, $noHostScope);
+    $page = php_persistence_example_read_page($read, $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
     php_persistence_example_assert($page->total === 3 && $page->filtered === 2 && $page->data === [['id' => 1], ['id' => 3]], 'unexpected page');
     php_persistence_example_assert($read->settlement()?->consistency === PageReadConsistencyEnum::SingleSnapshot, 'one owned snapshot');
     php_persistence_example_assert(! php_persistence_example_host_pdo($host)->inTransaction(), 'the owned read is finished');
@@ -140,7 +263,7 @@ try {
     // Inside its own transaction, the Host selects the Host-managed policy explicitly.
     php_persistence_example_host_pdo($host)->beginTransaction();
     $hostRead = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
-    php_persistence_example_read_page($hostRead, $host, $admin, $query, $config, $mapper, $rollBackHostScope);
+    php_persistence_example_read_page($hostRead, $host, $query, $config, $mapper, $rollBackHostScope, $endSession, $secondary);
     php_persistence_example_assert($hostRead->settlement()?->consistency === PageReadConsistencyEnum::HostDefined, 'the Host transaction defines consistency');
     php_persistence_example_assert(php_persistence_example_host_pdo($host)->inTransaction(), 'the Host transaction is untouched');
     php_persistence_example_host_pdo($host)->commit();
@@ -150,7 +273,7 @@ try {
     $failingMapper = static fn(array $row): never => throw $mapperFailure;
     $ownedFailure = new PdoPageReadAttempt();
     try {
-        php_persistence_example_read_page($ownedFailure, $host, $admin, $query, $config, $failingMapper, $noHostScope);
+        php_persistence_example_read_page($ownedFailure, $host, $query, $config, $failingMapper, $noHostScope, $endSession, $secondary);
     } catch (RuntimeException $failure) {
         php_persistence_example_assert($failure === $mapperFailure, 'the mapper failure keeps its identity');
     }
@@ -161,50 +284,49 @@ try {
     php_persistence_example_host_pdo($host)->beginTransaction();
     $hostFailure = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
     try {
-        php_persistence_example_read_page($hostFailure, $host, $admin, $query, $config, $failingMapper, $rollBackHostScope);
+        php_persistence_example_read_page($hostFailure, $host, $query, $config, $failingMapper, $rollBackHostScope, $endSession, $secondary);
     } catch (RuntimeException $failure) {
         php_persistence_example_assert($failure === $mapperFailure, 'the mapper failure keeps its identity');
     }
     php_persistence_example_assert($hostFailure->settlement()?->hostAction === PageReadHostActionEnum::ResolveHostScope, 'the Host resolves its own scope');
-    php_persistence_example_assert($host['pdo'] !== null && ! php_persistence_example_host_pdo($host)->inTransaction(), 'the Host rolled back its own transaction');
+    php_persistence_example_assert($host['state'] === 'usable' && ! php_persistence_example_host_pdo($host)->inTransaction(), 'the Host rolled back its own transaction');
 
-    // The Host session is lost while the page is read: the attempt cannot confirm it and the Host retires the PDO.
+    // The Host session is lost while the page is read: the attempt cannot confirm it and the Host stops the PDO.
     $lostSession = $host['session'];
     $lost = false;
     $lostRead = new PdoPageReadAttempt();
     try {
-        php_persistence_example_read_page($lostRead, $host, $admin, $query, $config, static function (array $row) use ($admin, $lostSession, $mapper, &$lost): array {
+        php_persistence_example_read_page($lostRead, $host, $query, $config, static function (array $row) use ($admin, $lostSession, $mapper, &$lost): array {
             // Simulates a connection loss from outside; the mapper never uses the Host PDO.
             if (! $lost) {
                 $lost = $admin->exec('KILL CONNECTION ' . $lostSession) !== false;
             }
 
             return $mapper($row);
-        }, $noHostScope);
+        }, $noHostScope, $endSession, $secondary);
         throw new LogicException('A lost session never returns a page.');
     } catch (PDOException) {
-        // The Host's own driver failure, rethrown unchanged after the PDO was retired.
+        // The Host's own driver failure, rethrown unchanged after the PDO was stopped.
         php_persistence_example_assert($lostRead->settlement()?->hostAction === PageReadHostActionEnum::StopAndReconcileConnection, 'an unconfirmed session must be stopped');
     }
-    php_persistence_example_assert($host['pdo'] === null, 'the Host stopped using the PDO');
+    php_persistence_example_assert($host['state'] === 'retired' && $host['pdo'] === null, 'the Host stopped the PDO and confirmed its session ended');
     // Further work uses a new Host connection.
     $host = php_persistence_example_host(php_persistence_example_connect());
-    php_persistence_example_read_page(new PdoPageReadAttempt(), $host, $admin, $query, $config, $mapper, $noHostScope);
+    php_persistence_example_read_page(new PdoPageReadAttempt(), $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
+    php_persistence_example_assert($secondary === [], 'no recovery failed');
 } catch (Throwable $caught) {
     $exampleFailure = $caught;
 
     throw $caught;
 } finally {
-    try {
-        // Cleanup runs only on the separate connection, after the Host session is resolved or retired.
-        if ($host['pdo'] !== null && ($exampleFailure !== null || $host['pdo']->inTransaction())) {
-            php_persistence_example_retire($host, $admin);
-        }
+    $dropped = php_persistence_example_cleanup($host, $endSession, static function () use ($admin, $table): void {
         $admin->exec("DROP TABLE IF EXISTS `{$table}`");
-    } catch (Throwable $cleanupFailure) {
-        if ($exampleFailure === null) {
-            throw $cleanupFailure;
-        }
+    }, $exampleFailure, $secondary);
+    foreach ($secondary as $evidence) {
+        fwrite(STDERR, 'Secondary recovery or cleanup failure: ' . $evidence::class . ': ' . $evidence->getMessage() . "\n");
+    }
+    if (! $dropped) {
+        fwrite(STDERR, "The fixture table {$table} is left for the disposable database's lifecycle cleanup.\n");
     }
 }
 

@@ -828,8 +828,8 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
     }
 
     /**
-     * Controlled live-session seam: the server runs SET or START and stays
-     * connected, but the reply is withheld until the client gives up. The
+     * Controlled live-session seam: the server runs SET or START, acknowledges it
+     * with a real OK and stays connected, but that OK is withheld until the client gives up. The
      * attempt dispatches nothing more: no retry, no end and no fallback.
      */
     #[DataProvider('withheldControlReplies')]
@@ -863,10 +863,11 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
             'failureDriverCode' => $failure->errorInfo[1] ?? null,
         ] + array_slice(self::SUCCESS_OWNED, 9), $this->receipt($attempt));
         $lines = [];
-        while (($line = $relay->readLine(12.0)) !== 'SERVER REPLY WITHHELD') {
+        while (($line = $relay->readLine(12.0)) !== 'SERVER OK WITHHELD') {
             $lines[] = $line;
         }
-        self::assertSame('COMMAND ' . $target, end($lines), 'The target reached the live server session last.');
+        // The relay fails unless the withheld reply is the real server OK for the target.
+        self::assertSame('COMMAND ' . $target, end($lines), 'The target reached the live server session last and was acknowledged.');
         self::assertSame(1, (int) $this->scalar($this->rootConnection(), "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = $session"), 'The server session is still alive.');
         $relay->writeLine('RELEASE');
         $later = [];
@@ -876,6 +877,32 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
             }
         }
         self::assertSame([], $later, 'No command, retry or end followed the unacknowledged control.');
+    }
+
+    /** Negative control: a real server error to the withheld target fails the fixture instead of passing as an acknowledgement. */
+    public function testWithheldReplySeamRejectsAServerError(): void
+    {
+        [$admin, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($admin, $table);
+        $relay = $this->relay('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', 'withhold-reply');
+        $previous = ini_get('mysqlnd.net_read_timeout');
+        ini_set('mysqlnd.net_read_timeout', '2');
+        try {
+            $reader = $this->relayed($relay);
+            $reader->exec('SET SESSION autocommit = 0');
+            $reader->exec("UPDATE `$table` SET score = score + 1 WHERE tenant_id = 2");
+            // The open implicit transaction makes the server reject the next-transaction setting (1568).
+            $this->thrownBy(static fn() => $reader->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'));
+        } finally {
+            ini_set('mysqlnd.net_read_timeout', $previous === false ? '86400' : $previous);
+        }
+
+        $relayFailure = $this->thrownBy(static function () use ($relay): void {
+            while ($relay->readLine(12.0) !== 'SERVER OK WITHHELD') {
+                // Consume the ledger until the fixture either withholds an OK or fails.
+            }
+        });
+        self::assertStringContainsString('did not acknowledge the withheld target command', $relayFailure->getMessage());
     }
 
     /** @return iterable<string, array{bool, bool}> */
