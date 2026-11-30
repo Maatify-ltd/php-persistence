@@ -151,6 +151,134 @@ final class PageReadExampleRecoveryTest extends TestCase
     }
 
     /**
+     * Negative control on the real confirmation helper: KILL is acknowledged
+     * but the session stays listed until the deadline. Retirement is not
+     * recorded, the primary is kept, and the fixture is not dropped.
+     */
+    public function testAcknowledgedKillWithoutObservedAbsenceLeavesTheSessionUnresolved(): void
+    {
+        $kills = [];
+        $observations = 0;
+        $clock = 0.0;
+        $endSession = static function (int $session) use (&$kills, &$observations, &$clock): void {
+            php_persistence_example_end_session(
+                $session,
+                static function (int $id) use (&$kills): int {
+                    $kills[] = $id;
+
+                    return 0;
+                },
+                static function (int $id) use (&$observations): bool {
+                    ++$observations;
+
+                    return true;
+                },
+                1.0,
+                static function () use (&$clock): float {
+                    return $clock;
+                },
+                static function () use (&$clock): void {
+                    $clock += 0.25;
+                },
+            );
+        };
+        $pdo = $this->recordingPdo();
+        $host = ['pdo' => $pdo, 'session' => 11, 'state' => 'usable'];
+        $secondary = [];
+        $primary = new RuntimeException('primary');
+
+        $thrown = null;
+        try {
+            php_persistence_example_fail_after_host_action($primary, PageReadHostActionEnum::StopAndReconcileConnection, $host, static fn(PDO $pdo): bool => true, $endSession, $secondary);
+        } catch (Throwable $escaped) {
+            $thrown = $escaped;
+        }
+        $dropped = 0;
+        $result = php_persistence_example_cleanup($host, $endSession, static function () use (&$dropped): void {
+            ++$dropped;
+        }, $primary, $secondary);
+
+        self::assertSame($primary, $thrown);
+        self::assertSame([11], $kills, 'KILL is sent once and never retried.');
+        self::assertSame(5, $observations, 'The observation is bounded by the deadline.');
+        self::assertSame(['The stopped Host session was still present at the deadline.'], array_map(static fn(Throwable $failure): string => $failure->getMessage(), $secondary));
+        self::assertSame('unresolved', $host['state'], 'An acknowledged KILL is not proof that the session ended.');
+        self::assertFalse($result);
+        self::assertSame(0, $dropped);
+        self::assertSame([], $pdo->calls, 'Nothing is sent on the stopped PDO.');
+    }
+
+    public function testObservedDisappearanceConfirmsTheEndAndAllowsTheDrop(): void
+    {
+        $listed = [true, true, false];
+        $pauses = 0;
+        $endSession = static function (int $session) use (&$listed, &$pauses): void {
+            php_persistence_example_end_session($session, static fn(int $id): int => 0, static function (int $id) use (&$listed): bool {
+                return (bool) array_shift($listed);
+            }, 5.0, static fn(): float => 0.0, static function () use (&$pauses): void {
+                ++$pauses;
+            });
+        };
+        $host = ['pdo' => $this->recordingPdo(), 'session' => 12, 'state' => 'usable'];
+
+        self::assertSame([], php_persistence_example_retire($host, $endSession));
+        self::assertSame('retired', $host['state']);
+        self::assertSame(2, $pauses, 'Retirement waited until the session was no longer listed.');
+        $dropped = 0;
+        $secondary = [];
+        self::assertTrue(php_persistence_example_cleanup($host, $endSession, static function () use (&$dropped): void {
+            ++$dropped;
+        }, new RuntimeException('primary'), $secondary));
+        self::assertSame(1, $dropped);
+    }
+
+    /** @return iterable<string, array{Closure(int): (int|false), string|null}> */
+    public static function killResults(): iterable
+    {
+        yield 'KILL returns false' => [static fn(int $id): false => false, 'The fixture KILL was not acknowledged.'];
+        yield 'KILL fails with another error' => [self::killFailingWith(1095, 'denied'), 'denied'];
+        yield 'thread already absent (1094), absence still observed' => [self::killFailingWith(1094, 'unknown thread'), null];
+    }
+
+    /** @param Closure(int): (int|false) $kill */
+    #[\PHPUnit\Framework\Attributes\DataProvider('killResults')]
+    public function testKillResultIsCheckedBeforeObservation(Closure $kill, ?string $failure): void
+    {
+        $observations = 0;
+        $host = ['pdo' => $this->recordingPdo(), 'session' => 13, 'state' => 'usable'];
+
+        $secondary = php_persistence_example_retire($host, static function (int $session) use ($kill, &$observations): void {
+            php_persistence_example_end_session($session, $kill, static function (int $id) use (&$observations): bool {
+                ++$observations;
+
+                return false;
+            }, 1.0);
+        });
+
+        if ($failure === null) {
+            self::assertSame([], $secondary);
+            self::assertSame('retired', $host['state']);
+            self::assertSame(1, $observations, 'An absent thread is still confirmed by observation.');
+
+            return;
+        }
+        self::assertSame([$failure], array_map(static fn(Throwable $error): string => $error->getMessage(), $secondary));
+        self::assertSame('unresolved', $host['state']);
+        self::assertSame(0, $observations, 'No observation can confirm an end that was not requested.');
+    }
+
+    /** @return Closure(int): never */
+    private static function killFailingWith(int $code, string $message): Closure
+    {
+        return static function (int $id) use ($code, $message): never {
+            $failure = new \PDOException($message);
+            $failure->errorInfo = ['HY000', $code, $message];
+
+            throw $failure;
+        };
+    }
+
+    /**
      * @param (Closure(): bool)|null $rollBack
      * @return PDO&object{calls: list<string>}
      */

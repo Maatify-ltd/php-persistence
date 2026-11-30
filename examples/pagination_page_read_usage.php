@@ -67,7 +67,7 @@ function php_persistence_example_host_pdo(array $host): PDO
  * evidence so it cannot replace the original failure.
  *
  * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
- * @param Closure(int): void $endSession Ends the server session from another connection; throws when that is not confirmed.
+ * @param Closure(int): void $endSession Ends the server session from another connection and returns only after its absence is confirmed; throws otherwise.
  * @return list<Throwable>
  */
 function php_persistence_example_retire(array &$host, Closure $endSession): array
@@ -211,6 +211,51 @@ function php_persistence_example_cleanup(array &$host, Closure $endSession, Clos
     return true;
 }
 
+/**
+ * Fixture-only end of a stopped Host session, from the separate fixture
+ * connection. An acknowledged KILL is only a request: the server returns
+ * before the session is gone. This returns normally only after a bounded
+ * observation confirms the session is absent; otherwise it throws, so the
+ * session stays unresolved and the fixture is not dropped. KILL is sent once
+ * and never retried, and nothing is sent on the stopped PDO. This says nothing
+ * about the engine's transaction outcome and certifies no connection reuse.
+ *
+ * @param Closure(int): (int|false) $kill Sends KILL CONNECTION for the session.
+ * @param Closure(int): bool $isPresent Whether the session is still listed.
+ * @param (Closure(): float)|null $now Monotonic seconds.
+ * @param (Closure(): void)|null $pause Waits briefly between observations.
+ */
+function php_persistence_example_end_session(
+    int $session,
+    Closure $kill,
+    Closure $isPresent,
+    float $deadlineSeconds,
+    ?Closure $now = null,
+    ?Closure $pause = null,
+): void {
+    $now ??= static fn(): float => hrtime(true) / 1e9;
+    $pause ??= static function (): void {
+        usleep(50_000);
+    };
+    try {
+        if ($kill($session) === false) {
+            throw new RuntimeException('The fixture KILL was not acknowledged.');
+        }
+    } catch (PDOException $request) {
+        // 1094: no such thread. The absence is still confirmed below.
+        if (($request->errorInfo[1] ?? null) !== 1094) {
+            throw $request;
+        }
+    }
+    $deadline = $now() + $deadlineSeconds;
+    while ($isPresent($session)) {
+        if ($now() >= $deadline) {
+            throw new RuntimeException('The stopped Host session was still present at the deadline.');
+        }
+        $pause();
+    }
+}
+
 $exampleScript = $_SERVER['SCRIPT_FILENAME'] ?? null;
 if (! is_string($exampleScript) || realpath($exampleScript) !== __FILE__) {
     // Loaded only for the helper functions above, for example by a test.
@@ -220,14 +265,20 @@ if (! is_string($exampleScript) || realpath($exampleScript) !== __FILE__) {
 $admin = php_persistence_example_connect();
 // Fixture-only way to end a stopped Host session; it is not part of the package API.
 $endSession = static function (int $session) use ($admin): void {
-    try {
-        $admin->exec('KILL CONNECTION ' . $session);
-    } catch (PDOException $alreadyGone) {
-        // 1094: the server session had already ended.
-        if (($alreadyGone->errorInfo[1] ?? null) !== 1094) {
-            throw $alreadyGone;
-        }
-    }
+    php_persistence_example_end_session(
+        $session,
+        static fn(int $id): int|false => $admin->exec('KILL CONNECTION ' . $id),
+        static function (int $id) use ($admin): bool {
+            // The fixture account sees its own sessions; a killed session stays listed until the server removes it.
+            $statement = $admin->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $id);
+            if ($statement === false) {
+                throw new RuntimeException('Could not observe the stopped Host session.');
+            }
+
+            return php_persistence_example_to_int($statement->fetchColumn()) > 0;
+        },
+        5.0,
+    );
 };
 $table = php_persistence_example_table_name('page_read');
 $admin->exec("CREATE TABLE `{$table}` (id INT PRIMARY KEY, visible TINYINT NOT NULL) ENGINE=InnoDB");
