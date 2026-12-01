@@ -2,12 +2,12 @@
 
 - **Decision ID:** `DEC-029`
 - **Title:** Selective pinned standards upgrade
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-11-27`
 - **Decision Authority:** The [Project Owner authorization recorded in Issue #65](https://github.com/Maatify-ltd/php-persistence/issues/65#issuecomment-7207751440) selects `c1dbb2da062a35c45638abf2bcb2ae210140eb5d` for this local upgrade on 2026-11-27. The [central readiness record](https://github.com/Maatify-ltd/php-engineering-standards/issues/208) and the [central post-merge verification](https://github.com/Maatify-ltd/php-engineering-standards/pull/215#issuecomment-7207503163) record upstream availability and verification separately.
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`.
 - **Supersedes:** [DEC-003](./DEC-003-pinned-standards-adoption.md)
-- **Superseded By:** —
+- **Superseded By:** [DEC-042](./DEC-042-standards-upgrade-to-18dec6d.md)
 - **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](../php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
 
 ## Context

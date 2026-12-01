@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Optional page read attempt `PdoPageReadAttempt` for one page on the Host's own PDO. On an eligible idle session with server autocommit it owns one read-only `REPEATABLE READ` snapshot for total, filtered count and data, ends it explicitly without chain or release, and returns the same `PageResultDTO` as `PdoPaginator`. Inside a Host transaction it refuses by default or reads without transaction control under `PageReadPolicyEnum::SnapshotOrHostTransaction`. Every attempt publishes a `PageReadSettlementDTO` receipt with a Host action; a Host-managed page is returned, and `RESOLVE_HOST_SCOPE` given, only after the same session is observed with the cursor released. Existing APIs are unchanged. See [DEC-040](docs/decisions/DEC-040-page-read-attempt.md).
 
+### Changed
+
+- The Composer PHP requirement of this source version is the technical range `^8.4` with the minimum platform `8.4.0`. Published `1.0.0` declared `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0` and keeps it. This widens eligibility to every PHP 8.4 and 8.5 patch and forward within PHP 8, and every version `1.0.0` admits stays admitted. CI verifies PHP 8.4, 8.5 and 8.6 on security-qualified interpreters only. Security patch levels are enforced by CI and by the Host runtime, not by this constraint.
+
 ### Fixed
 
 - `PdoHostSnapshotSource::attachExclusive()` rejections no longer expose the Host PDO in B's exception trace arguments when `zend.exception_ignore_args` is disabled.
