@@ -83,8 +83,8 @@ final class DependencyResolutionPolicyTest extends TestCase
 
     public function testTheManifestKeepsTheDeclaredTechnicalMinimumPlatform(): void
     {
-        $manifest = json_decode((string) file_get_contents(self::root() . '/composer.json'), true, 512, JSON_THROW_ON_ERROR);
-        $config = is_array($manifest) ? ($manifest['config'] ?? null) : null;
+        $manifest = ComposerManifestTest::committedManifest();
+        $config = $manifest['config'] ?? null;
         $platform = is_array($config) ? ($config['platform'] ?? null) : null;
         $platform = is_array($platform) ? ($platform['php'] ?? null) : null;
 
