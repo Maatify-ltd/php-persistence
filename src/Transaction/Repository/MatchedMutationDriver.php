@@ -116,7 +116,7 @@ final class MatchedMutationDriver
             if ($row === false) {
                 return false;
             }
-            $target->verifyRow($row);
+            $target->verifyRow($row, !$target->isLegacy() && $this->pdo->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING);
             if ($this->fetch($statement, Stage::Read) !== false) {
                 throw new MatchedMutationExecutionException('The locking read returned more than one target.', Stage::Read);
             }

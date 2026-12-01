@@ -53,6 +53,7 @@ final class MatchedMutationScriptedPdo extends PDO
     public string $isolation = 'REPEATABLE-READ';
     public int $readOnly = 0;
     public int $errorMode = PDO::ERRMODE_SILENT;
+    public int $oracleNulls = PDO::NULL_NATURAL;
 
     /** @var array{string, int, string} */
     public array $diagnostic = ['HY000', 2013, 'pdo diagnostic must not leak'];
@@ -79,6 +80,7 @@ final class MatchedMutationScriptedPdo extends PDO
             PDO::ATTR_PERSISTENT, PDO::ATTR_EMULATE_PREPARES => false,
             PDO::ATTR_STATEMENT_CLASS => [PDOStatement::class],
             PDO::ATTR_ERRMODE => $this->errorMode,
+            PDO::ATTR_ORACLE_NULLS => $this->oracleNulls,
             Mysql::ATTR_USE_BUFFERED_QUERY => true,
             default => throw new LogicException("Unexpected tested attribute $attribute."),
         };

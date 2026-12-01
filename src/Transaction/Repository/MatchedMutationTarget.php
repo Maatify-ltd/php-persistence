@@ -110,10 +110,14 @@ final readonly class MatchedMutationTarget
      * schema: a text domain over a numeric column is only detectable when the driver returns the number as a number.
      *
      * @param list<mixed> $row
+     * @param bool $emptyBecomesNull The Host's PDO::NULL_EMPTY_STRING is in effect, so the driver returns a zero-length
+     *                               string as null. Identity columns are NOT NULL by the Host's reviewed schema, hence
+     *                               such a null is the empty string and only that: it is restored for a text
+     *                               component, and for a binary one only when empty bytes were requested.
      *
      * @throws MatchedMutationExecutionException When the row does not identify the exact target.
      */
-    public function verifyRow(#[SensitiveParameter] array $row): void
+    public function verifyRow(#[SensitiveParameter] array $row, bool $emptyBecomesNull = false): void
     {
         if ($this->legacyKey !== null) {
             if (count($row) !== 1 || ($row[0] !== $this->legacyKey && $row[0] !== (string) $this->legacyKey)) {
@@ -130,9 +134,9 @@ final readonly class MatchedMutationTarget
             $returned = $row[$index];
             $matches = match ($column['kind']) {
                 Domain::INTEGER => Domain::canonicalInteger($returned) === $column['value'],
-                Domain::BINARY => is_string($returned) && $returned === $column['value'],
+                Domain::BINARY => $returned === $column['value'] || ($emptyBecomesNull && $returned === null && $column['value'] === ''),
                 // Text identity is the column's own equality; the locked row only has to be a string, not a coerced number.
-                default => is_string($returned),
+                default => is_string($returned) || ($emptyBecomesNull && $returned === null),
             };
             if (!$matches) {
                 throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);

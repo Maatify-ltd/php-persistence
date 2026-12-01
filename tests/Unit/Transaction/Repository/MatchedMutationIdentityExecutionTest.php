@@ -134,6 +134,46 @@ final class MatchedMutationIdentityExecutionTest extends TestCase
         self::assertTrue(self::runRow($plan, [42, '1000'], '1e3'), 'A stringified numeric column cannot be told from text by the fetch: the Host-reviewed schema is the guarantee.');
     }
 
+    /**
+     * Under the Host's PDO::NULL_EMPTY_STRING a zero-length string is fetched as null. That null is restored only
+     * when the transformation is in effect and only for what it can produce: any other null stays a contradiction.
+     *
+     * @return iterable<string, array{int, list<mixed>, array<string, mixed>, bool}>
+     */
+    public static function nullFetches(): iterable
+    {
+        $key = ['tenant_id' => 42, 'code' => '', 'token' => ''];
+        yield 'empty text and binary under the transformation' => [PDO::NULL_EMPTY_STRING, [42, null, null], $key, true];
+        yield 'empty text only under the transformation' => [PDO::NULL_EMPTY_STRING, [42, null, 'x'], ['tenant_id' => 42, 'code' => '', 'token' => 'x'], true];
+        yield 'null text without the transformation' => [PDO::NULL_NATURAL, [42, null, ''], $key, false];
+        yield 'null binary without the transformation' => [PDO::NULL_NATURAL, [42, '', null], $key, false];
+        yield 'null binary for requested non-empty bytes' => [PDO::NULL_EMPTY_STRING, [42, '', null], ['tenant_id' => 42, 'code' => '', 'token' => 'x'], false];
+        yield 'null integer under the transformation' => [PDO::NULL_EMPTY_STRING, [null, '', ''], $key, false];
+        yield 'conversion of null to empty is not the transformation' => [PDO::NULL_TO_STRING, [42, null, ''], $key, false];
+    }
+
+    /**
+     * @param list<mixed> $row
+     * @param array<string, mixed> $identity
+     */
+    #[DataProvider('nullFetches')]
+    public function testANullFetchIsRestoredOnlyWhenTheHostTransformationExplainsIt(int $oracleNulls, array $row, array $identity, bool $accepted): void
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $pdo->oracleNulls = $oracleNulls;
+        $pdo->rows = [$row];
+        $plan = self::composite();
+        $run = static fn(): bool => (new Execution($pdo))->runTarget(Target::identity($plan, $plan->normalizeIdentity($identity)), ['effect' => 'deny'], null);
+
+        if ($accepted) {
+            self::assertTrue($run());
+            self::assertSame(2, count($pdo->workloadSql), 'The UPDATE follows the proof.');
+        } else {
+            self::assertInstanceOf(Failure::class, self::thrown($run));
+            self::assertCount(1, $pdo->workloadSql, 'A contradiction is refused before the UPDATE.');
+        }
+    }
+
     public function testTextIdentityIsTheColumnsOwnEqualityNotAPhpByteComparison(): void
     {
         $pdo = new MatchedMutationScriptedPdo();

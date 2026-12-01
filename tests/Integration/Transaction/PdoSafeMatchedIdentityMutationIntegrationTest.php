@@ -306,6 +306,56 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
     }
 
     /**
+     * A Host may set PDO::NULL_EMPTY_STRING, which makes the driver return a zero-length string as PHP null even for
+     * a NOT NULL column. An existing empty identity is then still the matched row: text keeps the column's equality,
+     * binary stays byte for byte, and a control read proves that the transformation really happens. The Host's
+     * attribute is never changed by the attempt.
+     */
+    #[DataProvider('driverModes')]
+    public function testAnExistingEmptyIdentityIsMatchedWhenTheHostFetchTurnsEmptyStringsIntoNull(bool $emulated, bool $buffered): void
+    {
+        $text = $this->fixture('empty_text', 'code VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$text` (code, v) VALUES ('', 0), ('a', 0), ('b', 0)");
+        $binary = $this->fixture('empty_binary', 'k VARBINARY(16) NOT NULL PRIMARY KEY, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$binary` (k, v) VALUES ('', 0), (0x00, 0), (0x61, 0)");
+        $mixed = $this->fixture('empty_mixed', 'tenant_id INT NOT NULL, code VARCHAR(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, token VARBINARY(16) NOT NULL, v INT NOT NULL, PRIMARY KEY (tenant_id, code, token)');
+        $this->observer->exec("INSERT INTO `$mixed` (tenant_id, code, token, v) VALUES (1, '', '', 0), (1, 'a', '', 0), (1, '', 0x01, 0), (2, '', '', 0)");
+        $pdo = $this->eligible($emulated, $buffered, oracleNulls: PDO::NULL_EMPTY_STRING);
+
+        $control = $pdo->query("SELECT code FROM `$text` WHERE code = ''");
+        self::assertInstanceOf(PDOStatement::class, $control);
+        self::assertSame([null], $control->fetch(PDO::FETCH_NUM), 'The control read shows the transformation: the empty value is fetched as null.');
+        self::assertTrue($control->closeCursor());
+
+        $textPlan = new Plan($this->schema, $text, ['code' => Domain::text()], ['v']);
+        foreach ([[7, true], [7, true]] as $round => [$value, $expected]) {
+            $attempt = new Attempt();
+            self::assertSame($expected, $attempt->runByIdentity($pdo, $textPlan, '', ['v' => $value]), $round === 0 ? 'matched' : 'unchanged and still matched');
+            self::assertSame($this->successReceipt(false), $this->receipt($attempt));
+            self::assertSame(['' => 7, 'a' => 0, 'b' => 0], $this->map($text, 'code', 'v'), 'Only the empty key changed.');
+        }
+        self::assertFalse((new Attempt())->runByIdentity($pdo, $textPlan, 'zz', ['v' => 9]));
+
+        $binaryPlan = new Plan($this->schema, $binary, ['k' => Domain::binary()], ['v']);
+        self::assertTrue((new Attempt())->runByIdentity($pdo, $binaryPlan, '', ['v' => 7]));
+        self::assertSame(['' => 7, '0' => 0, 'a' => 0], $this->map($binary, "CASE WHEN LENGTH(k) = 0 THEN '' WHEN k = 0x00 THEN '0' ELSE 'a' END", 'v'), 'The empty bytes changed, not the NUL neighbour.');
+        self::assertFalse((new Attempt())->runByIdentity($pdo, $binaryPlan, "\x00\x00", ['v' => 9]));
+
+        $mixedPlan = new Plan($this->schema, $mixed, ['tenant_id' => Domain::integer(0, 100), 'code' => Domain::text(), 'token' => Domain::binary()], ['v']);
+        $attempt = new Attempt();
+        self::assertTrue($attempt->runByIdentity($pdo, $mixedPlan, ['token' => '', 'code' => '', 'tenant_id' => 1], ['v' => 7], Ownership::Owned));
+        self::assertSame($this->successReceipt(false), $this->receipt($attempt));
+        $state = $this->map($mixed, "CONCAT(tenant_id, '|', code, '|', HEX(token))", 'v');
+        self::assertEquals(['1||' => 7, '1||01' => 0, '1|a|' => 0, '2||' => 0], $state, 'Only the complete key with empty components changed.');
+        self::assertFalse((new Attempt())->runByIdentity($pdo, $mixedPlan, ['tenant_id' => 3, 'code' => '', 'token' => ''], ['v' => 9]));
+
+        $pdo->beginTransaction();
+        self::assertTrue((new Attempt())->runByIdentity($pdo, $textPlan, '', ['v' => 8]), 'JoinHost matches the empty key too.');
+        self::assertTrue($pdo->rollBack());
+        self::assertSame(PDO::NULL_EMPTY_STRING, $pdo->getAttribute(PDO::ATTR_ORACLE_NULLS), 'The Host attribute is untouched.');
+    }
+
+    /**
      * Fetch typing bounds what the read can show. With ATTR_STRINGIFY_FETCHES the driver returns every number as text:
      * a correctly declared integer is still proven exactly, while a text domain over a numeric column returns a
      * string that the fetch cannot tell from real text. That case is outside the library's proof and stays the
@@ -898,6 +948,7 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         string $isolation = 'READ COMMITTED',
         ?string $relayPort = null,
         bool $stringify = false,
+        ?int $oracleNulls = null,
     ): PDO {
         $dsn = 'mysql:host=' . ($relayPort === null ? self::setting('HOST') : '127.0.0.1')
             . ';port=' . ($relayPort ?? self::setting('PORT')) . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
@@ -911,6 +962,10 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
             Mysql::ATTR_MULTI_STATEMENTS => false,
             Mysql::ATTR_USE_BUFFERED_QUERY => $buffered,
         ]);
+        if ($oracleNulls !== null) {
+            // A Host setting made at construction, as the library never changes the Host's attributes.
+            $pdo->setAttribute(PDO::ATTR_ORACLE_NULLS, $oracleNulls);
+        }
         $pdo->exec("SET SESSION TRANSACTION ISOLATION LEVEL {$isolation}");
         $pdo->exec("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'");
 
