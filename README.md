@@ -10,7 +10,7 @@
 
 [![Status: Stable](https://img.shields.io/badge/Status-Stable-blue)](CHANGELOG.md)
 [![Latest Stable version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-blue)](https://packagist.org/packages/maatify/php-persistence#v1.0.0)
-[![PHP](https://img.shields.io/badge/PHP-8.4.27%20minimum-8892BF)](composer.json)
+[![PHP](https://img.shields.io/badge/PHP-8.4%20minimum-8892BF)](composer.json)
 [![License](https://img.shields.io/badge/License-Proprietary-green)](LICENSE)
 [![PHPStan](https://img.shields.io/badge/PHPStan-Level%20Max-brightgreen)](README.md#quality-status)
 
@@ -52,7 +52,7 @@ Stable `1.0.0` is available on [Packagist](https://packagist.org/packages/maatif
 
 The artifact declares its runtime requirements in [`composer.json`](composer.json).
 
-- PHP `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0`
+- PHP `^8.4` for this source (unreleased) version. Published Stable `1.0.0` declares `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0` and keeps it.
 - `ext-pdo`, `ext-pdo_mysql`
 - `maatify/exceptions ^1.0`
 

@@ -88,7 +88,7 @@ final class DependencyResolutionPolicyTest extends TestCase
         $platform = is_array($config) ? ($config['platform'] ?? null) : null;
         $platform = is_array($platform) ? ($platform['php'] ?? null) : null;
 
-        self::assertSame('8.4.27', $platform, 'the committed manifest is not rewritten; CI unsets the platform only in its disposable workspace');
+        self::assertSame('8.4.0', $platform, 'the committed manifest is not rewritten; CI unsets the platform only in its disposable workspace');
     }
 
     /** @return array{int, list<string>} */

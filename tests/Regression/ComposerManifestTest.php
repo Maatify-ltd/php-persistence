@@ -93,7 +93,7 @@ final class ComposerManifestTest extends TestCase
         $require = $manifest['require'];
 
         self::assertIsArray($require);
-        self::assertSame('>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0', $require['php']);
+        self::assertSame('^8.4', $require['php']);
         self::assertSame('*', $require['ext-pdo']);
         self::assertSame('*', $require['ext-pdo_mysql']);
         self::assertArrayHasKey('maatify/exceptions', $require);
@@ -131,7 +131,7 @@ final class ComposerManifestTest extends TestCase
         $committed = self::committedManifest();
         $committedConfig = $committed['config'] ?? null;
         self::assertIsArray($committedConfig);
-        self::assertSame(['php' => '8.4.27'], $committedConfig['platform'] ?? null);
+        self::assertSame(['php' => '8.4.0'], $committedConfig['platform'] ?? null);
         self::assertArrayNotHasKey('secure-http', $config);
         self::assertArrayNotHasKey('allow-plugins', $config);
 
