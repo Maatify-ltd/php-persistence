@@ -15,7 +15,7 @@ final class MatchedMutationScriptedStatement extends PDOStatement
     /** @var array<int|string, array{mixed, int}> */
     public array $bindings = [];
 
-    /** @param list<list<int|string>> $rows */
+    /** @param list<list<mixed>> $rows */
     public function __construct(
         private readonly MatchedMutationScriptedPdo $pdo,
         private readonly string $name,
@@ -42,7 +42,7 @@ final class MatchedMutationScriptedStatement extends PDOStatement
         return !$this->failed;
     }
 
-    /** @return list<int|string>|false */
+    /** @return list<mixed>|false */
     public function fetch(int $mode = PDO::FETCH_DEFAULT, int $cursorOrientation = PDO::FETCH_ORI_NEXT, int $cursorOffset = 0): array|false
     {
         if ($this->failed = $this->pdo->fault("fetch:$this->name")) {

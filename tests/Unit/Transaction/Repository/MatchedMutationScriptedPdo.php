@@ -38,7 +38,10 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var list<string> */
     public array $hostLossAt = [];
 
-    /** @var list<list<int|string>> */
+    /** @var list<string> Events after which a Host transaction appears on an idle session. */
+    public array $hostStartAt = [];
+
+    /** @var list<list<mixed>> */
     public array $rows = [[7]];
 
     public int $affected = 1;
@@ -195,6 +198,9 @@ final class MatchedMutationScriptedPdo extends PDO
         $event = "$name:$occurrence";
         if (in_array($event, $this->hostLossAt, true)) {
             $this->active = false;
+        }
+        if (in_array($event, $this->hostStartAt, true)) {
+            $this->active = true;
         }
 
         $fault = $this->faults[$event]

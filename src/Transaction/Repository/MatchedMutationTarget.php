@@ -1,0 +1,134 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Repository;
+
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
+use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
+use SensitiveParameter;
+
+/**
+ * The normalized target of one matched mutation: the table, the complete identity predicate and its values.
+ *
+ * One target builds the predicate used by both the locking read and the UPDATE, so
+ * they can never address different rows, and it verifies the locked row against the
+ * identity's domain. The legacy positive integer path keeps its exact SQL and proof.
+ *
+ * @internal
+ */
+final readonly class MatchedMutationTarget
+{
+    /**
+     * @param list<array{name: string, kind: string, value: string}> $columns Identity columns in key order with canonical values.
+     */
+    private function __construct(
+        public string $schema,
+        public string $table,
+        private array $columns,
+        private ?int $legacyKey,
+    ) {}
+
+    /** The published single positive integer identity, with its original SQL and proof. */
+    public static function legacy(SafeMatchedMutationPlan $plan, int $key): self
+    {
+        return new self($plan->schema, $plan->table, [['name' => $plan->keyColumn, 'kind' => Domain::INTEGER, 'value' => (string) $key]], $key);
+    }
+
+    /**
+     * @param non-empty-list<string> $values Normalized by the plan, one per identity column in plan order.
+     */
+    public static function identity(SafeMatchedIdentityMutationPlan $plan, #[SensitiveParameter] array $values): self
+    {
+        $columns = [];
+        $index = 0;
+        foreach ($plan->keyColumns as $name => $domain) {
+            $columns[] = ['name' => $name, 'kind' => $domain->kind, 'value' => $values[$index]];
+            ++$index;
+        }
+
+        return new self($plan->schema, $plan->table, $columns, null);
+    }
+
+    /** The key columns selected by the locking read. */
+    public function selectList(): string
+    {
+        return implode(', ', array_map(static fn(array $column): string => sprintf('`%s`', $column['name']), $this->columns));
+    }
+
+    /** The one complete predicate, used unchanged by the locking read and the UPDATE. */
+    public function predicate(): string
+    {
+        if ($this->legacyKey !== null) {
+            return sprintf('`%s` = :key', $this->columns[0]['name']);
+        }
+
+        $parts = [];
+        foreach ($this->columns as $index => $column) {
+            $parts[] = sprintf($column['kind'] === Domain::BINARY ? '`%s` = UNHEX(:k%d)' : '`%s` = :k%d', $column['name'], $index);
+        }
+
+        return implode(' AND ', $parts);
+    }
+
+    /**
+     * Typed values by placeholder. Integers inside the PHP range bind as ints, every other integer as its exact
+     * decimal text, binary identities as hexadecimal text so no byte depends on the connection character set.
+     *
+     * @return array<string, int|string>
+     */
+    public function bindings(): array
+    {
+        if ($this->legacyKey !== null) {
+            return [':key' => $this->legacyKey];
+        }
+
+        $bindings = [];
+        foreach ($this->columns as $index => $column) {
+            $bindings[':k' . $index] = match ($column['kind']) {
+                Domain::INTEGER => (string) (int) $column['value'] === $column['value'] ? (int) $column['value'] : $column['value'],
+                Domain::BINARY => bin2hex($column['value']),
+                default => $column['value'],
+            };
+        }
+
+        return $bindings;
+    }
+
+    /**
+     * Proves that the locked row carries the exact identity in the declared domain.
+     *
+     * @param list<mixed> $row
+     *
+     * @throws MatchedMutationExecutionException When the row does not identify the exact target.
+     */
+    public function verifyRow(#[SensitiveParameter] array $row): void
+    {
+        if ($this->legacyKey !== null) {
+            if (count($row) !== 1 || ($row[0] !== $this->legacyKey && $row[0] !== (string) $this->legacyKey)) {
+                throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);
+            }
+
+            return;
+        }
+
+        if (count($row) !== count($this->columns)) {
+            throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);
+        }
+        foreach ($this->columns as $index => $column) {
+            $returned = $row[$index];
+            $matches = match ($column['kind']) {
+                Domain::INTEGER => Domain::canonicalInteger($returned) === $column['value'],
+                Domain::BINARY => is_string($returned) && $returned === $column['value'],
+                // Text identity is the column's own equality; the locked row only has to be a string, not a coerced number.
+                default => is_string($returned),
+            };
+            if (!$matches) {
+                throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);
+            }
+        }
+    }
+}

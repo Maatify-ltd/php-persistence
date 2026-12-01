@@ -29,6 +29,7 @@ final class MatchedMutationExecution
     /** @var Session|null */
     private ?array $session = null;
     private bool $host = false;
+    private bool $automatic = false;
     private Effect $effect = Effect::NotRun;
     private Transaction $transaction = Transaction::Unknown;
     private Disposition $disposition = Disposition::DiscardRequired;
@@ -53,6 +54,22 @@ final class MatchedMutationExecution
         array $assignments,
         Ownership $ownership,
     ): bool {
+        return $this->runTarget(MatchedMutationTarget::legacy($plan, $key), $assignments, $ownership);
+    }
+
+    /**
+     * Runs the one window for a normalized target. A null ownership selects Owned or JoinHost
+     * at admission from the proven transaction state, never by falling back after a refusal.
+     *
+     * @param non-empty-array<string, int|string|bool|null> $assignments Already validated against the plan.
+     */
+    public function runTarget(
+        MatchedMutationTarget $target,
+        #[SensitiveParameter]
+        array $assignments,
+        ?Ownership $ownership,
+    ): bool {
+        $this->automatic = $ownership === null;
         $this->host = $ownership === Ownership::JoinHost;
 
         try {
@@ -62,7 +79,7 @@ final class MatchedMutationExecution
             $this->effect = Effect::NoWrite;
             try {
                 $this->stage = Stage::Read;
-                $matched = $this->driver->read($plan, $key);
+                $matched = $this->driver->readTarget($target);
                 if (!$matched) {
                     $this->effect = Effect::NoMatch;
                 }
@@ -70,7 +87,7 @@ final class MatchedMutationExecution
 
                 if ($matched) {
                     $this->stage = Stage::Update;
-                    $this->driver->update($plan, $key, $assignments, function (): void {
+                    $this->driver->updateTarget($target, $assignments, function (): void {
                         $this->effect = Effect::Unknown;
                     });
                     $this->confirm(active: true, stage: Stage::Probe);
@@ -116,10 +133,18 @@ final class MatchedMutationExecution
 
     private function admit(): void
     {
-        $priorHostActivity = $this->host && $this->driver->activityHint();
+        $priorActivity = $this->driver->activityHint();
         [$session, $active] = $this->driver->inspect(Stage::Probe);
 
-        if ($priorHostActivity && !$active) {
+        if ($this->automatic) {
+            // Stable state only: a change between the two observations is alias activity or loss, never a mode choice.
+            if ($priorActivity !== $active) {
+                $this->transaction = $priorActivity ? Transaction::HostLost : Transaction::Unknown;
+
+                throw new MatchedMutationExecutionException('The transaction state changed while the matched mutation was admitted.', Stage::Probe);
+            }
+            $this->host = $active;
+        } elseif ($this->host && $priorActivity && !$active) {
             $this->transaction = Transaction::HostLost;
 
             throw new MatchedMutationExecutionException('The Host transaction ended before admission.', Stage::Probe);

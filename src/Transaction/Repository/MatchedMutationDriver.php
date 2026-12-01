@@ -98,19 +98,25 @@ final class MatchedMutationDriver
     /** Verifies one exact target, advances to EOF, and proves cursor release before returning. */
     public function read(SafeMatchedMutationPlan $plan, int $key): bool
     {
-        $sql = sprintf('SELECT `%s` FROM `%s`.`%s` WHERE `%s` = :key FOR UPDATE', $plan->keyColumn, $plan->schema, $plan->table, $plan->keyColumn);
+        return $this->readTarget(MatchedMutationTarget::legacy($plan, $key));
+    }
+
+    /** Locks and verifies the one target row, advances to EOF, and proves cursor release before returning. */
+    public function readTarget(MatchedMutationTarget $target): bool
+    {
+        $sql = sprintf('SELECT %s FROM `%s`.`%s` WHERE %s FOR UPDATE', $target->selectList(), $target->schema, $target->table, $target->predicate());
         $statement = $this->prepare($sql, Stage::Read);
 
-        return $this->withinCursor($statement, Stage::Read, function () use ($statement, $key): bool {
-            $this->bind($statement, ':key', $key, Stage::Read);
+        return $this->withinCursor($statement, Stage::Read, function () use ($statement, $target): bool {
+            foreach ($target->bindings() as $parameter => $value) {
+                $this->bind($statement, $parameter, $value, Stage::Read);
+            }
             $this->execute($statement, Stage::Read);
             $row = $this->fetch($statement, Stage::Read);
             if ($row === false) {
                 return false;
             }
-            if (count($row) !== 1 || ($row[0] !== $key && $row[0] !== (string) $key)) {
-                throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);
-            }
+            $target->verifyRow($row);
             if ($this->fetch($statement, Stage::Read) !== false) {
                 throw new MatchedMutationExecutionException('The locking read returned more than one target.', Stage::Read);
             }
@@ -132,6 +138,21 @@ final class MatchedMutationDriver
         array $assignments,
         Closure $beforeDispatch,
     ): void {
+        $this->updateTarget(MatchedMutationTarget::legacy($plan, $key), $assignments, $beforeDispatch);
+    }
+
+    /**
+     * Executes exactly one UPDATE of the already confirmed target, with the predicate the locking read used.
+     *
+     * @param non-empty-array<string, int|string|bool|null> $assignments Prevalidated assignments.
+     * @param Closure(): void $beforeDispatch Marks the boundary between a known not-sent and a possibly applied UPDATE.
+     */
+    public function updateTarget(
+        MatchedMutationTarget $target,
+        #[SensitiveParameter]
+        array $assignments,
+        Closure $beforeDispatch,
+    ): void {
         $setParts = [];
         $bindings = [];
         foreach ($assignments as $column => $value) {
@@ -139,13 +160,15 @@ final class MatchedMutationDriver
             $setParts[] = sprintf('`%s` = %s', $column, $placeholder);
             $bindings[$placeholder] = $value;
         }
-        $sql = sprintf('UPDATE `%s`.`%s` SET %s WHERE `%s` = :key', $plan->schema, $plan->table, implode(', ', $setParts), $plan->keyColumn);
+        $sql = sprintf('UPDATE `%s`.`%s` SET %s WHERE %s', $target->schema, $target->table, implode(', ', $setParts), $target->predicate());
         $statement = $this->prepare($sql, Stage::Update);
-        $this->withinCursor($statement, Stage::Update, function () use ($statement, $bindings, $key, $beforeDispatch): void {
+        $this->withinCursor($statement, Stage::Update, function () use ($statement, $bindings, $target, $beforeDispatch): void {
             foreach ($bindings as $parameter => $value) {
                 $this->bind($statement, $parameter, $value, Stage::Update);
             }
-            $this->bind($statement, ':key', $key, Stage::Update);
+            foreach ($target->bindings() as $parameter => $value) {
+                $this->bind($statement, $parameter, $value, Stage::Update);
+            }
             $beforeDispatch();
             $this->execute($statement, Stage::Update);
             if (!in_array($statement->rowCount(), [0, 1], true)) {
