@@ -47,7 +47,8 @@ final class PhpSecurityGateTest extends TestCase
         yield '8.6 with recorded official evidence' => ['8.6', '8.6.0', '80600', 0];
         yield '8.6 later patch than the evidence' => ['8.6', '8.6.1', '80601', 0];
         yield 'a minor without a floor or evidence' => ['8.7', '8.7.0', '80700', 1];
-        yield 'an end-of-life minor' => ['8.3', '8.3.37', '80337', 1];
+        yield 'a minor outside the library scope' => ['8.3', '8.3.37', '80337', 1];
+        yield 'a simulated end-of-life minor' => ['8.1', '8.1.0', '80100', 1];
         yield 'another minor than requested' => ['8.4', '8.5.13', '80513', 1];
         yield 'prerelease' => ['8.4', '8.4.28-dev', '80428', 1];
         yield 'invalid version id' => ['8.4', '8.4.30', '8043', 1];
