@@ -2,7 +2,7 @@
 
 This is the public runtime contract for Stable `1.0.0` of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
-**Unreleased in this source candidate:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) is not part of the tagged `1.0.0` release. Its entries below describe the current source only. For the tagged release, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
+**Unreleased in this source candidate:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) and the optional transaction attempt (`PdoTransactionAttempt`, `TransactionDecisionCommand`, its receipt and enums, [§5.2.4](#524-optional-transaction-attempt)) are not part of the tagged `1.0.0` release. Its entries below describe the current source only. For the tagged release, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
 
 This document is the single canonical Package Reference required by the pinned [Package Building Standard](docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md) §3. It owns the stable public Runtime API inventory, behavior and exception guarantees, and package boundaries. It supersedes [docs/architecture/CONTRACT_MATRIX.md](docs/architecture/CONTRACT_MATRIX.md) and [docs/architecture/BEHAVIOR_CONTRACT.md](docs/architecture/BEHAVIOR_CONTRACT.md) as the *current* public-contract surface; those documents remain as dated design/evidence records (legacy mapping and the test evidence recorded per behavior) and are not a second competing contract.
 
@@ -169,9 +169,11 @@ src/
     ├── Criteria/ProtectedTransactionCommandCatalog.php
     ├── Criteria/ProtectedTransactionCommandPlan.php
     ├── Criteria/SafeMatchedMutationPlan.php
+    ├── Command/TransactionDecisionCommand.php
     ├── Command/VerifiedTransactionDecisionCommand.php
     ├── DTO/ProtectedTransactionSettlementDTO.php
     ├── DTO/MatchedMutationSettlementDTO.php
+    ├── DTO/TransactionAttemptSettlementDTO.php
     ├── DTO/VerifiedTransactionSettlementDTO.php
     ├── Enum/ProtectedTransactionDispositionEnum.php
     ├── Enum/ProtectedTransactionReasonEnum.php
@@ -180,6 +182,13 @@ src/
     ├── Enum/MatchedMutationOperationOutcomeEnum.php
     ├── Enum/MatchedMutationOwnershipEnum.php
     ├── Enum/MatchedMutationTransactionOutcomeEnum.php
+    ├── Enum/TransactionAttemptCleanupStatusEnum.php
+    ├── Enum/TransactionAttemptConnectionObservationEnum.php
+    ├── Enum/TransactionAttemptFailureStageEnum.php
+    ├── Enum/TransactionAttemptHostActionEnum.php
+    ├── Enum/TransactionAttemptOperationOutcomeEnum.php
+    ├── Enum/TransactionAttemptOwnershipEnum.php
+    ├── Enum/TransactionAttemptTransactionOutcomeEnum.php
     ├── Enum/VerifiedTransactionOutcomeEnum.php
     ├── Enum/VerifiedTransactionReasonEnum.php
     ├── Exception/InvalidTransactionConfigurationException.php
@@ -192,6 +201,7 @@ src/
     ├── Repository/PdoProtectedTransactionCheckout.php
     ├── Repository/PdoSafeMatchedMutationAttempt.php
     ├── Repository/PdoSavepointTransactionRunner.php
+    ├── Repository/PdoTransactionAttempt.php
     ├── Repository/PdoTransactionRunner.php
     ├── Repository/PdoVerifiedTransactionCheckout.php
     ├── Repository/ProtectedTransactionCommandExecutor.php   (@internal)
@@ -200,6 +210,8 @@ src/
     ├── Repository/ProtectedTransactionStatement.php   (@internal)
     ├── Repository/SavepointScope.php   (@internal)
     ├── Repository/SavepointTransactionRunnerInterface.php
+    ├── Repository/TransactionAttemptConnection.php   (@internal)
+    ├── Repository/TransactionAttemptEvidence.php   (@internal)
     ├── Repository/TransactionConnectionClaim.php   (@internal)
     ├── Repository/TransactionRunnerInterface.php
     ├── Repository/VerifiedTransactionCommandScope.php   (@internal)
@@ -340,6 +352,34 @@ public function discardForHost(): void
 | disposition | ?ProtectedTransactionDispositionEnum |
 
 The unbacked `Enum\VerifiedTransactionOutcomeEnum` has `NotStarted`, `PendingHost`, `LocalUndone`, `Committed`, `RolledBack`, `Unknown`. The unbacked `Enum\VerifiedTransactionReasonEnum` has `QualificationFailed`, `StartUnconfirmed`, `ContinuityUnconfirmed`, `SavepointUnconfirmed`, `CallbackFailed`, `CommandFailed`, `CursorUnconfirmed`, `RollbackToUnconfirmed`, `ReleaseUnconfirmed`, `CommitOutcomeUnknown`, `RollbackUnconfirmed`, `HandoffUnconfirmed`, `TransactionLost`, `HostDiscarded`. The settlement carries data without authority to use PDO. Its JSON field names and codes follow the contract above. See [§5.2.2](#522-optional-verified-apply-and-discard).
+
+#### `Repository\PdoTransactionAttempt` (final, one operation per instance) — Unreleased
+
+Unreleased: available in the current source candidate, not in the tagged `1.0.0` release. An opt-in, one-shot write on the Host's own PDO: the callback runs in an owned transaction, or behind an operation savepoint inside an active Host transaction, and the attempt publishes a settlement receipt. Construction performs no I/O. The first call consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
+
+```php
+public function __construct();
+
+/** @template TResult  @param callable(): TResult $callback  @return TResult */
+public function run(PDO $pdo, callable $callback): mixed;
+
+/**
+ * @template TPayload
+ * @param callable(): TransactionDecisionCommand<TPayload> $callback Must return a TransactionDecisionCommand.
+ * @return TPayload
+ */
+public function runWithDecision(PDO $pdo, callable $callback): mixed;
+
+public function settlement(): ?TransactionAttemptSettlementDTO;
+```
+
+- `run()` returns the callback result unchanged, including `false`, `null` and a `TransactionDecisionCommand` object, after the work is committed or kept pending in the Host transaction and confirmed.
+- `runWithDecision()` returns the command payload unchanged after the requested effect is confirmed, and static analysis carries the payload type from `apply()` or `discard()`, including the default `null`, to this return. Any other callback value is a failure (`TransactionExecutionException`); nothing is committed. The runtime signature stays `mixed`; the generic relationship is a PHPDoc contract.
+- `Command\TransactionDecisionCommand` is final and readonly, with a private constructor, the public readonly properties `isApply` (`bool`) and `payload` (`mixed`, documented as the covariant template `TPayload`), and the factories `apply(mixed $payload = null): self` and `discard(mixed $payload = null): self`, documented to return `self<TPayload>` for the payload they receive. It is an independent type, separate from `VerifiedTransactionDecisionCommand`.
+- `DTO\TransactionAttemptSettlementDTO` is a final readonly, data-only receipt. Its constructor and public readonly properties are, in order: `ownership` (`TransactionAttemptOwnershipEnum`), `operationOutcome` (`TransactionAttemptOperationOutcomeEnum`), `transactionOutcome` (`TransactionAttemptTransactionOutcomeEnum`), `connectionObservation` (`TransactionAttemptConnectionObservationEnum`), `hostAction` (`TransactionAttemptHostActionEnum`), `failureStage` (`?TransactionAttemptFailureStageEnum`), `cleanupStatus` (`TransactionAttemptCleanupStatusEnum`), `failureSqlState` (`?string`), `failureDriverCode` (`?int`), `cleanupFailureStage` (`?TransactionAttemptFailureStageEnum`), `cleanupSqlState` (`?string`) and `cleanupDriverCode` (`?int`). Its JSON object uses the same keys, with the stable codes in [§3.6](#36-settlement-enum-json-codes) and null where a value is unavailable. It never contains a driver object, message, exception or payload.
+- `settlement()` returns null before and during the attempt and the same immutable DTO afterward, including after an exception. The accessor performs no I/O.
+
+Behavior: see §5.2.4.
 
 #### `Exception\InvalidTransactionConfigurationException` / `Exception\TransactionExecutionException` / `Exception\ProtectedTransactionException`
 
@@ -894,16 +934,17 @@ PHP can load these classes and reach public members marked `@internal`. These im
 - **`Ordering\Repository\OrderingOperations`** — shared Ordering SQL and validation behind both managers.
 - **`Ordering\Repository\UniqueOrderingOperations`**, **`UniqueOrderingSchema`** and **`UniqueOrderingSql`** — the B1 implementation: dense-ordering commands, the schema and anchor eligibility checks, and the SQL it issues. They are not entry points; B1 is used through `Config\UniqueOrderingConfig` and the three `ProtectedScopedOrderingManager` methods in §5.4.1. The `UniqueOrderingConfig::$anchor` property holds a `ScopedOrderingConfig` for the anchor, which validates the identifiers and provides safely quoted identifiers through its accessors. It is public in PHP visibility but is marked `@internal` and is not part of the public contract.
 - **`Transaction\Repository\ProtectedTransactionConnection`** and **`ProtectedTransactionStatement`** — scoped driver receivers. Ordering reaches the private checkout reservation inside the package. The checkout exposes no callback entry point. Receivers expire at the end of the reservation and provide no raw-resource accessor.
+- **`Transaction\Repository\TransactionAttemptConnection`** and **`TransactionAttemptEvidence`** — the transaction attempt's driver holder, so its own frames and the savepoint frames it uses carry no PDO, and its evidence recorder that builds the terminal receipt once. The holder records the `errorInfo()` of the object whose call returned failure and clears it on every later call.
 - **Safe matched mutation internals** — MatchedMutationDriver and MatchedMutationExecution implement the protocol and track the outcome of the attempt. Use PdoSafeMatchedMutationAttempt as the supported entry point.
 - **Transaction Repository internals for exclusive write checkouts** — TransactionConnectionClaim, ProtectedTransactionDriver, ProtectedTransactionCommandExecutor and VerifiedTransactionCommandScope share claims, implement driver controls and restrict callback authority. These types are package internals and are not attachment or command entry points for consumers.
 - **Members tagged `@internal` in public classes** — beyond those named above (for example in the Protected and Host-snapshot catalogs, plans, attempts, grants and settlement DTO constructors), the `@internal` tag in the source docblock is authoritative. A public class does not make its `@internal` members part of the contract.
-- **`Transaction\Repository\SavepointScope`** — the shared `SAVEPOINT`/`RELEASE SAVEPOINT`/`ROLLBACK TO SAVEPOINT` helper used by `PdoSavepointTransactionRunner`, the Ordering managers, and Safe Matched Mutation in `JoinHost` mode. Safe Matched Mutation supplies a strict dispatch hook to preserve driver diagnostics and verifies continuity and settlement itself. See [DEC-011](docs/decisions/DEC-011-responsibility-placement-and-savepoint-helper.md) and [DEC-037](docs/decisions/DEC-037-safe-matched-mutation.md). Savepoint names use the format `maatify_persistence_sp_<32 lowercase hex characters>`.
+- **`Transaction\Repository\SavepointScope`** — the shared `SAVEPOINT`/`RELEASE SAVEPOINT`/`ROLLBACK TO SAVEPOINT` helper used by `PdoSavepointTransactionRunner`, the Ordering managers, Safe Matched Mutation in `JoinHost` mode and the transaction attempt. Safe Matched Mutation and the transaction attempt supply a strict dispatch hook to preserve driver diagnostics and verify continuity and settlement themselves; the attempt passes its driver holder instead of the PDO. See [DEC-011](docs/decisions/DEC-011-responsibility-placement-and-savepoint-helper.md) and [DEC-037](docs/decisions/DEC-037-safe-matched-mutation.md). Savepoint names use the format `maatify_persistence_sp_<32 lowercase hex characters>`.
 
 ---
 
 ### 3.6 Settlement enum JSON codes
 
-C1, B, the page read attempt, Protected, and Verified settlement DTOs project the following strings in fields that hold PHP enum values. The property retains its original enum type and the DTO preserves null fields. The C1, B, Protected and Verified settlement enums are unit enums. The page read enums are string-backed enums whose backing values are these same codes. Enum case names in PHP use PascalCase. The JSON code remains stable if the PHP name changes.
+C1, B, the page read attempt, the transaction attempt, Protected, and Verified settlement DTOs project the following strings in fields that hold PHP enum values. The property retains its original enum type and the DTO preserves null fields. The C1, B, Protected and Verified settlement enums are unit enums. The page read and transaction attempt enums are string-backed enums whose backing values are these same codes. Enum case names in PHP use PascalCase. The JSON code remains stable if the PHP name changes.
 
 | PHP enum | PHP case → JSON code |
 | --- | --- |
@@ -921,13 +962,20 @@ C1, B, the page read attempt, Protected, and Verified settlement DTOs project th
 | `PageReadHostActionEnum` | `None` → `NONE`, `ResolveHostScope` → `RESOLVE_HOST_SCOPE`, `StopAndReconcileConnection` → `STOP_AND_RECONCILE_CONNECTION` |
 | `PageReadFailureStageEnum` | `Admission` → `ADMISSION`, `Preflight` → `PREFLIGHT`, `SetIsolation` → `SET_ISOLATION`, `Start` → `START`, `ConfirmStart` → `CONFIRM_START`, `Read` → `READ`, `CursorRelease` → `CURSOR_RELEASE`, `ConfirmBeforeEnd` → `CONFIRM_BEFORE_END`, `Commit` → `COMMIT`, `Rollback` → `ROLLBACK`, `ConfirmAfterEnd` → `CONFIRM_AFTER_END`, `Lifecycle` → `LIFECYCLE` |
 | `PageReadCleanupStatusEnum` | `NotNeeded` → `NOT_NEEDED`, `Confirmed` → `CONFIRMED`, `Unconfirmed` → `UNCONFIRMED` |
+| `TransactionAttemptOwnershipEnum` | `NotAdmitted` → `NOT_ADMITTED`, `Owned` → `OWNED`, `HostSavepoint` → `HOST_SAVEPOINT` |
+| `TransactionAttemptOperationOutcomeEnum` | `NotRun` → `NOT_RUN`, `PendingHost` → `PENDING_HOST`, `Committed` → `COMMITTED`, `RolledBack` → `ROLLED_BACK`, `LocalUndone` → `LOCAL_UNDONE`, `Unknown` → `UNKNOWN` |
+| `TransactionAttemptTransactionOutcomeEnum` | `NotStarted` → `NOT_STARTED`, `NotOwnedPending` → `NOT_OWNED_PENDING`, `Committed` → `COMMITTED`, `RolledBack` → `ROLLED_BACK`, `Lost` → `LOST`, `Unknown` → `UNKNOWN` |
+| `TransactionAttemptConnectionObservationEnum` | `NotObserved` → `NOT_OBSERVED`, `IdleObserved` → `IDLE_OBSERVED`, `ActiveObserved` → `ACTIVE_OBSERVED`, `Unconfirmed` → `UNCONFIRMED` |
+| `TransactionAttemptHostActionEnum` | `None` → `NONE`, `ResolveHostScope` → `RESOLVE_HOST_SCOPE`, `StopAndReconcileConnection` → `STOP_AND_RECONCILE_CONNECTION` |
+| `TransactionAttemptFailureStageEnum` | `Admission` → `ADMISSION`, `Preflight` → `PREFLIGHT`, `Begin` → `BEGIN`, `ConfirmStart` → `CONFIRM_START`, `OpenSavepoint` → `OPEN_SAVEPOINT`, `Callback` → `CALLBACK`, `Decision` → `DECISION`, `ConfirmBeforeEnd` → `CONFIRM_BEFORE_END`, `WitnessRelease` → `WITNESS_RELEASE`, `Commit` → `COMMIT`, `Rollback` → `ROLLBACK`, `RollbackToSavepoint` → `ROLLBACK_TO_SAVEPOINT`, `ReleaseSavepoint` → `RELEASE_SAVEPOINT`, `ConfirmAfterEnd` → `CONFIRM_AFTER_END`, `Lifecycle` → `LIFECYCLE` |
+| `TransactionAttemptCleanupStatusEnum` | `NotNeeded` → `NOT_NEEDED`, `Confirmed` → `CONFIRMED`, `Unconfirmed` → `UNCONFIRMED` |
 
 ## 4. Ownership vocabulary
 
 - **Caller-owned transaction** — a transaction under the caller's control. When a Transaction runner or Ordering operation joins an active caller transaction, the caller retains all final transaction control. A savepoint, where used, limits the effects of that individual operation. Ordinary and Keyset pagination read in the context supplied by the caller.
 - **Host-owned transaction through B** — the Host keeps transaction and connection ownership while delegating exclusive use of its PDO to a source. The source issues transaction control under the shared reservation in response to explicit Host commands, including `beginRepeatableRead()`, `commit()`, and `rollBack()`. Page reads participate in that transaction. The Host decides how to resolve failures and when to end the transaction, request handoff, or discard the source. See [§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction).
 - **Host-owned transaction through the protected write checkout** — the Host delegates exclusive PDO use for one write transaction. The checkout starts and ends that transaction under reservation in response to the Host's explicit `begin()`, `commit()`, or `rollBack()` calls. Registered commands and protected Ordering participate in the transaction. The Host directs handoff or discard and reconciles any unconfirmed outcome. See [§5.2.1](#521-optional-protected-host-write-transaction).
-- **Package-owned transaction** — begun by the package itself because none was active when a Transaction-runner method, or `ScopedOrderingManager::moveWithinScope()`, was called, or when C1 accepted a qualified exclusive grant and confirmed the start of its read-only transaction, or when the page read attempt admitted a stable idle session with server autocommit (§5.3.6). The package commits it on success. Transaction runners and Ordering attempt a best-effort rollback when their transaction is still active after an original error. An ordinary false result from raw Ordering requires acknowledged rollback and idle PDO state (§5.4). C1 only attempts rollback after a read failure once cursor release and ownership of the active transaction on the same session are confirmed. See [§5.3.1](#531-optional-c1-snapshot-pagination).
+- **Package-owned transaction** — begun by the package itself because none was active when a Transaction-runner method, or `ScopedOrderingManager::moveWithinScope()`, was called, or when C1 accepted a qualified exclusive grant and confirmed the start of its read-only transaction, or when the page read attempt or the transaction attempt admitted a stable idle session with server autocommit (§5.3.6, §5.2.4). The package commits it on success; the transaction attempt commits or rolls back according to the result or decision, ends it only after confirming its witness savepoint, and joins an active Host transaction only behind its own operation savepoint. Transaction runners and Ordering attempt a best-effort rollback when their transaction is still active after an original error. An ordinary false result from raw Ordering requires acknowledged rollback and idle PDO state (§5.4). C1 only attempts rollback after a read failure once cursor release and ownership of the active transaction on the same session are confirmed. See [§5.3.1](#531-optional-c1-snapshot-pagination).
 
 ---
 
@@ -1016,6 +1064,48 @@ The first driver or Host throwable retains its identity. For a driver false retu
 | `DiscardRequired` | `DISCARD_REQUIRED` | Stop using this PDO and its aliases, including outer rollback, named-lock release, retry or fallback. Isolate the connection and reconcile the database outcome. The claim remains until the object is destroyed. |
 
 Inspect the receipt from `settlement()` after return or exception before any other SQL. Its `disposition` is the PHP enum case and its JSON projection uses the backed code. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
+
+#### 5.2.4 Optional transaction attempt
+
+**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+
+`PdoTransactionAttempt` runs one Host callback in a transaction on the Host's own PDO and publishes a receipt. `run()` commits, or keeps pending in the Host transaction, and returns the callback result unchanged. `runWithDecision()` settles the returned `TransactionDecisionCommand` and returns its payload unchanged. Both entry points share one execution; the callback runs once and nothing is retried. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-041](docs/decisions/DEC-041-transaction-attempt.md) and the [runnable example](examples/transaction_attempt_usage.php).
+
+**Host obligations.** The Host gives this call serialized use of the PDO: no alias activity, reconnect, multiplexing or interleaving Fiber, and no use of a PDO that another capability has claimed or retired. In the owned path the Host attests that no next-transaction setting or other pending session effect is present. Every database effect to be settled is transactional. The callback runs no DDL or other implicit commit, never ends the transaction or touches the attempt's savepoints, does not continue after swallowing a transaction loss, and leaves no open cursor. The library cannot enforce these obligations against a Host that breaks them.
+
+**Admission and preflight.** Admission is the same as the page read attempt ([§5.3.6](#536-optional-page-read-attempt)): an exact native `PDO` or `Pdo\Mysql` object with the `mysql` driver, `PDO::ERRMODE_EXCEPTION`, the default `PDOStatement` class and a non-persistent connection, checked before any SQL; a refusal throws `InvalidTransactionConfigurationException`. The preflight samples `inTransaction()`, reads `CONNECTION_ID()` and `@@SESSION.autocommit` with a released cursor, and samples `inTransaction()` again.
+
+| Observed state | Path |
+| --- | --- |
+| Stable idle, server autocommit=1 | Owned |
+| Stable active | Host savepoint |
+| Stable idle, server autocommit=0 | Refused before control (`InvalidTransactionConfigurationException`) |
+| Changed during preflight, or unreadable | Refused before control; the callback never runs (`TransactionExecutionException`) |
+| Ineligible PDO object | Refused before SQL |
+
+**Owned path.** `START TRANSACTION READ WRITE`, confirmation of the same active session, a witness savepoint, the callback, confirmation of the same active session, release of the witness, then `COMMIT AND NO CHAIN NO RELEASE` (apply) or `ROLLBACK AND NO CHAIN NO RELEASE` (discard), then confirmation of the same idle session. The witness proves that the transaction the attempt began is still the one it ends. After a callback or decision failure the same proof precedes `ROLLBACK AND NO CHAIN NO RELEASE`. An unconfirmed begin, session or witness stops the attempt before any end statement. Once an end statement has been dispatched, an uncertain reply is never followed by a second or blind end: the attempt keeps what was acknowledged and reports the rest as unknown.
+
+**Host savepoint path.** An operation savepoint, confirmation of the same active session, the callback, then `RELEASE SAVEPOINT` (apply) or `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT` (discard or failure), then confirmation of the same active session. The attempt never begins, commits or rolls back the Host transaction. After an unacknowledged release on apply it sends no blind undo.
+
+**Exceptions.** The original driver, callback or library throwable escapes unchanged. A failure the library detects, such as a control statement that returns `false`, a changed state, an unconfirmed session or a callback value that is not a command in `runWithDecision()`, throws `TransactionExecutionException`. A second or reentrant call throws `LogicException`.
+
+**Receipt.** `settlement()` describes this attempt only. An observation is never authority to reuse a pooled connection.
+
+| Field | Meaning |
+| --- | --- |
+| `ownership` | `NotAdmitted`, `Owned` or `HostSavepoint`. `Owned` is recorded when the owned path is selected, before `BEGIN` is acknowledged. |
+| `operationOutcome` | `NotRun` before the callback. `Committed`, `RolledBack` or `LocalUndone` only after the end or undo was acknowledged. `LocalUndone` proves the operation-local undo and nothing about the later fate of the Host transaction. `PendingHost` after an acknowledged release confirmed by the same active session. Otherwise `Unknown`. |
+| `transactionOutcome` | `Committed` or `RolledBack` only after the owned end was acknowledged; a later failed check never erases it. `NotOwnedPending` when the savepoint settlement completed and the same active Host session was confirmed. A settlement step that failed or could not be confirmed leaves `Unknown`, even when the session was then observed active (see `connectionObservation`). `Lost` when the same session was confirmed without the transaction the attempt ran in, which does not say how it ended or whether earlier Host writes survived; never assume rollback or retention. `Unknown` when `BEGIN` was sent and no end was acknowledged, or the Host transaction could not be confirmed. |
+| `connectionObservation` | `IdleObserved` or `ActiveObserved` when the attempt confirmed the same session in that state; `Unconfirmed` otherwise. |
+| `hostAction` | `None`: no extra recovery. `ResolveHostScope`: the same session was observed after the failure, and the Host resolves its own transaction scope before any further SQL. `StopAndReconcileConnection`: no further SQL on that PDO; reconcile or retire it. |
+| `failureStage`, `failureSqlState`, `failureDriverCode` | The first failure. The SQLSTATE and code come from the failed call only: a thrown driver error's own `errorInfo`, or the `errorInfo()` of the statement or PDO whose call returned `false`. A callback or decision failure that is not a driver error has none. |
+| `cleanupStatus`, `cleanupFailureStage`, `cleanupSqlState`, `cleanupDriverCode` | Settlement cleanup of a failure, not the ordinary discard. `NotNeeded` when none was owed. `Confirmed` when the owed rollback or savepoint undo was acknowledged and confirmed. `Unconfirmed` when owed cleanup failed, could not be attempted or could not be authorized, including an owned transaction whose `BEGIN` or end was not acknowledged. The first cleanup command that failed is kept with its own facts. |
+
+An attempt that ends without a terminal record, for example when a suspended Fiber is destroyed inside the callback, publishes a conservative receipt with `Unconfirmed` and `StopAndReconcileConnection`.
+
+**Trace boundary.** With `zend.exception_ignore_args=0`, the attempt's own frames and the savepoint frames it uses carry a driver holder instead of the PDO, including on an early refusal and on a repeated or reentrant call. This boundary excludes Host frames, the callback's closure graph and arbitrary object introspection. The throwable's identity is never changed.
+
+**Limits.** One operation per attempt. There is no automatic replay, no reuse certification, no recovery of a half-open connection, and no protection against non-transactional effects in the callback.
 
 ### 5.3 `PdoPaginator::paginate()`
 
@@ -1273,8 +1363,8 @@ External `\PDOException` or callback/mapper `Throwable` generally propagates unc
 
 | Exception | Base | Thrown when |
 |---|---|---|
-| `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`, or a Safe Matched Mutation plan, input, connection or ownership is ineligible. |
-| `TransactionExecutionException` | `SystemMaatifyException` | A PDO transaction-control statement (`BEGIN`, `COMMIT`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, or the required raw Ordering `ROLLBACK`) returns `false` instead of throwing. It is also raised when the package cannot confirm the required owned rollback and idle PDO state, or when the shared helper observes that a caller-owned transaction is no longer active immediately after `SAVEPOINT`. |
+| `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`, or a Safe Matched Mutation plan, input, connection or ownership is ineligible; or the transaction attempt receives an ineligible PDO object or an idle session with server autocommit off (§5.2.4, unreleased). |
+| `TransactionExecutionException` | `SystemMaatifyException` | A PDO transaction-control statement (`BEGIN`, `COMMIT`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, or the required raw Ordering `ROLLBACK`) returns `false` instead of throwing. It is also raised when the package cannot confirm the required owned rollback and idle PDO state, or when the shared helper observes that a caller-owned transaction is no longer active immediately after `SAVEPOINT`. The transaction attempt also raises it when it cannot confirm a session, savepoint, transaction state or control operation, when the preflight state changes, or when `runWithDecision()` receives a value that is not a `TransactionDecisionCommand` (§5.2.4, unreleased). |
 | `ProtectedTransactionException` | `SystemMaatifyException` | The optional [Protected](#521-optional-protected-host-write-transaction) and [Verified](#522-optional-verified-apply-and-discard) paths reject a connection, lifecycle action, command registration, lookup, bindings or row bound, or cannot confirm a resource, session or control operation when the driver does not throw. Verified also rejects an invalid callback decision, an unavailable command grant and an unsafe PDO handoff. Propagated driver and callback throwables retain their identity under the precedence rules in §5.2.1 and §5.2.2. |
 | `MatchedMutationExecutionException` | `SystemMaatifyException` | Safe matched mutation received a failed driver return, invalid row evidence, or an unconfirmed settlement. An earlier driver or Host throwable keeps its identity. Admission and one-shot failures are detailed in [§3.2](#32-transaction-capability--maatifyphppersistencetransaction). |
 
@@ -1324,6 +1414,7 @@ The required `message` is a library explanation without SQL, bound values or dri
 | Callback/operation throws | The original `Throwable` is rethrown unchanged. A cleanup (rollback/savepoint-undo) failure never replaces it. |
 | Deadlock (`40001`/`1213`) in a package-owned transaction | Replayed only under the exact conditions of §5.1, default off (`$maxDeadlockRetries = 0`). |
 | Deadlock or any error in a caller-owned transaction | Never replayed by this package; it propagates to the caller, which decides. |
+| Transaction attempt (unreleased, §5.2.4) | On a stable idle session with server autocommit it owns the transaction and ends it explicitly without chain or release after confirming its witness savepoint and the same session. On a stable active session it works behind an operation savepoint and never ends the Host transaction. An unconfirmed step stops without a blind end, and the receipt names the Host action. |
 | Engine ends the transaction on the server (e.g. MariaDB `1020`, §7.3) | A thrown error propagates unchanged. Ordering reports a return-value failure as described in §5.4. The package never retries the caller's work and never changes a setting to work around it. |
 
 Ordinary and Keyset pagination use the transaction context supplied by the Host ([§5.3](#53-pdopaginatorpaginate) and [§5.3.2](#532-optional-forward-only-keyset-pagination)). C1 manages the read transaction it starts on an eligible delegated connection and reports a terminal outcome to the Host ([§5.3.1](#531-optional-c1-snapshot-pagination)). The page read attempt owns one read-only transaction only on a stable idle session with server autocommit, reads a Host-managed state without control under its opt-in policy, and reports a receipt ([§5.3.6](#536-optional-page-read-attempt)). In B, the Host directs transaction control through explicit commands and keeps ownership throughout the checkout. The source serializes those commands with page attempts, and the Host decides remediation, handoff, or discard ([§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction)).
@@ -1382,6 +1473,7 @@ This section exists so that every behavioral claim above can be checked directly
 | Optional Keyset | `harness/keyset-api.php` and the installed Composer example via `composer test:consumer` | `tests/Unit/Pagination/{KeysetContractTest,PdoKeysetPaginatorTest}.php` (registration, JSON, SQL/wire golden, diagnostics and failure); `tests/Integration/Pagination/PdoKeysetPaginatorIntegrationTest.php` (PDO, native/emulated, Host transaction, scope, and bounds) |
 | Optional B | `harness/host-snapshot-api.php` from Consumer Verification | `tests/Integration/Pagination/PdoHostSnapshot*Test.php` (source, isolation, commands, settlement, handoff and discard) |
 | Optional static composite Offset | `tests/Unit/Pagination/StaticSortPaginationTest.php` (Reflection, SQL/DTO golden, validation and failure) | `tests/Integration/Pagination/StaticSortPaginationIntegrationTest.php` (Product-like window parity, I18n-like Unicode grid, Host transaction and cursor); the installed example via `composer test:consumer` |
+| Optional transaction attempt | `tests/Regression/TransactionAttemptPublicApiRegressionTest.php`, `tests/Regression/SettlementJsonContractTest.php`, `tests/Regression/Examples/TransactionAttemptExampleRecoveryTest.php`, `harness/transaction-attempt-api.php` from Consumer Verification | `tests/Unit/Transaction/PdoTransactionAttemptTest.php`; `tests/Integration/Transaction/{PdoTransactionAttemptIntegrationTest,PdoTransactionAttemptDeadlockTest}.php` (owned commit with every payload, `completion_type` 0/1/2 for apply, discard and the callback-failure rollback, apply and discard, a deterministic two-session check-then-insert idempotency race with exact duplicate-key throwable identity, a non-command decision on both paths, all four native/emulated by buffered/unbuffered driver modes with prepared work on both paths, an open unbuffered cursor left by the callback (a Host contract violation) that is never settled as success, Host savepoint apply and local undo keeping earlier Host writes, autocommit-off refusal, `PDO::connect()` admission and native ineligible attributes refused before SQL, an owned transaction ended or replaced by the callback, a Host transaction ended in the callback, a Host-path command ledger with a negative control, lost owned and Host control replies with exact relay phases including an unforwarded owned `ROLLBACK`, a callback failure followed by an acknowledged owned `ROLLBACK` and a lost post-check, a callback failure followed by an acknowledged local undo and a failed `RELEASE` on the same active Host session, a normal apply whose `RELEASE` fails on that session without a blind undo, unacknowledged `BEGIN`/`SAVEPOINT` on a retained server session, genuine deadlocks inside the callback and a stale preflight state, trace frames for both entry points, lifecycle and a destroyed Fiber) |
 | Optional page read attempt | `tests/Regression/Pagination/PageReadPublicApiRegressionTest.php`, `harness/page-read-api.php` from Consumer Verification | `tests/Unit/Pagination/PdoPageReadAttemptTest.php`; `tests/Integration/Pagination/{PdoPageReadAttemptIntegrationTest,PdoPageReadAttemptStaleStateTest}.php` (relay barrier for one snapshot under RR and RC defaults and a soft delete, Product-like soft-delete parity, Host scopes, Host mapper failure on a live session with a command ledger and negative control, Host connection kill and lost post-read confirmation, an ended Host scope, `PDO::connect()` admission and native ineligible attributes refused before SQL, lost control replies with exact relay phases, unacknowledged `SET`/`START` on a retained server session, real interrupted reads, engine and cleanup cursor-release seams, recursive trace frames for repeat and reentry, lifecycle and a genuine stale deadlock state) |
 | Optional dynamic Offset | `tests/Unit/Pagination/DynamicSortPaginationTest.php` (Reflection, SQL/bindings, request and alias preflight, result invariants, failure precedence) | `tests/Integration/Pagination/DynamicSortPaginationIntegrationTest.php` (mixed-direction joined grid, Unicode/NULLs, snapshot drift, PDO modes and cursor release); the installed example via `composer test:consumer` |
 | Caller-owned PDO composition | `tests/Integration/Pagination/PaginationOrderingSavepointTest.php` | An unbuffered mapper fails inside an operation savepoint. The original exception escapes, only the local write is undone, and the Host can allocate an Ordering position and finish the outer transaction on the same PDO. |

@@ -14,6 +14,8 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
  *
  * Covers runner retry limits, invalid mutation plans or assignments, and
  * connection or ownership conditions that prevent a mutation from starting.
+ * The transaction attempt also uses it for an ineligible PDO object or an
+ * idle session with server autocommit off, before any transaction control.
  */
 final class InvalidTransactionConfigurationException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
 {

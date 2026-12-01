@@ -1,0 +1,221 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Repository;
+
+use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptCleanupStatusEnum as Cleanup;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptConnectionObservationEnum as Observation;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum as HostAction;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOperationOutcomeEnum as Operation;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Transaction;
+use PDOException;
+use Throwable;
+
+/**
+ * @internal Collects the evidence of one transaction attempt and builds its
+ * terminal receipt once. Acknowledged ends and undos are monotonic: later
+ * checks never erase them. An attempt that stops without a recorded terminal
+ * state, for example when a suspended Fiber is destroyed, gets a conservative
+ * receipt.
+ */
+final class TransactionAttemptEvidence
+{
+    private Ownership $ownership = Ownership::NotAdmitted;
+    private Operation $operation = Operation::NotRun;
+    private Transaction $transaction = Transaction::NotStarted;
+    private Observation $observation = Observation::NotObserved;
+    private HostAction $action = HostAction::None;
+    private Stage $stage = Stage::Admission;
+    private ?Stage $failureStage = null;
+    private ?string $failureSqlState = null;
+    private ?int $failureDriverCode = null;
+    private ?Stage $cleanupStage = null;
+    private ?string $cleanupSqlState = null;
+    private ?int $cleanupDriverCode = null;
+    private bool $cleanupUnresolved = false;
+    private bool $cleanupDone = false;
+    private bool $terminal = false;
+    private bool $transactionMayExist = false;
+    private bool $lost = false;
+
+    public function enter(Stage $stage): void
+    {
+        $this->stage = $stage;
+    }
+
+    public function own(Ownership $ownership): void
+    {
+        $this->ownership = $ownership;
+        if ($ownership === Ownership::HostSavepoint) {
+            // The Host transaction is unconfirmed until this attempt observes it again.
+            $this->transaction = Transaction::Unknown;
+        }
+    }
+
+    /** BEGIN was sent, so an owned transaction may exist until an end is acknowledged. */
+    public function startSent(): void
+    {
+        $this->transactionMayExist = true;
+    }
+
+    /** The callback was invoked: its effect is unknown until a settlement is acknowledged. */
+    public function callbackStarted(): void
+    {
+        $this->operation = Operation::Unknown;
+    }
+
+    /** Records an acknowledged owned end. It is never replaced by later evidence. */
+    public function ended(Transaction $transaction, Operation $operation): void
+    {
+        $this->transaction = $transaction;
+        $this->operation = $operation;
+        $this->transactionMayExist = false;
+    }
+
+    /** Records an acknowledged undo to the Host operation savepoint. */
+    public function undone(): void
+    {
+        $this->operation = Operation::LocalUndone;
+    }
+
+    /** Records work kept pending in a Host transaction confirmed active afterwards. */
+    public function pendingHost(bool $workKept): void
+    {
+        if ($workKept) {
+            $this->operation = Operation::PendingHost;
+        }
+        $this->transaction = Transaction::NotOwnedPending;
+    }
+
+    /** The same session was confirmed without the transaction this attempt ran in. */
+    public function lost(): void
+    {
+        $this->lost = true;
+        $this->transactionMayExist = false;
+        $this->transaction = Transaction::Lost;
+        // An acknowledged undo or end is kept; work that was only pending is now unknown.
+        if ($this->operation === Operation::PendingHost) {
+            $this->operation = Operation::Unknown;
+        }
+    }
+
+    public function isLost(): bool
+    {
+        return $this->lost;
+    }
+
+    /**
+     * Records the first failure with the driver facts captured at the failed
+     * call. A later failure never replaces it.
+     *
+     * @param array{?string, ?int} $boundaryFacts Facts recorded at the holder call that reported failure by return value.
+     */
+    public function failed(Throwable $failure, array $boundaryFacts = [null, null]): void
+    {
+        if ($this->failureStage !== null) {
+            return;
+        }
+        $this->failureStage = $this->stage;
+        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts);
+    }
+
+    /**
+     * Records the first cleanup command that failed, with its own driver
+     * facts. A later cleanup failure never replaces it.
+     *
+     * @param array{?string, ?int} $boundaryFacts
+     */
+    public function cleanupFailed(Stage $stage, Throwable $failure, array $boundaryFacts = [null, null]): void
+    {
+        if ($this->cleanupStage !== null) {
+            return;
+        }
+        $this->cleanupStage = $stage;
+        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $boundaryFacts);
+    }
+
+    /** Owed cleanup could not be attempted or authorized. No stage or facts are invented. */
+    public function cleanupUnresolved(): void
+    {
+        $this->cleanupUnresolved = true;
+    }
+
+    /** Owed cleanup was performed and confirmed. A failed or unresolved cleanup still wins. */
+    public function cleanupConfirmed(): void
+    {
+        $this->cleanupDone = true;
+    }
+
+    /** Terminal state of the attempt. Observation and action describe this attempt only. */
+    public function finish(Observation $observation, HostAction $action): void
+    {
+        $this->observation = $observation;
+        $this->action = $action;
+        $this->terminal = true;
+    }
+
+    public function settle(): TransactionAttemptSettlementDTO
+    {
+        if ($this->transactionMayExist) {
+            // BEGIN was sent and no end was acknowledged, whatever the terminal path.
+            $this->transaction = Transaction::Unknown;
+        }
+        $cleanup = Cleanup::NotNeeded;
+        if ($this->transactionMayExist || $this->cleanupStage !== null || $this->cleanupUnresolved) {
+            $cleanup = Cleanup::Unconfirmed;
+        } elseif ($this->cleanupDone) {
+            $cleanup = Cleanup::Confirmed;
+        }
+        if (! $this->terminal) {
+            // No recorded terminal state: claim nothing about the effect or the connection.
+            $this->failureStage ??= $this->stage === Stage::Admission ? Stage::Lifecycle : $this->stage;
+            $this->observation = Observation::Unconfirmed;
+            $this->action = HostAction::StopAndReconcileConnection;
+            if ($this->ownership === Ownership::HostSavepoint && $this->transaction === Transaction::NotOwnedPending) {
+                $this->transaction = Transaction::Unknown;
+            }
+            if ($cleanup !== Cleanup::Confirmed) {
+                $cleanup = Cleanup::Unconfirmed;
+            }
+        }
+
+        return new TransactionAttemptSettlementDTO(
+            $this->ownership,
+            $this->operation,
+            $this->transaction,
+            $this->observation,
+            $this->action,
+            $this->failureStage,
+            $cleanup,
+            $this->failureSqlState,
+            $this->failureDriverCode,
+            $this->cleanupStage,
+            $this->cleanupSqlState,
+            $this->cleanupDriverCode,
+        );
+    }
+
+    /**
+     * Accepts only a well-formed SQLSTATE and a positive driver code. A thrown
+     * driver error carries its own errorInfo; any other Throwable uses only
+     * the facts recorded at a holder call that reported failure.
+     *
+     * @param array{?string, ?int} $boundaryFacts
+     * @return array{?string, ?int}
+     */
+    private static function facts(Throwable $failure, array $boundaryFacts): array
+    {
+        $info = $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
+        $state = $info[0] ?? null;
+        $code = $info[1] ?? null;
+
+        return [
+            is_string($state) && preg_match('/\A[0-9A-Z]{5}\z/', $state) === 1 && $state !== '00000' ? $state : null,
+            is_int($code) && $code > 0 ? $code : null,
+        ];
+    }
+}

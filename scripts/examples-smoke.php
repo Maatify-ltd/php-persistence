@@ -37,6 +37,7 @@ $examples = [
     'pagination_snapshot_usage.php',
     'pagination_page_read_usage.php',
     'verified_transaction_usage.php',
+    'transaction_attempt_usage.php',
     'safe_matched_mutation_usage.php',
     'pagination_keyset_usage.php',
     'ordering_basic_usage.php',

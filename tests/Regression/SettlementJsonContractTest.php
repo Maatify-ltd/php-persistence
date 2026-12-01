@@ -13,6 +13,14 @@ use Maatify\PhpPersistence\Pagination\Enum\PageReadFailureStageEnum;
 use Maatify\PhpPersistence\Pagination\Enum\PageReadHostActionEnum;
 use Maatify\PhpPersistence\Pagination\Enum\PageReadScopeEnum;
 use Maatify\PhpPersistence\Pagination\Enum\PageReadTransactionOutcomeEnum;
+use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptCleanupStatusEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptConnectionObservationEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptFailureStageEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOperationOutcomeEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum;
 use Maatify\PhpPersistence\Pagination\DTO\SnapshotConnectionOutcomeDTO;
 use Maatify\PhpPersistence\Pagination\Enum\HostSnapshotPageDispositionEnum as PageDisposition;
 use Maatify\PhpPersistence\Pagination\Enum\HostSnapshotPageSettlementReasonEnum as PageReason;
@@ -180,6 +188,29 @@ final class SettlementJsonContractTest extends TestCase
 
         self::assertSame(
             '{"scope":"OWNED","consistency":"NOT_ESTABLISHED","transactionOutcome":"COMMITTED","connectionObservation":"UNCONFIRMED","hostAction":"STOP_AND_RECONCILE_CONNECTION","failureStage":"CONFIRM_AFTER_END","cleanupStatus":"NOT_NEEDED","failureSqlState":"HY000","failureDriverCode":2006,"cleanupFailureStage":null,"cleanupSqlState":null,"cleanupDriverCode":null}',
+            json_encode($settlement, JSON_THROW_ON_ERROR),
+        );
+    }
+
+    public function testTransactionAttemptSettlementPublishesFixedKeysAndCodes(): void
+    {
+        $settlement = new TransactionAttemptSettlementDTO(
+            TransactionAttemptOwnershipEnum::HostSavepoint,
+            TransactionAttemptOperationOutcomeEnum::LocalUndone,
+            TransactionAttemptTransactionOutcomeEnum::Unknown,
+            TransactionAttemptConnectionObservationEnum::ActiveObserved,
+            TransactionAttemptHostActionEnum::ResolveHostScope,
+            TransactionAttemptFailureStageEnum::ReleaseSavepoint,
+            TransactionAttemptCleanupStatusEnum::Unconfirmed,
+            'HY000',
+            2013,
+            null,
+            null,
+            null,
+        );
+
+        self::assertSame(
+            '{"ownership":"HOST_SAVEPOINT","operationOutcome":"LOCAL_UNDONE","transactionOutcome":"UNKNOWN","connectionObservation":"ACTIVE_OBSERVED","hostAction":"RESOLVE_HOST_SCOPE","failureStage":"RELEASE_SAVEPOINT","cleanupStatus":"UNCONFIRMED","failureSqlState":"HY000","failureDriverCode":2013,"cleanupFailureStage":null,"cleanupSqlState":null,"cleanupDriverCode":null}',
             json_encode($settlement, JSON_THROW_ON_ERROR),
         );
     }

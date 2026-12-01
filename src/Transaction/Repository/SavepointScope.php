@@ -33,8 +33,10 @@ use Throwable;
  *   helper after PR #13 review #1, finding F13-01).
  *
  * The runner and Ordering use the default dispatch. Safe Matched Mutation
- * supplies strict dispatch to preserve driver diagnostics and uses open,
- * releaseStrict and rollbackStrict with its own continuity and settlement checks.
+ * and the transaction attempt supply strict dispatch to preserve driver
+ * diagnostics and use open, releaseStrict and rollbackStrict with their own
+ * continuity and settlement checks. The attempt passes its driver holder, so
+ * these frames carry no PDO for it.
  * The helper never begins, commits, fully rolls back or retries the caller-owned
  * transaction, and never retries the savepoint itself.
  *
@@ -47,7 +49,7 @@ final readonly class SavepointScope
     /** @param (Closure(string): void)|null $control Internal dispatch hook that preserves acknowledgment and driver evidence. */
     private function __construct(
         #[SensitiveParameter]
-        private PDO|ProtectedTransactionConnection $pdo,
+        private PDO|ProtectedTransactionConnection|TransactionAttemptConnection $pdo,
         private string $name,
         #[SensitiveParameter]
         private ?Closure $control,
@@ -75,7 +77,7 @@ final readonly class SavepointScope
      */
     public static function open(
         #[SensitiveParameter]
-        PDO|ProtectedTransactionConnection $pdo,
+        PDO|ProtectedTransactionConnection|TransactionAttemptConnection $pdo,
         #[SensitiveParameter]
         ?Closure $control = null,
     ): self {
