@@ -17,6 +17,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var list<string> */
     public array $calls = [];
 
+    /** @var list<string> Driver operations and `inTransaction` hints in the order the code under test reached them. */
+    public array $trace = [];
+
     /** @var list<string> */
     public array $controlSql = [];
 
@@ -38,7 +41,10 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var list<string> */
     public array $hostLossAt = [];
 
-    /** @var list<list<int|string>> */
+    /** @var list<string> Events after which a Host transaction appears on an idle session. */
+    public array $hostStartAt = [];
+
+    /** @var list<list<mixed>> */
     public array $rows = [[7]];
 
     public int $affected = 1;
@@ -47,6 +53,7 @@ final class MatchedMutationScriptedPdo extends PDO
     public string $isolation = 'REPEATABLE-READ';
     public int $readOnly = 0;
     public int $errorMode = PDO::ERRMODE_SILENT;
+    public int $oracleNulls = PDO::NULL_NATURAL;
 
     /** @var array{string, int, string} */
     public array $diagnostic = ['HY000', 2013, 'pdo diagnostic must not leak'];
@@ -73,6 +80,7 @@ final class MatchedMutationScriptedPdo extends PDO
             PDO::ATTR_PERSISTENT, PDO::ATTR_EMULATE_PREPARES => false,
             PDO::ATTR_STATEMENT_CLASS => [PDOStatement::class],
             PDO::ATTR_ERRMODE => $this->errorMode,
+            PDO::ATTR_ORACLE_NULLS => $this->oracleNulls,
             Mysql::ATTR_USE_BUFFERED_QUERY => true,
             default => throw new LogicException("Unexpected tested attribute $attribute."),
         };
@@ -80,6 +88,8 @@ final class MatchedMutationScriptedPdo extends PDO
 
     public function inTransaction(): bool
     {
+        $this->trace[] = 'hint';
+
         return $this->active;
     }
 
@@ -190,11 +200,15 @@ final class MatchedMutationScriptedPdo extends PDO
     public function fault(string $name): bool
     {
         $this->calls[] = $name;
+        $this->trace[] = $name;
         $this->thrownDiagnostic = null;
         $occurrence = $this->occurrences[$name] = ($this->occurrences[$name] ?? 0) + 1;
         $event = "$name:$occurrence";
         if (in_array($event, $this->hostLossAt, true)) {
             $this->active = false;
+        }
+        if (in_array($event, $this->hostStartAt, true)) {
+            $this->active = true;
         }
 
         $fault = $this->faults[$event]

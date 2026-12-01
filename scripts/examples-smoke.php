@@ -39,6 +39,7 @@ $examples = [
     'verified_transaction_usage.php',
     'transaction_attempt_usage.php',
     'safe_matched_mutation_usage.php',
+    'safe_matched_identity_usage.php',
     'pagination_keyset_usage.php',
     'ordering_basic_usage.php',
     'ordering_unique_usage.php',

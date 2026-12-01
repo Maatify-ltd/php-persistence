@@ -29,6 +29,7 @@ const RELEASE_FILES = [
     'examples/transaction_basic_usage.php',
     'examples/verified_transaction_usage.php',
     'examples/safe_matched_mutation_usage.php',
+    'examples/safe_matched_identity_usage.php',
     'llms.txt',
 ];
 

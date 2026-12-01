@@ -11,6 +11,7 @@ This map is for package consumers. Use the Package Reference for the public runt
 - [docs/guides/USAGE_GUIDE.md](docs/guides/USAGE_GUIDE.md): a capability map and an `Input → Public Call → Result → Boundary` walkthrough for each capability.
 - [examples/](examples/): maintained standalone and Host-dependent examples that use only the Public API and the production autoload.
 
+- [Matched mutation by identity](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--unreleased) (unreleased): UPDATE by a complete unique key of one or several columns, automatic or explicit ownership
 - [Safe matched mutation](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation): single-key UPDATE, explicit transaction ownership, and post-failure receipt rules.
 
 ## Release and support
