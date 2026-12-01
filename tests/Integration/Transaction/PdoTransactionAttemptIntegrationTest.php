@@ -184,18 +184,32 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
         self::assertFalse($pdo->inTransaction());
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function raceIsolationLevels(): iterable
+    {
+        yield 'READ COMMITTED' => ['READ COMMITTED'];
+        yield 'REPEATABLE READ' => ['REPEATABLE READ'];
+    }
+
     /**
      * Idempotency race, deterministic interleaving: the attempt observes the key
      * absent, an independent session inserts and commits it, and only then does the
-     * attempt insert. The genuine duplicate-key error is the same object the
-     * callback caught, the earlier transactional write is rolled back, the
-     * contender's row is untouched and the callback is not replayed.
+     * attempt insert. The genuine engine error is the same object the callback
+     * caught, the earlier transactional write is gone, the contender's row is
+     * untouched and the callback is not replayed. Under READ COMMITTED every engine
+     * reports the duplicate key (23000/1062) and the attempt rolls back and confirms.
+     * Under REPEATABLE READ, MariaDB 11.6.2 and later (snapshot isolation by default)
+     * reports a write over a row committed after the snapshot as HY000/1020 and ends
+     * the transaction itself; the attempt then records the transaction as LOST and
+     * stops the connection rather than claiming a rollback it did not perform.
      */
-    public function testOwnedCheckThenInsertRaceKeepsTheOriginalDuplicateKeyThrowable(): void
+    #[DataProvider('raceIsolationLevels')]
+    public function testOwnedCheckThenInsertRaceKeepsTheOriginalEngineThrowable(string $isolation): void
     {
         $contender = $this->connect();
         $table = $this->createTable($contender);
         $pdo = $this->connect();
+        $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL ' . $isolation);
         $attempt = new PdoTransactionAttempt();
         $calls = 0;
         $caught = null;
@@ -225,19 +239,36 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
         self::assertInstanceOf(PDOException::class, $caught);
         self::assertInstanceOf(PDOException::class, $failure);
         self::assertSame($failure, $caught, 'The exact PDOException the callback caught escapes.');
-        self::assertSame(['23000', 1062], [$failure->errorInfo[0] ?? null, $failure->errorInfo[1] ?? null]);
-        self::assertSame([
-            'ownership' => 'OWNED',
-            'operationOutcome' => 'ROLLED_BACK',
-            'transactionOutcome' => 'ROLLED_BACK',
-            'connectionObservation' => 'IDLE_OBSERVED',
-            'hostAction' => 'NONE',
-            'failureStage' => 'CALLBACK',
-            'cleanupStatus' => 'CONFIRMED',
-            'failureSqlState' => '23000',
-            'failureDriverCode' => 1062,
-        ] + array_slice(self::NO_FAILURE, 4), $this->receipt($attempt));
-        self::assertSame([99], $this->values($contender, $table), 'Only the contender row remains; the earlier write was rolled back.');
+        $state = $failure->errorInfo[0] ?? null;
+        $code = $failure->errorInfo[1] ?? null;
+        if ($isolation === 'READ COMMITTED') {
+            self::assertSame(['23000', 1062], [$state, $code]);
+        }
+        $failureFacts = ['failureSqlState' => $state, 'failureDriverCode' => $code];
+        if ($code === 1062) {
+            self::assertSame('23000', $state);
+            self::assertSame([
+                'ownership' => 'OWNED',
+                'operationOutcome' => 'ROLLED_BACK',
+                'transactionOutcome' => 'ROLLED_BACK',
+                'connectionObservation' => 'IDLE_OBSERVED',
+                'hostAction' => 'NONE',
+                'failureStage' => 'CALLBACK',
+                'cleanupStatus' => 'CONFIRMED',
+            ] + $failureFacts + array_slice(self::NO_FAILURE, 4), $this->receipt($attempt));
+        } else {
+            self::assertSame(['HY000', 1020], [$state, $code], 'The only other engine form of this race.');
+            self::assertSame([
+                'ownership' => 'OWNED',
+                'operationOutcome' => 'UNKNOWN',
+                'transactionOutcome' => 'LOST',
+                'connectionObservation' => 'IDLE_OBSERVED',
+                'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+                'failureStage' => 'CALLBACK',
+                'cleanupStatus' => 'UNCONFIRMED',
+            ] + $failureFacts + ['cleanupFailureStage' => 'CONFIRM_BEFORE_END', 'cleanupSqlState' => null, 'cleanupDriverCode' => null], $this->receipt($attempt));
+        }
+        self::assertSame([99], $this->values($contender, $table), 'Only the contender row remains; the earlier write is gone.');
         self::assertFalse($pdo->inTransaction());
     }
 
