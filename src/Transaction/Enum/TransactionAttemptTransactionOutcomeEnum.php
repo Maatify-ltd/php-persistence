@@ -19,7 +19,7 @@ enum TransactionAttemptTransactionOutcomeEnum: string
     /** The owned transaction was rolled back and the end acknowledged. */
     case RolledBack = 'ROLLED_BACK';
 
-    /** The same session was confirmed without the transaction this attempt ran in. How it ended is unknown. */
+    /** The same session was confirmed without the transaction this attempt ran in. How it ended is unknown, and so is whether earlier Host work survived. */
     case Lost = 'LOST';
 
     /** The transaction may exist or have changed and its state could not be established. */

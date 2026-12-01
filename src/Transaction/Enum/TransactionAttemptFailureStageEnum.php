@@ -28,7 +28,7 @@ enum TransactionAttemptFailureStageEnum: string
     /** Validation of the decision command returned by the callback. */
     case Decision = 'DECISION';
 
-    /** Confirmation of the same active session before the owned end or the savepoint settlement. */
+    /** Confirmation of the same active session before the owned witness release and end, including before the owned rollback after a failure. */
     case ConfirmBeforeEnd = 'CONFIRM_BEFORE_END';
 
     /** Release of the owned witness savepoint before the explicit end. */

@@ -19,7 +19,7 @@ enum TransactionAttemptOperationOutcomeEnum: string
     /** The owned transaction holding the callback work was rolled back and acknowledged. */
     case RolledBack = 'ROLLED_BACK';
 
-    /** The callback work was undone to the operation savepoint and acknowledged; earlier Host work is kept. */
+    /** The callback work was undone to the operation savepoint and acknowledged. It says nothing about the later fate of the Host transaction or of earlier Host work. */
     case LocalUndone = 'LOCAL_UNDONE';
 
     /** The callback ran and its final effect could not be established. */

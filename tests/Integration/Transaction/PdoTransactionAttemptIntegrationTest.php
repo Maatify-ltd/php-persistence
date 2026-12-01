@@ -149,9 +149,10 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
     }
 
     /**
-     * Idempotency race: a rival committed the same key first. The callback's
-     * duplicate-key error escapes unchanged, and the owned transaction is
-     * rolled back and confirmed.
+     * Duplicate key found while writing: a row with the key already existed
+     * when the attempt began. The callback's duplicate-key error escapes
+     * unchanged, and the owned transaction is rolled back and confirmed. The
+     * interleaved check-then-insert race is the next test.
      */
     public function testOwnedCallbackFailureRollsBackAndKeepsTheOriginalThrowable(): void
     {
@@ -183,11 +184,80 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
         self::assertFalse($pdo->inTransaction());
     }
 
+    /**
+     * Idempotency race, deterministic interleaving: the attempt observes the key
+     * absent, an independent session inserts and commits it, and only then does the
+     * attempt insert. The genuine duplicate-key error is the same object the
+     * callback caught, the earlier transactional write is rolled back, the
+     * contender's row is untouched and the callback is not replayed.
+     */
+    public function testOwnedCheckThenInsertRaceKeepsTheOriginalDuplicateKeyThrowable(): void
+    {
+        $contender = $this->connect();
+        $table = $this->createTable($contender);
+        $pdo = $this->connect();
+        $attempt = new PdoTransactionAttempt();
+        $calls = 0;
+        $caught = null;
+
+        $failure = $this->thrownBy(static function () use ($attempt, $pdo, $contender, $table, &$calls, &$caught): void {
+            $attempt->run($pdo, static function () use ($pdo, $contender, $table, &$calls, &$caught): void {
+                ++$calls;
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
+                $check = $pdo->query("SELECT COUNT(*) FROM `$table` WHERE id = 1");
+                self::assertInstanceOf(PDOStatement::class, $check);
+                self::assertSame('0', (string) $check->fetchColumn(), 'The key is observed absent inside the live attempt.');
+                $check->closeCursor();
+
+                $contender->exec("INSERT INTO `$table` (id, v) VALUES (1, 99)");
+
+                try {
+                    $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+                } catch (PDOException $duplicate) {
+                    $caught = $duplicate;
+
+                    throw $duplicate;
+                }
+            });
+        });
+
+        self::assertSame(1, $calls, 'The callback is never replayed.');
+        self::assertInstanceOf(PDOException::class, $caught);
+        self::assertInstanceOf(PDOException::class, $failure);
+        self::assertSame($failure, $caught, 'The exact PDOException the callback caught escapes.');
+        self::assertSame(['23000', 1062], [$failure->errorInfo[0] ?? null, $failure->errorInfo[1] ?? null]);
+        self::assertSame([
+            'ownership' => 'OWNED',
+            'operationOutcome' => 'ROLLED_BACK',
+            'transactionOutcome' => 'ROLLED_BACK',
+            'connectionObservation' => 'IDLE_OBSERVED',
+            'hostAction' => 'NONE',
+            'failureStage' => 'CALLBACK',
+            'cleanupStatus' => 'CONFIRMED',
+            'failureSqlState' => '23000',
+            'failureDriverCode' => 1062,
+        ] + array_slice(self::NO_FAILURE, 4), $this->receipt($attempt));
+        self::assertSame([99], $this->values($contender, $table), 'Only the contender row remains; the earlier write was rolled back.');
+        self::assertFalse($pdo->inTransaction());
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function scopes(): iterable
     {
         yield 'owned' => [true];
         yield 'Host savepoint' => [false];
+    }
+
+    /**
+     * The static contract forbids a callback that returns anything but a command, so the
+     * runtime refusal of such a callback is exercised through this one deliberate disguise.
+     *
+     * @return callable(): TransactionDecisionCommand<null>
+     */
+    private static function disguisedAsCommand(callable $work): callable
+    {
+        /** @var callable(): TransactionDecisionCommand<null> $work */
+        return $work;
     }
 
     /** runWithDecision requires an explicit command: anything else is a failure and nothing is committed. */
@@ -203,11 +273,12 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
         $attempt = new PdoTransactionAttempt();
 
         try {
-            $failure = $this->thrownBy(static fn() => $attempt->runWithDecision($pdo, static function () use ($pdo, $table): bool {
+            $notACommand = static function () use ($pdo, $table): bool {
                 $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
 
                 return true;
-            }));
+            };
+            $failure = $this->thrownBy(static fn() => $attempt->runWithDecision($pdo, self::disguisedAsCommand($notACommand)));
 
             self::assertInstanceOf(TransactionExecutionException::class, $failure);
             self::assertSame([
@@ -537,6 +608,7 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
         yield 'COMMIT not forwarded' => [$commit, 'before', true, 'COMMIT', 'UNKNOWN', 'UNKNOWN', 'UNCONFIRMED'];
         yield 'COMMIT executed, reply lost' => [$commit, 'after', true, 'COMMIT', 'UNKNOWN', 'UNKNOWN', 'UNCONFIRMED'];
         yield 'COMMIT acknowledged, post-check lost' => [$commit, 'after-ack', true, 'CONFIRM_AFTER_END', 'COMMITTED', 'COMMITTED', 'NOT_NEEDED'];
+        yield 'discard ROLLBACK not forwarded' => ['ROLLBACK AND NO CHAIN NO RELEASE', 'before', false, 'ROLLBACK', 'UNKNOWN', 'UNKNOWN', 'UNCONFIRMED'];
         yield 'discard ROLLBACK reply lost' => ['ROLLBACK AND NO CHAIN NO RELEASE', 'after', false, 'ROLLBACK', 'UNKNOWN', 'UNKNOWN', 'UNCONFIRMED'];
         yield 'discard ROLLBACK acknowledged, post-check lost' => ['ROLLBACK AND NO CHAIN NO RELEASE', 'after-ack', false, 'CONFIRM_AFTER_END', 'ROLLED_BACK', 'ROLLED_BACK', 'NOT_NEEDED'];
     }
@@ -722,7 +794,7 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
                 throw $created;
             };
             foreach (['run', 'runWithDecision'] as $mode) {
-                $failure = $this->thrownBy(static fn() => (new PdoTransactionAttempt())->{$mode}($pdo, $callback));
+                $failure = $this->thrownBy(static fn() => (new PdoTransactionAttempt())->{$mode}($pdo, self::disguisedAsCommand($callback)));
                 self::assertSame($created, $failure, $mode);
                 self::assertSame([], $this->driverFrames($failure), $mode);
             }
@@ -794,7 +866,9 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
     /** A destroyed suspended Fiber leaves a conservative receipt, never a success or an idle claim. */
     public function testDestroyedFiberLeavesAConservativeReceipt(): void
     {
-        $pdo = $this->connect();
+        $observer = $this->connect();
+        $pdo = $this->nativeConnection();
+        $session = $this->scalar($pdo, 'SELECT CONNECTION_ID()');
         $attempt = new PdoTransactionAttempt();
         $fiber = new Fiber(static fn() => $attempt->run($pdo, static function (): int {
             Fiber::suspend('inside callback');
@@ -807,6 +881,7 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
         unset($fiber);
         gc_collect_cycles();
 
+        $receipt = $this->receipt($attempt);
         self::assertSame([
             'ownership' => 'OWNED',
             'operationOutcome' => 'UNKNOWN',
@@ -815,9 +890,322 @@ final class PdoTransactionAttemptIntegrationTest extends IntegrationTestCase
             'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
             'failureStage' => 'CALLBACK',
             'cleanupStatus' => 'UNCONFIRMED',
-        ] + array_slice(self::NO_FAILURE, 2), $this->receipt($attempt));
-        // The Host applies the required action.
-        $pdo->exec('ROLLBACK');
+        ] + array_slice(self::NO_FAILURE, 2), $receipt);
+
+        // The receipt forbids further SQL on that PDO, so the fixture follows it: the Host retires
+        // the connection from another session instead of sending a statement on it.
+        $observer->exec('KILL ' . $session);
+        unset($pdo);
+    }
+
+    /**
+     * The callback-failure rollback path never chains a transaction or releases the session either:
+     * the original throwable escapes, the same idle session is confirmed and the setting stays the Host's.
+     */
+    #[DataProvider('completionTypes')]
+    public function testOwnedCallbackFailureRollbackKeepsTheSameIdleSessionUnderEveryCompletionType(int $completionType): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = $this->connect();
+        $session = $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+        $pdo->exec('SET SESSION completion_type = ' . $completionType);
+        $primary = new RuntimeException('callback rejected');
+        $attempt = new PdoTransactionAttempt();
+
+        try {
+            $failure = $this->thrownBy(static fn() => $attempt->run($pdo, static function () use ($pdo, $table, $primary): never {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+
+                throw $primary;
+            }));
+
+            self::assertSame($primary, $failure);
+            self::assertSame([
+                'ownership' => 'OWNED',
+                'operationOutcome' => 'ROLLED_BACK',
+                'transactionOutcome' => 'ROLLED_BACK',
+                'connectionObservation' => 'IDLE_OBSERVED',
+                'hostAction' => 'NONE',
+                'failureStage' => 'CALLBACK',
+                'cleanupStatus' => 'CONFIRMED',
+            ] + array_slice(self::NO_FAILURE, 2), $this->receipt($attempt));
+            self::assertFalse($pdo->inTransaction());
+            self::assertSame($session, $this->scalar($pdo, 'SELECT CONNECTION_ID()'), 'The explicit rollback must not release the session.');
+            self::assertSame([], $this->values($observer, $table));
+            self::assertSame(['NO_CHAIN', 'CHAIN', 'RELEASE'][$completionType], $this->scalar($pdo, 'SELECT @@SESSION.completion_type'));
+        } finally {
+            $pdo->exec('SET SESSION completion_type = 0');
+        }
+    }
+
+    /**
+     * The callback fails and the owned ROLLBACK is acknowledged, then the confirming
+     * check is lost. The first failure stays the callback's, the acknowledged rollback is
+     * kept, the cleanup failure is recorded on its own and nothing is ended twice.
+     */
+    public function testCallbackFailureThenAcknowledgedOwnedRollbackAndLostPostCheck(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $relay = $this->relay('ROLLBACK AND NO CHAIN NO RELEASE', 'after-ack');
+        $pdo = $this->relayed($relay);
+        $primary = new RuntimeException('callback rejected');
+        $attempt = new PdoTransactionAttempt();
+        $calls = 0;
+
+        $failure = $this->thrownBy(static function () use ($attempt, $pdo, $table, $primary, &$calls): void {
+            $attempt->run($pdo, static function () use ($pdo, $table, $primary, &$calls): never {
+                ++$calls;
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+
+                throw $primary;
+            });
+        });
+
+        self::assertSame($primary, $failure, 'The callback failure is the one that escapes.');
+        self::assertSame(1, $calls);
+        $receipt = $this->receipt($attempt);
+        self::assertSame([
+            'ownership' => 'OWNED',
+            'operationOutcome' => 'ROLLED_BACK',
+            'transactionOutcome' => 'ROLLED_BACK',
+            'connectionObservation' => 'UNCONFIRMED',
+            'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+            'failureStage' => 'CALLBACK',
+            'cleanupStatus' => 'UNCONFIRMED',
+            'failureSqlState' => null,
+            'failureDriverCode' => null,
+            'cleanupFailureStage' => 'CONFIRM_AFTER_END',
+            'cleanupSqlState' => 'HY000',
+            'cleanupDriverCode' => $receipt['cleanupDriverCode'],
+        ], $receipt);
+        self::assertContains($receipt['cleanupDriverCode'], [2006, 2013], 'The independent cleanup failure carries its own driver facts.');
+        self::assertSame('SERVER OK FORWARDED', $relay->readLine(12.0));
+        self::assertSame([], $this->values($observer, $table), 'The acknowledged rollback removed the work.');
+    }
+
+    /**
+     * Inside a Host transaction the callback fails and the operation-local undo is
+     * acknowledged, then RELEASE fails with a real engine error while the same session stays
+     * active. The first failure stays the callback's, the acknowledged undo is kept and the
+     * Host resolves its own scope; the attempt does not undo or end anything again.
+     */
+    public function testCallbackFailureThenAcknowledgedLocalUndoAndFailedReleaseOnTheActiveSession(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'RELEASE SAVEPOINT', 'ordering-release-error']);
+        $this->relays[] = $relay;
+        $pdo = $this->relayed($relay);
+        self::assertTrue($pdo->beginTransaction());
+        $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+        $primary = new RuntimeException('operation rejected');
+        $attempt = new PdoTransactionAttempt();
+
+        try {
+            $failure = $this->thrownBy(static fn() => $attempt->run($pdo, static function () use ($pdo, $table, $primary): never {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
+
+                throw $primary;
+            }));
+
+            self::assertSame($primary, $failure);
+            self::assertSame('RELEASE REPLACED AFTER UNDO', $relay->readLine(12.0));
+            $receipt = $this->receipt($attempt);
+            self::assertSame([
+                'ownership' => 'HOST_SAVEPOINT',
+                'operationOutcome' => 'LOCAL_UNDONE',
+                'transactionOutcome' => 'UNKNOWN',
+                'connectionObservation' => 'ACTIVE_OBSERVED',
+                'hostAction' => 'RESOLVE_HOST_SCOPE',
+                'failureStage' => 'CALLBACK',
+                'cleanupStatus' => 'UNCONFIRMED',
+                'failureSqlState' => null,
+                'failureDriverCode' => null,
+                'cleanupFailureStage' => 'RELEASE_SAVEPOINT',
+                'cleanupSqlState' => '42000',
+                'cleanupDriverCode' => 1305,
+            ], $receipt);
+            self::assertTrue($pdo->inTransaction(), 'The attempt never ends the Host transaction.');
+            self::assertSame([10], $this->values($pdo, $table), 'Earlier Host work stays visible to its own session; the receipt keeps the acknowledged undo.');
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+    }
+
+    /**
+     * A normal apply whose RELEASE fails with a real engine error while the Host session stays
+     * active: the work stays where it is, no blind undo follows and the Host resolves its scope.
+     */
+    public function testHostApplyReleaseFailureOnTheActiveSessionSendsNoBlindUndo(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'RELEASE SAVEPOINT', 'ordering-release-error']);
+        $this->relays[] = $relay;
+        $pdo = $this->relayed($relay);
+        self::assertTrue($pdo->beginTransaction());
+        $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+        $attempt = new PdoTransactionAttempt();
+
+        try {
+            $failure = $this->thrownBy(static fn() => $attempt->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
+
+                return TransactionDecisionCommand::apply('applied');
+            }));
+
+            self::assertInstanceOf(PDOException::class, $failure);
+            self::assertSame(1305, $failure->errorInfo[1] ?? null);
+            self::assertSame('RELEASE REPLACED AFTER UNDO', $relay->readLine(12.0));
+            $receipt = $this->receipt($attempt);
+            self::assertSame([
+                'ownership' => 'HOST_SAVEPOINT',
+                'operationOutcome' => 'UNKNOWN',
+                'transactionOutcome' => 'UNKNOWN',
+                'connectionObservation' => 'ACTIVE_OBSERVED',
+                'hostAction' => 'RESOLVE_HOST_SCOPE',
+                'failureStage' => 'RELEASE_SAVEPOINT',
+                'cleanupStatus' => 'UNCONFIRMED',
+                'failureSqlState' => '42000',
+                'failureDriverCode' => 1305,
+                'cleanupFailureStage' => null,
+                'cleanupSqlState' => null,
+                'cleanupDriverCode' => null,
+            ], $receipt);
+            self::assertTrue($pdo->inTransaction());
+            self::assertSame([10, 20], $this->values($pdo, $table), 'No blind undo: the operation work was neither undone nor released by the attempt.');
+        } finally {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
+    }
+
+    /** @return iterable<string, array{bool, bool}> */
+    public static function driverModes(): iterable
+    {
+        yield 'native prepares, buffered' => [false, true];
+        yield 'native prepares, unbuffered' => [false, false];
+        yield 'emulated prepares, buffered' => [true, true];
+        yield 'emulated prepares, unbuffered' => [true, false];
+    }
+
+    /**
+     * Every admitted native/emulated and buffered/unbuffered combination settles real prepared work
+     * on both paths. The callback prepares, executes, fully reads and releases its cursors, the
+     * attributes stay the Host's and the data and receipts are exact.
+     */
+    #[DataProvider('driverModes')]
+    public function testEveryAdmittedDriverModeSettlesPreparedWorkOnBothPaths(bool $emulated, bool $buffered): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = $this->nativeConnection([
+            PDO::ATTR_EMULATE_PREPARES => $emulated,
+            \Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => $buffered,
+        ]);
+        $work = static function (int $id) use ($pdo, $table): int {
+            $insert = $pdo->prepare("INSERT INTO `$table` (id, v) VALUES (?, ?)");
+            $insert->execute([$id, $id * 10]);
+            $read = $pdo->prepare("SELECT v FROM `$table` WHERE id = ?");
+            $read->execute([$id]);
+            $value = $read->fetchColumn();
+            $read->closeCursor();
+
+            return is_numeric($value) ? (int) $value : -1;
+        };
+
+        $owned = new PdoTransactionAttempt();
+        self::assertSame(10, $owned->run($pdo, static fn(): int => $work(1)));
+        self::assertSame(self::OWNED_COMMITTED, $this->receipt($owned));
+
+        $ownedDiscard = new PdoTransactionAttempt();
+        self::assertSame('discarded', $ownedDiscard->runWithDecision($pdo, static function () use ($work): TransactionDecisionCommand {
+            $work(2);
+
+            return TransactionDecisionCommand::discard('discarded');
+        }));
+        self::assertSame(array_replace(self::OWNED_COMMITTED, ['operationOutcome' => 'ROLLED_BACK', 'transactionOutcome' => 'ROLLED_BACK']), $this->receipt($ownedDiscard));
+
+        self::assertTrue($pdo->beginTransaction());
+        $pdo->exec("INSERT INTO `$table` (id, v) VALUES (9, 90)");
+        $hostApply = new PdoTransactionAttempt();
+        self::assertSame(30, $hostApply->run($pdo, static fn(): int => $work(3)));
+        $hostDiscard = new PdoTransactionAttempt();
+        self::assertSame('undone', $hostDiscard->runWithDecision($pdo, static function () use ($work): TransactionDecisionCommand {
+            $work(4);
+
+            return TransactionDecisionCommand::discard('undone');
+        }));
+        $hostReceipt = [
+            'ownership' => 'HOST_SAVEPOINT',
+            'operationOutcome' => 'PENDING_HOST',
+            'transactionOutcome' => 'NOT_OWNED_PENDING',
+            'connectionObservation' => 'ACTIVE_OBSERVED',
+            'hostAction' => 'NONE',
+        ] + self::NO_FAILURE;
+        self::assertSame($hostReceipt, $this->receipt($hostApply));
+        self::assertSame(array_replace($hostReceipt, ['operationOutcome' => 'LOCAL_UNDONE']), $this->receipt($hostDiscard));
+        self::assertTrue($pdo->commit());
+
+        self::assertSame([10, 30, 90], $this->values($observer, $table), 'Committed, discarded and undone work are exactly the expected rows.');
+        self::assertSame($emulated, (bool) $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES), 'The Host attribute is unchanged.');
+        self::assertSame($buffered, (bool) $pdo->getAttribute(\Pdo\Mysql::ATTR_USE_BUFFERED_QUERY), 'The Host attribute is unchanged.');
+    }
+
+    /**
+     * A callback that leaves an unbuffered cursor open breaks the Host contract: the library is
+     * not a cursor manager. The attempt cannot confirm its session, so it never returns normally,
+     * never commits and sends no blind end; the driver error escapes unchanged.
+     */
+    public function testAnOpenUnbufferedCursorIsNeverSettledAsSuccess(): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $observer->exec("INSERT INTO `$table` (id, v) VALUES (1, 10), (2, 20)");
+        $pdo = $this->nativeConnection([\Pdo\Mysql::ATTR_USE_BUFFERED_QUERY => false]);
+        $session = $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+        $attempt = new PdoTransactionAttempt();
+        $cursor = null;
+        $returned = false;
+
+        try {
+            $failure = $this->thrownBy(static function () use ($attempt, $pdo, $table, &$cursor, &$returned): void {
+                $attempt->run($pdo, static function () use ($pdo, $table, &$cursor): void {
+                    $pdo->exec("INSERT INTO `$table` (id, v) VALUES (3, 30)");
+                    $cursor = $pdo->query("SELECT id FROM `$table` ORDER BY id");
+                    self::assertInstanceOf(PDOStatement::class, $cursor);
+                    $cursor->fetch();
+                });
+                $returned = true;
+            });
+
+            self::assertFalse($returned, 'The attempt never returns normally over an open cursor.');
+            self::assertInstanceOf(PDOException::class, $failure);
+            self::assertSame(2014, $failure->errorInfo[1] ?? null, 'The driver refuses the next statement while the cursor is open.');
+            self::assertSame([
+                'ownership' => 'OWNED',
+                'operationOutcome' => 'UNKNOWN',
+                'transactionOutcome' => 'UNKNOWN',
+                'connectionObservation' => 'UNCONFIRMED',
+                'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+                'failureStage' => 'CONFIRM_BEFORE_END',
+                'cleanupStatus' => 'UNCONFIRMED',
+                'failureSqlState' => 'HY000',
+                'failureDriverCode' => 2014,
+                'cleanupFailureStage' => null,
+                'cleanupSqlState' => null,
+                'cleanupDriverCode' => null,
+            ], $this->receipt($attempt), 'No end statement was authorized: nothing is claimed committed or rolled back.');
+            self::assertSame([10, 20], $this->values($observer, $table), 'Nothing was committed over the open cursor.');
+        } finally {
+            $observer->exec('KILL ' . $session);
+            unset($cursor, $pdo);
+        }
     }
 
     /** @return array<string, mixed> */

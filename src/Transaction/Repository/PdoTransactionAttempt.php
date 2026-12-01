@@ -30,8 +30,8 @@ use Throwable;
  * provides serialized use for this call only. In the owned path it attests
  * that no next-transaction setting or other pending session effect is
  * present. Every database effect to be settled is transactional. The callback
- * runs no DDL or other implicit commit, never ends or touches the
- * transaction or the attempt's savepoints, does not continue after
+ * runs no DDL or other implicit commit, never ends the transaction or
+ * touches the attempt's savepoints, does not continue after
  * swallowing a transaction loss, and leaves no open cursor. These conditions
  * are the Host's obligations; this class does not enforce them against a
  * Host that breaks them.
@@ -67,6 +67,9 @@ final class PdoTransactionAttempt
      * was observed and the Host resolves its own transaction scope;
      * STOP_AND_RECONCILE_CONNECTION means no further SQL on that PDO until the
      * Host reconciles or retires it. Never replay the work automatically.
+     * Earlier Host work is never promised to survive an uncertain failure: a
+     * lost transaction says nothing about how it ended, and an end whose reply
+     * was lost is never followed by a second or blind end.
      *
      * @template TResult
      *
@@ -106,8 +109,12 @@ final class PdoTransactionAttempt
      *
      * Lifecycle, exception and Host action rules are those of run().
      *
+     * @template TPayload
+     *
      * @param PDO $pdo The Host's connection. The Host keeps ownership and serializes its use during this call.
-     * @param callable(): mixed $callback The transactional work. It must return a TransactionDecisionCommand; any other value is a failure.
+     * @param callable(): TransactionDecisionCommand<TPayload> $callback The transactional work. It must return a TransactionDecisionCommand; any other value is a failure.
+     *
+     * @return TPayload The command payload, unchanged.
      *
      * @throws LogicException When this attempt already started. No I/O is made and the receipt is not replaced.
      * @throws InvalidTransactionConfigurationException When the PDO or its observed state is ineligible.

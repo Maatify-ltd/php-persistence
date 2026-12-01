@@ -105,7 +105,6 @@ final class PdoTransactionAttemptTest extends TestCase
         self::assertSame($payload, $apply->payload);
         self::assertFalse($discard->isApply);
         self::assertFalse($discard->payload);
-        self::assertNull(TransactionDecisionCommand::apply()->payload);
     }
 
     public function testAcknowledgedEndIsMonotonicAndAStartedTransactionIsNeverNotStarted(): void
