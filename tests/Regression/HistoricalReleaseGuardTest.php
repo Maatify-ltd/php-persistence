@@ -10,10 +10,9 @@ use PHPUnit\Framework\TestCase;
 /**
  * The historical archive check guard (CI Workflow Standard §2.5) fails before
  * the verifier runs unless the separate checkout is the exact tag at its
- * qualified SHA, unmodified. The PHP floor check rejects every patch below the
- * pinned Composer Package Standard §15.1.1 floor. Fixtures are test-owned Git
- * repositories; no network, live release document or local release tag of
- * this repository is used.
+ * qualified SHA, unmodified. The interpreter security gate has its own test
+ * (PhpSecurityGateTest). Fixtures are test-owned Git repositories; no network,
+ * live release document or local release tag of this repository is used.
  */
 final class HistoricalReleaseGuardTest extends TestCase
 {
@@ -79,17 +78,17 @@ final class HistoricalReleaseGuardTest extends TestCase
     /** @return iterable<string, array{string, bool, string}> */
     public static function gitFailures(): iterable
     {
-        // Each Git producer fails alone, with a valid tag and HEAD; empty output must never pass.
+        // Each Git producer fails alone, with a valid tag and HEAD. The flag prints the real, complete output first, so a failing exit status is never accepted for plausible output.
         yield 'work tree root query fails' => ['rev-parse --show-toplevel', false, 'cannot determine the Git work tree root'];
         yield 'checked-out commit query fails' => ['rev-parse --verify HEAD^{commit}', false, 'cannot resolve the checked-out commit'];
         yield 'status fails with empty output' => ['status --porcelain', false, 'cannot read the checkout status'];
         yield 'tree listing fails with empty output' => ['ls-tree -r -z', false, 'cannot list the qualified tree'];
-        yield 'tree listing fails after partial output' => ['ls-tree -r -z', true, 'cannot list the qualified tree'];
+        yield 'tree listing prints the full listing then fails' => ['ls-tree -r -z', true, 'cannot list the qualified tree'];
         yield 'blob hashing fails' => ['hash-object --no-filters', false, 'cannot hash'];
     }
 
     #[DataProvider('gitFailures')]
-    public function testFailedGitCommandFailsBeforeTheVerifier(string $command, bool $afterOutput, string $reason): void
+    public function testFailedGitCommandFailsBeforeTheVerifier(string $command, bool $fullOutputFirst, string $reason): void
     {
         [$checkout, $qualified] = $this->publishedCheckout();
         $bin = $this->workspace . '/bin';
@@ -98,7 +97,7 @@ final class HistoricalReleaseGuardTest extends TestCase
             #!/bin/sh
             case " $* " in
               *" $GUARD_TEST_FAIL "*)
-                if [ "$GUARD_TEST_AFTER_OUTPUT" = 1 ]; then "$GUARD_TEST_REAL_GIT" "$@"; fi
+                if [ "$GUARD_TEST_FULL_OUTPUT_FIRST" = 1 ]; then "$GUARD_TEST_REAL_GIT" "$@"; fi
                 echo 'injected Git failure' >&2
                 exit 128 ;;
             esac
@@ -112,7 +111,7 @@ final class HistoricalReleaseGuardTest extends TestCase
             'PATH' => $bin . ':' . getenv('PATH'),
             'GUARD_TEST_REAL_GIT' => $realGit,
             'GUARD_TEST_FAIL' => $command,
-            'GUARD_TEST_AFTER_OUTPUT' => $afterOutput ? '1' : '0',
+            'GUARD_TEST_FULL_OUTPUT_FIRST' => $fullOutputFirst ? '1' : '0',
         ]);
 
         self::assertSame(1, $status, $errors);
@@ -159,42 +158,6 @@ final class HistoricalReleaseGuardTest extends TestCase
 
         self::assertSame(2, $status);
         self::assertFileDoesNotExist($this->marker());
-    }
-
-    /** @return iterable<string, array{string, string, string, int}> */
-    public static function floorCases(): iterable
-    {
-        yield '8.4 below the floor' => ['8.4', '8.4.27', '80427', 1];
-        yield '8.4 at the floor' => ['8.4', '8.4.28', '80428', 0];
-        yield '8.5 below the floor' => ['8.5', '8.5.12', '80512', 1];
-        yield '8.5 at the floor' => ['8.5', '8.5.13', '80513', 0];
-        yield '8.6 without a canonical floor' => ['8.6', '8.6.0', '80600', 0];
-        yield 'another minor than requested' => ['8.4', '8.5.13', '80513', 1];
-        yield 'prerelease' => ['8.4', '8.4.28-dev', '80428', 1];
-        yield 'invalid version id' => ['8.4', '8.4.30', '8043', 1];
-    }
-
-    #[DataProvider('floorCases')]
-    public function testSetupActionFloorCheckFollowsTheComposerStandard(string $minor, string $version, string $versionId, int $expected): void
-    {
-        [$status, $output, $errors] = self::process(['bash', self::root() . '/.github/actions/setup-php-composer/check-php-floor.sh', $minor, $version, $versionId]);
-
-        self::assertSame($expected, $status, $errors);
-        if ($minor === '8.6') {
-            self::assertStringContainsString('has no canonical security patch floor', $output, 'no numeric floor is reported as passed');
-            self::assertStringNotContainsString('meets the security patch floor', $output);
-        }
-    }
-
-    public function testFloorCheckMatchesThePinnedComposerStandard(): void
-    {
-        $standard = (string) file_get_contents(self::root() . '/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md');
-        $check = (string) file_get_contents(self::root() . '/.github/actions/setup-php-composer/check-php-floor.sh');
-
-        self::assertStringContainsString('| 8.4 | 8.4.28 | 8.4.0 through 8.4.27 |', $standard);
-        self::assertStringContainsString('| 8.5 | 8.5.13 | 8.5.0 through 8.5.12 |', $standard);
-        self::assertStringContainsString('8.4) floor=80428 ;;', $check);
-        self::assertStringContainsString('8.5) floor=80513 ;;', $check);
     }
 
     /**

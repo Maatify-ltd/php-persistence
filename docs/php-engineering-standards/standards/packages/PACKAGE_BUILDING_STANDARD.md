@@ -5,7 +5,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-package-building`
-- **Standard Version:** `7.1.0`
+- **Standard Version:** `7.1.1`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This Standard defines the architecture and runtime contract for reusable Maatify Composer packages.
@@ -25,7 +25,7 @@ Every package must be:
 
 ### PHP Compatibility Baseline
 
-New Packages and applicable Base Artifacts MUST follow the PHP support, Composer eligibility, and security floor rules in [Composer Package Standard §15.1](COMPOSER_PACKAGE_STANDARD.md#151-php-constraint). An already published Package MUST retain its declared compatibility contract until raising the minimum PHP version is permitted by its compatibility/versioning policy.
+New Packages and applicable Base Artifacts MUST follow technical Composer PHP compatibility in [Composer Package Standard §15.1](COMPOSER_PACKAGE_STANDARD.md#151-php-constraint), runtime security patch floors in [PHP Runtime Security Standard](../php/PHP_RUNTIME_SECURITY_STANDARD.md), and CI qualification in [CI Workflow Standard §7.1](CI_WORKFLOW_STANDARD.md#71-php-security-patch-floor-verification). An already published Package MUST retain its declared compatibility contract until raising the minimum PHP version is permitted by its compatibility/versioning policy.
 
 ### Persistence Conditional Applicability
 
@@ -1314,6 +1314,11 @@ When this pattern applies, the domain contract may define a stable `field_key`, 
 The Host owns the meaning and administration of `field_key`, including editor configuration, sanitization, rendering, and fallback, unless the Package's own domain explicitly owns those semantics. The Package MUST NOT create a Field Definition Registry solely because it stores a `field_key`; the Registry rule in Section 24 still applies.
 
 ## Version History
+
+### `7.1.1`
+
+- Issue #229 (`DEC-064`): update §1 `PHP Compatibility Baseline` cross-references to distinguish technical Composer eligibility (`COMPOSER_PACKAGE_STANDARD.md §15.1`), runtime security floors (`PHP_RUNTIME_SECURITY_STANDARD.md`), and CI qualification (`CI_WORKFLOW_STANDARD.md §7.1`). `CLARIFICATION / NO_CONTRACT_CHANGE` (Patch class).
+- Owner-approved transition (`#issuecomment-7295467573`) protecting adopted `7.1.0` (exact baseline blob `be526238d2cb1dce84d9bef0137327c93be94eaf` treated conservatively as used per Owner direction, without fabricating an unverified Frozen Baseline record): `7.1.0` → `7.1.1`.
 
 ### `7.1.0`
 

@@ -1,0 +1,8 @@
+# Official branch security evidence for a PHP minor that has no canonical numeric floor in the pinned
+# PHP Runtime Security Standard §2 (CI Workflow Standard §7.1). A record never creates or overrides a
+# floor: a minor that has a floor must not appear here. A record is bound to the pinned policy and is
+# re-verified whenever the policy is upgraded. Fields, separated by one TAB:
+#   minor  PHP_VERSION_ID_verified_from  verified_from_version  policy  official_sources
+# The record covers the patch it names and every later patch of the same branch. The verification
+# behind it is described in docs/decisions/DEC-043-standards-upgrade-to-028ae94.md.
+8.6	80600	8.6.0	std-php-runtime-security 1.0.0	https://www.php.net/releases/index.php?json&version=8.6 https://www.php.net/ChangeLog-8.php#8.6.0 https://www.php.net/supported-versions.php

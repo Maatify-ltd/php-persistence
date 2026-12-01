@@ -8,7 +8,7 @@
 - **Scope / Concern:** The timing of standards adoption, shared Ordering and Pagination ownership, and the transition from `maatify/persistence` to `maatify/php-persistence`.
 - **Supersedes:** [DEC-006](./DEC-006-successor-intent-and-standards-ownership-boundary.md)
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Package Building Standard §11](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#11-shared-ordering-and-pagination-utilities) governs normative ownership and eligible consumption. [DEC-042](./DEC-042-standards-upgrade-to-18dec6d.md) records the current local pin; [DEC-029](./DEC-029-selective-pinned-standards-upgrade.md) recorded the pin in force when this decision was made.
+- **Canonical Contract / Current Owner:** [Package Building Standard §11](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#11-shared-ordering-and-pagination-utilities) governs normative ownership and eligible consumption. [DEC-043](./DEC-043-standards-upgrade-to-028ae94.md) records the current local pin; [DEC-029](./DEC-029-selective-pinned-standards-upgrade.md) recorded the pin in force when this decision was made.
 
 ## Context
 

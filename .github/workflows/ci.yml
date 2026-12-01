@@ -65,7 +65,7 @@ jobs:
       - name: Verify Composer PHP constraint boundaries
         run: composer verify:php-constraint
       - name: Resolve dependencies (no committed lock file)
-        run: composer update --prefer-stable --no-progress
+        run: bash scripts/resolve-dependencies.sh latest
       - name: Platform requirements (nothing ignored)
         run: composer check-platform-reqs
       - name: Strict PSR-4 autoload
@@ -104,11 +104,7 @@ jobs:
           DEPENDENCIES: ${{ matrix.dependencies }}
         run: |
           set -euo pipefail
-          if [ "$DEPENDENCIES" = "lowest" ]; then
-            composer update --prefer-lowest --prefer-stable --no-progress
-          else
-            composer update --prefer-stable --no-progress
-          fi
+          bash scripts/resolve-dependencies.sh "$DEPENDENCIES"
           composer show --direct
       - name: Platform requirements (nothing ignored)
         run: composer check-platform-reqs
@@ -164,7 +160,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
       - name: Resolve dependencies
-        run: composer update --prefer-stable --no-progress
+        run: bash scripts/resolve-dependencies.sh latest
       - name: Integration suite on ${{ matrix.cell }} (two fresh lifecycles, two suite passes each)
         env:
           PP_DB_CELL: ${{ matrix.cell }}
@@ -199,7 +195,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
       - name: Resolve dependencies
-        run: composer update --prefer-stable --no-progress
+        run: bash scripts/resolve-dependencies.sh latest
       - name: Smoke-execute examples/ against a real disposable database (reuses the Integration Compose definition)
         env:
           PP_DB_CELL: ${{ matrix.cell }}
@@ -297,7 +293,7 @@ jobs:
       - uses: ./.github/actions/setup-php-composer
         with:
           php-version: "8.5"
-      - run: composer update --prefer-stable --no-progress
+      - run: bash scripts/resolve-dependencies.sh latest
       - name: Integration suite on the exploratory cell
         env:
           PP_DB_CELL: mysql-26.10.0

@@ -3,7 +3,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-ci-workflow`
-- **Standard Version:** `9.0.0`
+- **Standard Version:** `10.0.0`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This document outlines the standard CI workflow architecture for reusable Composer artifacts in the Maatify ecosystem. It applies to standalone Composer packages and to an extractable Base Module Artifact Root when the check or service verifies that artifact as a reusable Package. It ensures a consistent, high-quality testing and static analysis baseline without coupling repository-specific values to this Standard.
@@ -353,18 +353,18 @@ A repository MAY run a separate compatibility job with an older Composer release
 
 ## 6. Dependency Compatibility
 
-Reusable libraries MUST validate both ends of their declared dependency constraints.
+Reusable libraries—including those that track `composer.lock`—MUST validate both ends of their declared dependency constraints with applicable behavioral, static, and test verification on the resolved graphs (not resolution alone).
 
 ### Latest-compatible dependencies
-A normal compatible dependency-resolution job MUST be executed.
+A normal compatible dependency-resolution job MUST be executed against the **effective actual PHP platform** for each applicable PHP minor in the matrix (so `config.platform.php` does not mask newer compatible dependencies within the same minor or across minors; for example, unsetting `platform.php` in an ephemeral CI workspace is one permitted mechanism), followed by the applicable static and test verification on that resolved graph (retaining existing matrix/test coverage without imposing redundant universal job expansion). For a repository that tracks `composer.lock`, this resolution and verification MUST run in an isolated/disposable workspace so the tracked `composer.lock` is never modified, alongside the tracked-lock `composer install` and real platform verification under §5.
 
 ### Lowest-supported dependencies
-On the minimum supported PHP version, CI MUST run an appropriate resolution such as:
+On the minimum supported PHP version, CI MUST run an appropriate resolution against the package's declared technical minimum platform (for example in a disposable workspace when `composer.lock` is tracked) such as:
 ```bash
 composer update --prefer-lowest --prefer-stable --no-interaction --prefer-dist --no-progress
 ```
-Then run the relevant static and test checks.
-Note that `composer update --prefer-lowest --prefer-stable` tests the lowest resolved bounds but does not guarantee compatibility with every version within the range. The lowest-dependency job MUST NOT silently pass through `continue-on-error`, `allow-failure`, or `|| true`. If a package cannot support its declared lower bounds, the dependency constraint MUST be corrected.
+Then run the relevant static and test checks on that resolved graph.
+Note that `composer update --prefer-lowest --prefer-stable` tests the lowest resolved bounds but does not guarantee compatibility with every version within the range, and Composer dependency resolution alone is not behavioral compatibility evidence; applicable static analysis and test suites MUST pass on both the lowest-resolved and latest-resolved graphs. The lowest-dependency job MUST NOT silently pass through `continue-on-error`, `allow-failure`, or `|| true`. If a package cannot support its declared lower bounds, the dependency constraint MUST be corrected.
 
 ## 7. PHP Version Compatibility
 
@@ -388,19 +388,19 @@ Rules:
 
 ### 7.1 PHP Security Patch Floor Verification
 
-The per-minor PHP security patch floors are owned exclusively by [COMPOSER_PACKAGE_STANDARD.md §15.1.1](COMPOSER_PACKAGE_STANDARD.md#1511-php-security-patch-floors). This Standard owns only their CI verification and MUST NOT restate or redefine them. This section concerns PHP interpreter version eligibility only; it does not impose Host, SAPI, server, or `php.ini` configuration.
+The per-minor PHP security patch floors, EOL/prerelease exclusions, and security-policy freshness rules are owned exclusively by [PHP_RUNTIME_SECURITY_STANDARD.md](../php/PHP_RUNTIME_SECURITY_STANDARD.md). This Standard owns only their CI verification and MUST NOT restate or redefine them. This section concerns PHP interpreter version eligibility only; it does not impose Host, SAPI, server, or `php.ini` configuration.
 
 Rules:
 
-* For every claimed supported PHP minor that has a floor, every CI job that executes the package on that minor MUST verify, after PHP setup and before running package checks, the actual installed interpreter patch (for example from `PHP_VERSION_ID`) against that minor's floor, and MUST fail closed when it is lower or cannot be determined.
-* A job used to qualify a supported Stable PHP minor MUST verify the actual interpreter is a Stable patch. A PHP Alpha, Beta, or RC run may provide exploratory evidence.
-* The actual installed patch MUST be recorded in the job output. A matrix label, a `php-version` setup input such as `8.4`, or the job name is not evidence of the installed patch.
-* A passing test suite on an interpreter below its minor's floor MUST NOT count as verification of that minor and MUST NOT be accepted as package acceptance.
-* CI MUST run `composer validate --strict` and `composer check-platform-reqs` under §5. Platform verification MUST NOT rely on `config.platform.php`, `--ignore-platform-reqs`, or any other emulated or ignored platform setting as evidence of the real interpreter.
-* For a package governed by COMPOSER_PACKAGE_STANDARD.md §15.1.1, CI MUST include a deterministic constraint-boundary verification of its declared `require.php`, using Composer's own constraint semantics, with a local invocation under §2.1. For each admitted minor with a canonical floor, it MUST prove acceptance at the floor and rejection immediately below it. Where forward eligibility is declared, it MUST prove that Composer accepts a representative forward version within the declared range and rejects versions beyond the declared compatibility boundary. A simulated future version provides constraint evidence only.
-* Negative boundary cases MUST be proven by simulating the version through the constraint parser or an equivalent non-executing mechanism. CI MUST NOT require running, installing, or provisioning an interpreter below a floor to prove rejection.
-* For an admitted Stable minor without a canonical floor, before any subsequent package release admitting it or claiming it as supported, verify the actual interpreter version against official security evidence under Composer §15.1.1 and run the applicable matrix under §7. Record the interpreter version, official evidence, and successful compatibility results. Fail qualification if the security evidence or required compatibility coverage is missing. Existing published compatibility remains governed by its own release boundary.
-* A change to a §15.1.1 floor takes effect for CI only through a revision of the Standards; a repository MUST NOT lower or waive a floor through workflow configuration.
+* In every applicable package-qualifying lane (whether on a claimed supported minor or a forward-eligible minor), CI MUST verify the actual installed interpreter after PHP setup and **before** executing package checks, failing closed if it is below the canonical floor for its minor in `PHP_RUNTIME_SECURITY_STANDARD.md`, on an EOL branch, or cannot be determined.
+* For an admitted Stable minor without a canonical numeric floor in `PHP_RUNTIME_SECURITY_STANDARD.md`, every applicable qualifying lane MUST verify the actual Stable patch against applicable official `php.net` branch-specific security evidence **before** executing package checks (and before any subsequent release admitting it or support claim), and record the interpreter version, official evidence, and compatibility results; fail qualification if security evidence or required compatibility coverage is missing.
+* A lane used to qualify a supported Stable PHP minor MUST verify the actual interpreter is a Stable patch. Explicitly non-qualifying exploratory prerelease runs (Alpha, Beta, RC, Dev) and central tooling/governance validation lanes are preserved and are not forced into package release qualification.
+* The actual installed patch, the canonical security floor or official branch security basis (and `std-php-runtime-security` snapshot) qualified against, and the gate outcome MUST be recorded in the job output. A matrix label, a `php-version` setup input such as `8.4`, or the job name is not evidence of the installed patch.
+* A passing test suite on an interpreter below its minor's floor, on an EOL branch, or lacking required official security evidence MUST NOT count as verification of that minor and MUST NOT be accepted as package acceptance.
+* CI MUST run `composer validate --strict` and `composer check-platform-reqs` under §5 against the effective actual PHP platform. Platform verification MUST NOT rely on `config.platform.php`, `--ignore-platform-reqs`, or any other emulated or ignored platform setting as evidence of the real interpreter.
+* CI MUST include a deterministic, non-executing Composer technical boundary check of the package's declared `require.php` using Composer's own constraint semantics, proving that Composer accepts the declared technical minimum/supported minors (including any justified disjoint technical boundaries and any declared forward range) and rejects versions below the declared technical minimum or outside the declared compatibility boundary. Security policy does not itself mandate rejection of below-security-floor versions by `require.php`, and CI MUST NOT require running, installing, or provisioning an interpreter below a floor to prove rejection.
+* Before Release Qualification, Owner Release Authorization, and Publication, the repository MUST satisfy the Security Policy Freshness obligation in `PHP_RUNTIME_SECURITY_STANDARD.md` §4 (reconciling its pinned `std-php-runtime-security` against an exact current approved canonical snapshot, and re-evaluating if the canonical security policy changes before Publication). Historical release qualification evidence remains immutable.
+* A change to a `PHP_RUNTIME_SECURITY_STANDARD.md` floor takes effect for CI via a reviewed Standards Upgrade; a repository MUST NOT lower or waive a floor through workflow configuration.
 
 ## 8. Mandatory Baseline Quality Checks
 
@@ -650,10 +650,10 @@ Any applicable reusable Composer artifact in the Maatify ecosystem MUST verify t
 * [ ] minimum supported PHP is tested
 * [ ] latest supported PHP is tested
 * [ ] every currently released PHP minor covered by the declared constraint is tested or has an explicit documented architectural exception
-* [ ] every job on a PHP minor that has a floor verifies and records the actual installed PHP patch and fails closed below that floor, without relying on matrix labels or setup inputs
-* [ ] for a package governed by Composer §15.1.1, a deterministic constraint-boundary check proves each applicable floor accepted and the patch below it rejected, and checks any declared forward range without executing a vulnerable interpreter
-* [ ] every job qualifying a supported Stable PHP minor verifies that the actual interpreter is a Stable patch
-* [ ] before a subsequent release admits a Stable PHP minor without a canonical floor, or the package claims support for it, qualification records the actual interpreter version, applicable official PHP security evidence, and successful compatibility checks under §7.1
+* [ ] every applicable package-qualifying lane verifies and records the actual installed PHP patch, security-policy snapshot/basis, and fails closed below its minor's floor, on EOL branches, or when floorless official `php.net` branch security evidence is missing, before executing package checks and without relying on matrix labels or setup inputs
+* [ ] a deterministic, non-executing Composer technical boundary check proves `require.php` accepts declared technical bounds (including any justified disjoint technical boundaries and any forward range) and rejects versions below the declared technical minimum or outside the compatibility boundary, without requiring `require.php` to reject security patches or executing a vulnerable interpreter
+* [ ] every lane qualifying a supported Stable PHP minor verifies that the actual interpreter is a Stable patch (preserving non-qualifying exploratory prereleases and central tooling lanes)
+* [ ] both lowest-resolved and latest-resolved dependency graphs pass applicable static/test verification (preserving tracked-lock immutability via isolated resolution when `composer.lock` is tracked), and release qualification satisfies security-policy freshness under `PHP_RUNTIME_SECURITY_STANDARD.md` §4
 * [ ] workflow files pass linting when workflows exist
 * [ ] every externally sourced GitHub Action and external reusable workflow is pinned to an immutable full commit SHA
 * [ ] downloaded CI tools and validators use a documented integrity-verifiable installation policy where downloaded tools exist
@@ -674,6 +674,11 @@ Any applicable reusable Composer artifact in the Maatify ecosystem MUST verify t
 * [ ] an already-published exact version is never retagged or silently replaced as a content correction
 
 ## 20. Version History
+
+### `10.0.0`
+
+- Issue #229 (`DEC-064`): decouple CI security qualification from `require.php` security rejections. Reference [PHP Runtime Security Standard](../php/PHP_RUNTIME_SECURITY_STANDARD.md) (`std-php-runtime-security`) as the exclusive canonical owner of per-minor security patch floors in §7.1; require latest-compatible dependency jobs on all applicable PHP minors to resolve against the effective actual PHP platform while preserving §6 lowest/latest coverage for all reusable libraries (including tracked-lock libraries via isolated resolution without modifying tracked `composer.lock`); and bind release qualification/authorization/publication to the security-policy freshness contract in `PHP_RUNTIME_SECURITY_STANDARD.md` §4. `NORMATIVE / BREAKING_CONTRACT_CHANGE` (Major class).
+- Owner-approved transition (`#issuecomment-7295467573`) protecting adopted `9.0.0` (exact baseline blob `9544d35b016432594fc6a48301cc27f99c9e4232` treated conservatively as used per Owner direction, without fabricating an unverified Frozen Baseline record): `9.0.0` → `10.0.0`.
 
 ### `9.0.0`
 
