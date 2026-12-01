@@ -13,6 +13,33 @@ use PHPUnit\Framework\TestCase;
 final class ComposerManifestTest extends TestCase
 {
     /**
+     * The manifest as committed at HEAD, independent of the working tree that a CI lane may rewrite.
+     *
+     * @return array<string, mixed>
+     */
+    public static function committedManifest(): array
+    {
+        $process = proc_open(['git', '-C', dirname(__DIR__, 2), 'show', 'HEAD:composer.json'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        $json = (string) stream_get_contents($pipes[1]);
+        stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        self::assertSame(0, proc_close($process), 'the committed composer.json is readable from Git');
+
+        try {
+            $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $exception) {
+            self::fail('The committed composer.json is not valid JSON: ' . $exception->getMessage());
+        }
+
+        self::assertIsArray($data);
+
+        /** @var array<string, mixed> $data */
+        return $data;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private static function manifest(): array
@@ -66,7 +93,7 @@ final class ComposerManifestTest extends TestCase
         $require = $manifest['require'];
 
         self::assertIsArray($require);
-        self::assertSame('>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0', $require['php']);
+        self::assertSame('^8.4', $require['php']);
         self::assertSame('*', $require['ext-pdo']);
         self::assertSame('*', $require['ext-pdo_mysql']);
         self::assertArrayHasKey('maatify/exceptions', $require);
@@ -99,7 +126,12 @@ final class ComposerManifestTest extends TestCase
         self::assertIsArray($config);
         self::assertTrue($config['sort-packages']);
         self::assertTrue($config['optimize-autoloader']);
-        self::assertSame(['php' => '8.4.27'], $config['platform']);
+        // The latest-graph CI lane unsets config.platform.php in its disposable workspace
+        // (scripts/resolve-dependencies.sh), so the declared platform is proven on the committed manifest.
+        $committed = self::committedManifest();
+        $committedConfig = $committed['config'] ?? null;
+        self::assertIsArray($committedConfig);
+        self::assertSame(['php' => '8.4.0'], $committedConfig['platform'] ?? null);
         self::assertArrayNotHasKey('secure-http', $config);
         self::assertArrayNotHasKey('allow-plugins', $config);
 

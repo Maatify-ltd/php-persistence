@@ -65,7 +65,7 @@ jobs:
       - name: Verify Composer PHP constraint boundaries
         run: composer verify:php-constraint
       - name: Resolve dependencies (no committed lock file)
-        run: composer update --prefer-stable --no-progress
+        run: bash scripts/resolve-dependencies.sh latest
       - name: Platform requirements (nothing ignored)
         run: composer check-platform-reqs
       - name: Strict PSR-4 autoload
@@ -104,11 +104,7 @@ jobs:
           DEPENDENCIES: ${{ matrix.dependencies }}
         run: |
           set -euo pipefail
-          if [ "$DEPENDENCIES" = "lowest" ]; then
-            composer update --prefer-lowest --prefer-stable --no-progress
-          else
-            composer update --prefer-stable --no-progress
-          fi
+          bash scripts/resolve-dependencies.sh "$DEPENDENCIES"
           composer show --direct
       - name: Platform requirements (nothing ignored)
         run: composer check-platform-reqs
@@ -164,7 +160,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
       - name: Resolve dependencies
-        run: composer update --prefer-stable --no-progress
+        run: bash scripts/resolve-dependencies.sh latest
       - name: Integration suite on ${{ matrix.cell }} (two fresh lifecycles, two suite passes each)
         env:
           PP_DB_CELL: ${{ matrix.cell }}
@@ -199,7 +195,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
       - name: Resolve dependencies
-        run: composer update --prefer-stable --no-progress
+        run: bash scripts/resolve-dependencies.sh latest
       - name: Smoke-execute examples/ against a real disposable database (reuses the Integration Compose definition)
         env:
           PP_DB_CELL: ${{ matrix.cell }}
@@ -248,21 +244,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # The current checkout supplies the PHP setup with the pinned security floors and the reference guard.
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-php-composer
+        with:
+          php-version: "8.4"
+      # Historical archive checks: each published tag runs its own tagged verifier after the guard.
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           ref: refs/tags/v1.0.0
-      - uses: ./.github/actions/setup-php-composer
-        with:
-          php-version: "8.4"
+          path: published-1.0.0
       - name: Verify the published Stable 1.0.0 archive with its tagged verifier
         env:
           ARTIFACT_SHA: c6aeab8863aa34a43387d0698c42e50841cfa263
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"
-          composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"
+          bash scripts/historical-release-guard.sh --checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$ARTIFACT_SHA" \
+            -- composer release:verify -- --target=1.0.0 --sha="$ARTIFACT_SHA"
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -270,13 +273,12 @@ jobs:
           ref: refs/tags/v1.0.0-rc.2
           path: published-rc2
       - name: Verify the historical RC.2 archive with its tagged verifier
-        working-directory: published-rc2
         env:
           ARTIFACT_SHA: 71dc61548e48fd053376db69149a00bc87069b70
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$ARTIFACT_SHA"
-          composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"
+          bash scripts/historical-release-guard.sh --checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$ARTIFACT_SHA" \
+            -- composer release:verify -- --target=1.0.0-rc.2 --sha="$ARTIFACT_SHA"
 
   exploratory:
     name: Exploratory MySQL Innovation (not required)
@@ -291,7 +293,7 @@ jobs:
       - uses: ./.github/actions/setup-php-composer
         with:
           php-version: "8.5"
-      - run: composer update --prefer-stable --no-progress
+      - run: bash scripts/resolve-dependencies.sh latest
       - name: Integration suite on the exploratory cell
         env:
           PP_DB_CELL: mysql-26.10.0

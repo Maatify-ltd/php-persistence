@@ -5,7 +5,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-package-building`
-- **Standard Version:** `6.0.0`
+- **Standard Version:** `7.1.1`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 This Standard defines the architecture and runtime contract for reusable Maatify Composer packages.
@@ -25,11 +25,11 @@ Every package must be:
 
 ### PHP Compatibility Baseline
 
-New Packages and applicable Base Artifacts MUST follow the PHP support, Composer eligibility, and security floor rules in [Composer Package Standard §15.1](COMPOSER_PACKAGE_STANDARD.md#151-php-constraint). An already published Package MUST retain its declared compatibility contract until raising the minimum PHP version is permitted by its compatibility/versioning policy.
+New Packages and applicable Base Artifacts MUST follow technical Composer PHP compatibility in [Composer Package Standard §15.1](COMPOSER_PACKAGE_STANDARD.md#151-php-constraint), runtime security patch floors in [PHP Runtime Security Standard](../php/PHP_RUNTIME_SECURITY_STANDARD.md), and CI qualification in [CI Workflow Standard §7.1](CI_WORKFLOW_STANDARD.md#71-php-security-patch-floor-verification). An already published Package MUST retain its declared compatibility contract until raising the minimum PHP version is permitted by its compatibility/versioning policy.
 
 ### Persistence Conditional Applicability
 
-PDO, SQL, SQL schema and migrations, shared PDO Ordering/Pagination, and PDO hydration rules apply only when the Package owns SQL persistence or SQL database behavior. General transaction ownership, concurrency and persistence verification rules apply to the behavior and backend the Package actually owns, including non-SQL backends under the next section.
+PDO, SQL, SQL schema and migrations, shared PDO persistence utilities, and PDO hydration rules apply only when the Package owns SQL persistence or SQL database behavior. General transaction ownership, concurrency and persistence verification rules apply to the behavior and backend the Package actually owns, including non-SQL backends under the next section.
 
 A package without persistence or database behavior is not required to use PDO, provide `schema/`, define migrations, or implement database-specific architecture or tests. When a package does own persistence or database behavior, all applicable persistence requirements in this Standard remain mandatory. For SQL persistence, these requirements include direct PDO usage, no ORM, and no external query builder. Small internal SQL fragment builders are allowed only for repeated package-local query logic.
 
@@ -70,7 +70,7 @@ To maintain standalone Composer package boundaries and a framework-agnostic arch
 - **Clock/Date-Time:** A package that requires a clock abstraction MUST depend on `maatify/shared-common` and consume `ClockInterface`, available from `v1.0.0`. `SystemClock` is a production implementation available from `v1.0.0`, but it is not mandatory for every consumer. No shared Frozen/Test Clock is claimed by this Standard.
   Repository: https://github.com/Maatify/SharedCommon
 
-- **Persistence Utilities:** Packages that require reusable PDO row-position/display-order management or pagination capabilities MUST use the eligible public API of `maatify/php-persistence` under Section 11.
+- **Persistence Utilities:** Packages that require a reusable PDO capability covered by Section 11 MUST use the eligible public API of `maatify/php-persistence` when it satisfies the operation’s documented requirements.
   Repository: https://github.com/Maatify-ltd/php-persistence
 
 **Rule:** Packages MUST NOT define package-local duplicates of a capability available through an eligible public API in a Maatify shared package. Section 11 defines the release eligibility and non-duplication rules for the shared PDO capabilities.
@@ -527,9 +527,19 @@ This MySQL/MariaDB example assumes the operation and schema establish that a dup
 }
 ```
 
+### Shared Transaction Integration
+
+When a required transaction capability meets Section 11’s eligibility conditions, delegate transaction control to the selected shared API. The Package supplies the domain work. In this example the Host injects an eligible `TransactionRunnerInterface` and wires it to the same PDO connection used by the repository. The operation uses a runner whose documented ownership and joining behavior meet its contract.
+
+```php
+return $this->transactionRunner->run(
+    fn () => $this->repository->apply($command),
+);
+```
+
 ### Transaction Pattern
 
-The example owns the transaction it starts. Use this pattern at the documented transaction boundary. Check the transaction-control return values even when a driver can also throw. The package-defined exception factories below illustrate how to report a start or commit failure signalled by `false`.
+This direct PDO example is for an independently permitted transaction boundary outside Section 11’s required delegation. The caller owns the transaction it starts. Check the transaction-control return values even when a driver can also throw. The package-defined exception factories below illustrate how to report a start or commit failure signalled by `false`.
 
 ```php
 if ($this->pdo->beginTransaction() === false) {
@@ -565,6 +575,8 @@ If a semantic conversion wraps the original throwable, the original should be re
 For public contracts accepting IDs as raw `int|string` input, accept only a canonical positive integer representation. Reject floats, booleans, null, signs, whitespace, leading zeroes, decimal notation, and scientific notation; check bounds before casting to `int`.
 
 Validate at the entry point that receives the raw value, before a scalar parameter declaration or cast can coerce it. PHP's scalar strictness follows the calling file, so a package's `strict_types` declaration alone cannot enforce the raw input contract for all callers.
+
+The canonical positive-integer rule applies to integer identities. A non-integer identity under Section 10 *Creation Result and Identity Kind* is validated by its Command or typed identity value object against its documented format, at the same entry point and with the same refusal to coerce non-canonical input.
 
 For strict, known-format date-only input, use `\DateTimeImmutable::createFromFormat()` and require an exact round-trip string match so normalization or overflow is rejected. Inspecting `getLastErrors()` MAY provide an additional check. This does not prohibit general free-form date-time parsing with `\DateTimeImmutable`.
 
@@ -660,7 +672,7 @@ final readonly class SomethingCollectionDTO implements \IteratorAggregate, \Json
 
 | Operation | Returns | Why |
 |---|---|---|
-| `create()` | `int` | Validated identifier of the created entity |
+| `create()` | The documented stable identity; see *Creation Result and Identity Kind* | Proves the created entity's identity |
 | `update()` | `bool` | Documented mutation outcome; changed rows alone do not establish target absence |
 | `updateStatus()` | `bool` | Documented mutation outcome; changed rows alone do not establish target absence |
 | `updateDisplayOrder()` | `bool` | delegated to `Maatify\PhpPersistence\Ordering\Repository\ScopedOrderingManager` from `maatify/php-persistence` |
@@ -671,7 +683,29 @@ final readonly class SomethingCollectionDTO implements \IteratorAggregate, \Json
 
 This table defines Repository-level return contracts. A Service MAY expose `updateDisplayOrder(...): void`, call the Repository operation, and convert `false` into the approved not-found exception only when the Repository contract establishes that `false` means the target is missing, as required below and in Section 13. The Repository and Service signatures belong to different layers and MUST NOT be treated as competing alternatives.
 
+### Creation Result and Identity Kind
+
+`create()` MUST return the created entity's stable identity as documented under Section 24. The result type follows the kind of that identity, not which party generates it:
+
+| Documented stable identity | Generated by | `create()` returns | `lastInsertId()` guard |
+|---|---|---|---|
+| Integer | Store | `int` | Applies |
+| Integer | Caller or domain | `int` | Not applicable |
+| Non-integer, such as a UUID | Store | Typed identity value object, or the created typed domain object or DTO that carries it | Not applicable |
+| Non-integer, natural, composite, or string | Caller or domain | Typed identity value object, or the created typed domain object or DTO that carries it | Not applicable |
+
+For a non-integer identity, the Package Reference MUST document which of the two typed results `create()` returns.
+
+For every identity kind:
+
+- `create()` MUST return a successful result only after its write statement succeeds within the documented transaction boundary. A failed statement, failed identity retrieval, or unverified write MUST NOT produce a successful result. Inside a caller-owned transaction, a successful result does not mean the transaction was committed; Sections 7 and 25 keep transaction ownership, cleanup, and failure propagation.
+- An identity conflict MUST be reported through a documented exception, not a sentinel value or a boolean. Other failures keep their documented exception contract under Section 7.
+- A returned object MUST contain only validated input or verified persisted state. It MUST NOT fabricate store-generated values that were not read back.
+- `create()` MUST NOT expose an internal surrogate key that is not part of the documented public identity.
+
 When using PDO `lastInsertId()`, verify that the result identifies the newly created row, is representable as a PHP `int`, and falls within the Package's documented identifier range before conversion. Follow the supported backend's ID retrieval and transaction timing. A failed statement or failed ID retrieval cannot provide a successful `create()` result.
+
+Where a lookup by identity exists for an entity with a non-integer identity, it takes the typed identity. `findById()` or a domain-named equivalent such as `findByIdentity()` MAY be used. This rule does not require adding a lookup operation or changing an existing published signature. The `findById` pattern below still distinguishes a successful query with no row (`null`) from a failed read.
 
 ### Mutation Outcomes and Missing Targets
 
@@ -680,6 +714,8 @@ A boolean mutation result MUST document whether it reports changed state, a matc
 A Service MAY convert a Repository `false` result to a not-found exception only when the documented Repository contract and its implementation establish that `false` means the target is missing. It MUST handle all other results according to the actual mutation contract. This does not mandate success for every no-op or redefine domain-specific lifecycle, conditional-update, or conflict outcomes.
 
 The implementation's evidence of absence MUST remain valid within the operation's documented concurrency and transaction boundary. An unprotected existence precheck followed by a separate write is not sufficient proof of the write outcome. This Standard does not prescribe a universal SQL algorithm, connection option such as `ATTR_FOUND_ROWS`, or new public result type.
+
+When an operation reports whether an UPDATE matched an existing target, apply Section 11’s matched-mutation integration rule where eligible. Keep changed-state, conditional-update, and missing-target outcomes distinct.
 
 ### `findById` Pattern
 
@@ -729,9 +765,11 @@ return ['isActive' => $isActive === 1 || $isActive === '1', 'displayOrder' => $o
 
 ---
 
-## 11. Shared Ordering and Pagination Utilities
+<a name="11-shared-ordering-and-pagination-utilities"></a>
 
-This section governs how standalone Maatify packages consume shared PDO ordering and pagination capabilities. It is a dependency and integration policy, not an implementation blueprint.
+## 11. Shared PDO Persistence Utilities
+
+This section governs shared PDO capabilities used by Packages and extractable Base Module Artifact Roots within Section 1. It covers row-position Ordering, Pagination, reusable Transaction and Savepoint control, and matched UPDATE semantics. The Package decides which capabilities its domain needs. A capability is eligible for an operation when its published public contract satisfies the required behavior and guarantees under the selected release’s documented backend, schema, connection, and ownership conditions. The dependency and non-duplication requirements apply at the consumer boundary. The shared library owns the implementation of its own published capabilities.
 
 The authoritative owner is:
 
@@ -742,13 +780,13 @@ Repository: https://github.com/Maatify-ltd/php-persistence
 
 ### Domain Query and Pagination Ownership
 
-The Package owns its domain query semantics, including searchable fields, filters, matching and escaping behavior, count semantics, and the public result contract. `maatify/php-persistence` owns only the reusable pagination and ordering mechanics exposed by the eligible published public API defined below.
+The Package owns its domain query semantics, including searchable fields, filters, matching and escaping behavior, count semantics, and the public result contract. The shared library owns the reusable pagination and ordering mechanics exposed by its eligible published public API.
 
 Management list/search collections that do not have a clearly bounded small maximum MUST provide pagination from the start. A Host MUST NOT load an unbounded result set and paginate it after retrieval. The Package owns the alignment of count and data queries and the meaning of each page; shared mechanics remain delegated to the eligible published `maatify/php-persistence` API.
 
 ### Non-Duplication Rule
 
-A consumer package MUST NOT create a local replacement for ordering or pagination behavior provided by `maatify/php-persistence`.
+For a needed capability covered by this section, a consumer package MUST delegate to the eligible published public API and MUST NOT implement an equivalent local engine or mechanism.
 
 Forbidden duplication includes:
 
@@ -758,6 +796,8 @@ Forbidden duplication includes:
 - pagination offset calculation
 - whitelist-based sorting and deterministic tie-breaker behavior
 - canonical pagination result objects and metadata
+- reusable transaction runners, operation-local savepoint control, and protected or verified settlement mechanics
+- reusable matched UPDATE coordination, including target locking and transaction settlement
 - package-local copies of persistence exceptions or public value objects
 
 A consumer package MUST NOT copy Runtime code, tests, internal algorithms, or documentation-only contracts from `maatify/php-persistence`.
@@ -768,9 +808,9 @@ The approved shared consumption line for `maatify/php-persistence` is Stable Maj
 
 #### Publication and RC Transition
 
-`1.0.0` is the designated first-Stable target and the central floor. Official Stable consumption starts only after actual publication of `1.0.0`. For the selected release, verify that the exact package identity and version are externally resolvable and installable through an approved Composer source, that the release and Composer metadata identify the same source revision, and that the Package Reference at that revision documents the required capability. Apply the Publication State definition in [Library Presentation Standard §14](LIBRARY_PRESENTATION_STANDARD.md#14-first-stable-release-lifecycle-and-security-presentation-states). An unreleased branch, commit, proposed contract, tag alone, or target version does not qualify as an available runtime API.
+`1.0.0` is the published first Stable release and the central floor. For the selected release, verify that the exact package identity and version are externally resolvable and installable through an approved Composer source, that the release and Composer metadata identify the same source revision, and that the Package Reference at that revision documents the required capability. Apply the Publication State definition in [Library Presentation Standard §14](LIBRARY_PRESENTATION_STANDARD.md#14-first-stable-release-lifecycle-and-security-presentation-states). An unreleased branch, commit, proposed contract, tag alone, or target version does not qualify as an available runtime API.
 
-Retain evidence of RC trials previously authorized under central upstream `DEC-049` as historical evidence. Before first-Stable publication, any existing trial remains bounded by its prior authorization. This policy grants no new RC trial, extension, or RC dependency, including for RC.3. An RC cannot qualify a consumer's Stable release. Once `1.0.0` is actually published, RC trial eligibility under this Persistence contract ends. Reconcile affected consumers to an eligible Stable Major 1 release before adoption, upgrade, or qualification under this policy. Keep historical trial records and existing pins intact until a separately authorized reconciliation. Publication and this policy change leave the [existing Adoption HOLD (#208)](https://github.com/Maatify-ltd/php-engineering-standards/issues/208) in place. The Technical Lead reviews readiness and presents the reconciliation and HOLD-lift plan to the Owner for separate approval.
+First Stable publication ended RC trial eligibility under this policy. Reconcile affected consumers to an eligible Stable Major 1 release before adoption, upgrade, or qualification under this policy. Preserve previously authorized trial evidence and existing pins until a separately authorized reconciliation. The [central adoption readiness decision](https://github.com/Maatify-ltd/php-engineering-standards/issues/208) records the disposition of the prior HOLD. Each consumer adoption or upgrade follows its own authorization and exact-pin verification.
 
 #### Dependency Declaration and Compatibility Range
 
@@ -848,6 +888,20 @@ The consumer remains responsible for domain-owned concerns:
 
 Adopting the shared paginator MUST NOT silently change an existing endpoint, DTO, or package return shape. A thin consumer-owned adapter MAY preserve an established public contract.
 
+### Transaction and Savepoint Integration
+
+A Package that needs a covered reusable PDO transaction, operation-local savepoint, protected write checkout, or verified apply/discard mechanism MUST use the eligible Transaction API. Choose according to the guarantees required. Joining a caller-owned transaction and undoing one operation through a savepoint are distinct contracts.
+
+The Package or Host owns the domain unit of work, business authorization, orchestration, and its own outer transaction. Preserve the selected API’s transaction and connection ownership and retry boundaries. If an eligible API permits callback replay, the caller MUST account for repeated execution and keep non-idempotent external effects outside the replayable callback.
+
+For a selected API with a settlement contract, consuming code MUST follow that contract on return or exception before further SQL on the connection, connection reuse or handoff, or retry. Assess the transaction outcome and the connection disposition independently. A confirmed commit can coexist with a required discard.
+
+### Matched Mutation Integration
+
+For a domain operation that needs a reusable PDO matched UPDATE and satisfies the published matched-mutation contract, the Package MUST use the eligible shared API. The consumer owns the approved target and writable fields, business predicates and authorization, and its public result contract. The same ownership and settlement rules apply. A matched result can include an unchanged row. Its transaction durability follows the proven transaction outcome, and a missing target may be reported only when established under Section 10.
+
+Keep domain predicates in consumer-owned SQL when the published matched UPDATE contract cannot express them. For example, an UPDATE guarded by an expected version retains that predicate and its conditional outcome in the consumer. It still delegates any independently eligible reusable transaction or savepoint mechanics under this section. Apply the Missing Capability rule if the operation requires reusable mechanics beyond the published contract. Match semantics do not apply to changed-state results or conditional-update conflicts by default.
+
 ### Thin Adapters
 
 A consumer-owned adapter is permitted only when it:
@@ -855,15 +909,15 @@ A consumer-owned adapter is permitted only when it:
 - translates domain inputs into the eligible published `maatify/php-persistence` API
 - delegates the shared operation without reimplementing its algorithms
 - maps the returned result into an already approved consumer contract
-- adds no competing exception hierarchy, pagination engine, or ordering engine
+- preserves the selected API’s ownership, failure, and settlement boundaries and adds no competing implementation
 
 An adapter MUST NOT become a fork of the shared capability.
 
 ### Missing Capability
 
-When a required reusable behavior is absent from the eligible published public API, the default action is to propose and review the capability in `maatify/php-persistence`.
+When the published public API cannot provide required reusable mechanics covered by this section, document the missing behavior or guarantee and the relevant backend, schema, or ownership constraint. Propose and review a reusable capability within the shared package’s scope in `maatify/php-persistence`.
 
-A package-local alternative is forbidden unless an explicit owner-approved architectural decision proves that the behavior is domain-specific and outside the shared package's scope.
+An alternative local implementation of the shared mechanics requires an explicit owner-approved architectural decision establishing that the specific behavior belongs outside the shared package’s scope. Ordinary domain queries and writes, including their business predicates and outcomes, remain consumer-owned and do not require that decision.
 
 Temporary copying of an unpublished persistence contract is not an acceptable workaround.
 
@@ -1260,6 +1314,22 @@ When this pattern applies, the domain contract may define a stable `field_key`, 
 The Host owns the meaning and administration of `field_key`, including editor configuration, sanitization, rendering, and fallback, unless the Package's own domain explicitly owns those semantics. The Package MUST NOT create a Field Definition Registry solely because it stores a `field_key`; the Registry rule in Section 24 still applies.
 
 ## Version History
+
+### `7.1.1`
+
+- Issue #229 (`DEC-064`): update §1 `PHP Compatibility Baseline` cross-references to distinguish technical Composer eligibility (`COMPOSER_PACKAGE_STANDARD.md §15.1`), runtime security floors (`PHP_RUNTIME_SECURITY_STANDARD.md`), and CI qualification (`CI_WORKFLOW_STANDARD.md §7.1`). `CLARIFICATION / NO_CONTRACT_CHANGE` (Patch class).
+- Owner-approved transition (`#issuecomment-7295467573`) protecting adopted `7.1.0` (exact baseline blob `be526238d2cb1dce84d9bef0137327c93be94eaf` treated conservatively as used per Owner direction, without fabricating an unverified Frozen Baseline record): `7.1.0` → `7.1.1`.
+
+### `7.1.0`
+
+- Issue #222 (`DEC-061`): add §10 *Creation Result and Identity Kind*. The `create()` result follows the documented identity kind. Integer identities return `int` whether the store or the caller generates them; the `lastInsertId()` guard applies only to store-generated integers. Non-integer identities, including store-generated UUIDs and natural composite or string identities, return a typed identity value object or the created typed domain object or DTO. All kinds share the successful-write, transaction-boundary, conflict, no-fabrication, and no-undocumented-surrogate rules. A lookup by identity, where one exists, takes the typed identity without requiring new operations or changed signatures. §8 states that its positive-integer rule covers integer identities and that typed identities keep the same non-coercion boundary.
+- Every implementation that complied with `7.0.0` remains compliant: an integer identity still returns `int`, and the non-integer path was not available before. `NORMATIVE / BACKWARD_COMPATIBLE_CONTRACT_CHANGE` (Minor class).
+- Frozen Version Baseline `7.0.0`, exact artifact blob `787782a21588730d8b7fdabebe70ee7c3b8ec7ce`, proven by a completed VALID consumer Adoption at upstream Adoption Commit `88059312fe18b845e345d1b2b6d3042376e93c73` (identity withheld per `DEC-042`). The calculation is made once from this baseline: Minor → Mutable Candidate `7.1.0`. The `7.0.0` entry below is unchanged. No Owner Version Finalization, Freeze, release, or consumer Adoption/Upgrade is claimed.
+
+### `7.0.0`
+
+- Central upstream `DEC-059` extends required use of eligible shared PDO APIs to Transaction and Savepoint control, protected and verified write orchestration, and matched UPDATE. Previously compliant consumers with an equivalent implementation may need to migrate. `NORMATIVE / BREAKING_CONTRACT_CHANGE` (Major class).
+- The Frozen Version Baseline is `6.0.0`, artifact blob `46eb3e49efeac3d8d8ce90fb9e05db7fd1ac3df3` at Adoption Commit `c1dbb2da062a35c45638abf2bcb2ae210140eb5d`. The Project Owner [approved Version Finalization at `7.0.0`](https://github.com/Maatify-ltd/php-engineering-standards/pull/218#issuecomment-7246619653) on 2026-11-29 for reviewed head `0dae4402b0966d2db1438baf9dfa945b5c8085e8`. The version was calculated once from the Frozen Version Baseline using the highest cumulative impact.
 
 ### `6.0.0`
 

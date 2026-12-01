@@ -3,7 +3,7 @@
 ## Standard Metadata
 
 - **Standard ID:** `std-library-presentation`
-- **Standard Version:** `7.0.0`
+- **Standard Version:** `7.0.1`
 - **Standard Version Format:** `MAJOR.MINOR.PATCH`
 
 ## 1. Normative Language
@@ -872,6 +872,30 @@ Curated GitHub Release Notes are an independent consumer-facing artifact. When a
 
 Generated GitHub Release Notes are optional supplementary material and MUST NOT replace curated notes by default. CHANGELOG and PR bodies remain separate artifacts, and Phase/Work Unit/branch/executor history MUST NOT become the primary consumer-facing Release Notes content.
 
+### 20.2 Release Presentation Obligation Identifiers
+
+The identifiers below name obligations that this Standard already states. They add, remove, or change no obligation and no permission. Other Standards and package verification profiles reference these identifiers instead of restating the obligations. The minimum proof mode and the evidence contract for each identifier belong to [CI_WORKFLOW_STANDARD.md §2.5](CI_WORKFLOW_STANDARD.md#25-release-artifact-verification).
+
+| Identifier | Existing obligation | Source |
+|---|---|---|
+| `RP-MANIFEST` | The Composer manifest identifies the exact package and is consistent with the target. | §20.1 |
+| `RP-FILES` | Every required consumer and release-facing file is present in the distributed artifact, including the deprecation registry when §8.4 applies. | §6, §8.4, §20.1 |
+| `RP-DIST` | Actual archive and distribution behavior is consistent with the release-qualified SHA. | §20.1 |
+| `RP-ID-TARGET` | The artifact identifies itself as the artifact for exact target `X` and does not identify `X-1` as its identity. | §8.1.2 |
+| `RP-INSTALL` | The README shows the exact installation target `X`, explains that it resolves only after publication, and presents no previous release as the current installation target. | §8.1.2, §20.1 |
+| `RP-NO-FALSE-PUB` | Before Publication, the artifact does not say that `X` is published, latest, installable from the distribution source, or supported. | §8.1.2, §20.1 |
+| `RP-TIME-SCOPE` | A retained live or current fact about an earlier version is explicitly time-scoped to qualification, unless it is a genuinely dynamic display permitted by §8.1.2: resolved from an authoritative source, with the artifact identity fixed at `X`, no dependence on a later source-tree commit, and no fallback to a false static identity. | §8.1.2 |
+| `RP-CL-STRUCT` | The exact undated `X` section is present in the CHANGELOG. | §15 |
+| `RP-CL-SEMANTIC` | CHANGELOG allocation and the `[Unreleased]` boundary are correct, and no section for `X` carries a release date before Publication. | §15 |
+| `RP-SEC-LIFECYCLE` | `SECURITY.md` labels the artifact lifecycle separately from published support lines, describes only lines currently supported by published Stable releases, and does not present an RC or another prepared target as a supported line. | §8.1.2, §14 |
+
+`RP-CL-STRUCT` and `RP-CL-SEMANTIC` divide the existing §15 obligations for proof purposes only. Together they state the same requirement as §15.
+
+These examples apply existing rules; they create no new permission:
+
+- **First Stable with an earlier published RC.** A Stable artifact `X` MAY keep a dated, explicitly historical install command for an earlier published RC, as allowed by §8.1.2 time-scoping. That command is not the current installation target, and the exact `X` install target remains present.
+- **New target while a supported line already exists.** When `1.x` is supported by a published Stable release and the target is `1.1.0-rc.1`, `SECURITY.md` continues to identify `1.x` as supported under §14.5 and identifies the RC only as the artifact lifecycle under §8.1.2. Published versions keep their dates in the CHANGELOG, and only the `X` section is undated.
+
 ## 21. Visual Review Rules
 
 Before presentation is considered ready, the following MUST be verified:
@@ -994,6 +1018,11 @@ for the terms.
 ```
 
 ## Version History
+
+### `7.0.1`
+
+- Issue #220 (`DEC-063`): add §20.2, which names existing release presentation obligations with `RP-…` identifiers, one to one, and gives two examples of states already permitted by §8.1.2 and §14.5 (a dated historical install command in a first Stable artifact; a new target while a supported line exists). `RP-TIME-SCOPE` keeps the §8.1.2 permission for a genuinely dynamic Publication State display. `RP-CL-STRUCT` and `RP-CL-SEMANTIC` divide §15 for proof purposes only. No obligation or permission is added, removed, or changed. `CLARIFICATION / NO_CONTRACT_CHANGE` (Patch class).
+- Frozen Version Baseline `7.0.0`, exact artifact blob `5af49075de300c85b7b20cc4b7f70f58794a5a4f`, proven by a completed VALID consumer Adoption at upstream Adoption Commit `88059312fe18b845e345d1b2b6d3042376e93c73` (identity withheld per `DEC-042`). The calculation is made once from this baseline: Patch → Mutable Candidate `7.0.1`. No Owner Version Finalization, Freeze, release, or consumer Adoption/Upgrade is claimed.
 
 ### `7.0.0`
 
