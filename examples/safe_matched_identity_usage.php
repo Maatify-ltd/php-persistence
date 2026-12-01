@@ -28,6 +28,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Di
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt as Attempt;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
@@ -56,23 +57,30 @@ function php_persistence_example_identity_next(Attempt $attempt): string
 }
 
 /**
- * Settles a failure that this example expects, without ever replacing the first Throwable. The receipt is
- * read before any SQL. An unexpected outcome, or a missing receipt, gets no cleanup on the PDO at all and the
- * same first Throwable is rethrown. Only an expected, confirmed outcome lets the Host end its own transaction,
- * and a failure of that end is kept as a separate secondary failure while the first Throwable is rethrown.
+ * Settles the one failure this example expects, a duplicate-key UPDATE, without ever replacing the first Throwable.
+ * The receipt, read before any SQL, must prove a confirmed outcome: the UPDATE stage failed with 23000/1062, only
+ * this operation was undone, and the Host's own transaction is confirmed active. Anything else, including a
+ * missing receipt, a refusal or a retirement, gets no cleanup on the PDO and the same first Throwable is rethrown;
+ * a local undo alone is not enough when the disposition requires a discard. Only the confirmed outcome lets the
+ * Host end its own transaction, and a failure of that end is kept as a separate secondary failure.
  *
- * @param Closure(?Settlement): bool $isExpected
  * @param Closure(): bool $hostRollback
  * @param list<Throwable> $secondary
  *
  * @throws Throwable The first failure, whenever the outcome is not the expected and fully settled one.
  */
-function php_persistence_example_identity_expected_failure(Attempt $attempt, ?Throwable $first, Closure $isExpected, Closure $hostRollback, array &$secondary): void
+function php_persistence_example_identity_expected_failure(?Settlement $receipt, ?Throwable $first, Closure $hostRollback, array &$secondary): void
 {
     if ($first === null) {
         throw new RuntimeException('The expected failure did not occur.');
     }
-    if (!$isExpected($attempt->settlement())) {
+    if ($receipt?->operationOutcome !== Effect::LocalUndone
+        || $receipt->transactionOutcome !== Transaction::HostActive
+        || $receipt->disposition !== Disposition::HostActiveConfirmed
+        || $receipt->failureStage !== Stage::Update
+        || $receipt->sqlState !== '23000'
+        || $receipt->driverCode !== 1062
+    ) {
         throw $first;
     }
     try {
@@ -174,16 +182,7 @@ try {
     } catch (PDOException $driverFailure) {
         // The first Throwable is kept. The receipt is read before any other SQL on this PDO.
     }
-    php_persistence_example_identity_expected_failure(
-        $failing,
-        $driverFailure,
-        static fn(?Settlement $receipt): bool => $receipt?->operationOutcome === Effect::LocalUndone
-            && $receipt->failureStage === Stage::Update
-            && $receipt->driverCode === 1062
-            && $receipt->disposition === Disposition::HostActiveConfirmed,
-        static fn(): bool => $pdo->rollBack(),
-        $secondary,
-    );
+    php_persistence_example_identity_expected_failure($failing->settlement(), $driverFailure, static fn(): bool => $pdo->rollBack(), $secondary);
     php_persistence_example_assert($labelOf($catalog, 'ABC-002') === 'second renamed', 'The Host ended its own transaction and nothing of the failed call remains');
     echo "Failure -> the driver exception escaped, the receipt named the stage and code, and the Host ended its own transaction\n";
 
