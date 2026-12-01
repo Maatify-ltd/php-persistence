@@ -76,6 +76,64 @@ final class HistoricalReleaseGuardTest extends TestCase
         self::assertFileDoesNotExist($this->marker(), 'the verifier never ran');
     }
 
+    /** @return iterable<string, array{string, bool, string}> */
+    public static function gitFailures(): iterable
+    {
+        // Each Git producer fails alone, with a valid tag and HEAD; empty output must never pass.
+        yield 'work tree root query fails' => ['rev-parse --show-toplevel', false, 'cannot determine the Git work tree root'];
+        yield 'checked-out commit query fails' => ['rev-parse --verify HEAD^{commit}', false, 'cannot resolve the checked-out commit'];
+        yield 'status fails with empty output' => ['status --porcelain', false, 'cannot read the checkout status'];
+        yield 'tree listing fails with empty output' => ['ls-tree -r -z', false, 'cannot list the qualified tree'];
+        yield 'tree listing fails after partial output' => ['ls-tree -r -z', true, 'cannot list the qualified tree'];
+        yield 'blob hashing fails' => ['hash-object --no-filters', false, 'cannot hash'];
+    }
+
+    #[DataProvider('gitFailures')]
+    public function testFailedGitCommandFailsBeforeTheVerifier(string $command, bool $afterOutput, string $reason): void
+    {
+        [$checkout, $qualified] = $this->publishedCheckout();
+        $bin = $this->workspace . '/bin';
+        mkdir($bin);
+        file_put_contents($bin . '/git', <<<'SH'
+            #!/bin/sh
+            case " $* " in
+              *" $GUARD_TEST_FAIL "*)
+                if [ "$GUARD_TEST_AFTER_OUTPUT" = 1 ]; then "$GUARD_TEST_REAL_GIT" "$@"; fi
+                echo 'injected Git failure' >&2
+                exit 128 ;;
+            esac
+            exec "$GUARD_TEST_REAL_GIT" "$@"
+            SH);
+        chmod($bin . '/git', 0755);
+        $realGit = trim((string) shell_exec('command -v git'));
+        self::assertNotSame('', $realGit);
+
+        [$status, , $errors] = $this->guard($checkout, 'refs/tags/v1.2.3', $qualified, [
+            'PATH' => $bin . ':' . getenv('PATH'),
+            'GUARD_TEST_REAL_GIT' => $realGit,
+            'GUARD_TEST_FAIL' => $command,
+            'GUARD_TEST_AFTER_OUTPUT' => $afterOutput ? '1' : '0',
+        ]);
+
+        self::assertSame(1, $status, $errors);
+        self::assertStringContainsString('injected Git failure', $errors, 'the injected command was reached');
+        self::assertStringContainsString($reason, $errors);
+        self::assertFileDoesNotExist($this->marker(), 'the verifier never ran');
+    }
+
+    /** A real corrupt index makes Git status fail with empty output; the verifier must not run. */
+    public function testCorruptIndexFailsBeforeTheVerifier(): void
+    {
+        [$checkout, $qualified] = $this->publishedCheckout();
+        file_put_contents($checkout . '/.git/index', 'not an index');
+
+        [$status, , $errors] = $this->guard($checkout, 'refs/tags/v1.2.3', $qualified);
+
+        self::assertSame(1, $status, $errors);
+        self::assertStringContainsString('cannot read the checkout status', $errors);
+        self::assertFileDoesNotExist($this->marker());
+    }
+
     /** @return iterable<string, array{list<string>}> */
     public static function invalidInvocations(): iterable
     {
@@ -119,9 +177,13 @@ final class HistoricalReleaseGuardTest extends TestCase
     #[DataProvider('floorCases')]
     public function testSetupActionFloorCheckFollowsTheComposerStandard(string $minor, string $version, string $versionId, int $expected): void
     {
-        [$status, , $errors] = self::process(['bash', self::root() . '/.github/actions/setup-php-composer/check-php-floor.sh', $minor, $version, $versionId]);
+        [$status, $output, $errors] = self::process(['bash', self::root() . '/.github/actions/setup-php-composer/check-php-floor.sh', $minor, $version, $versionId]);
 
         self::assertSame($expected, $status, $errors);
+        if ($minor === '8.6') {
+            self::assertStringContainsString('has no canonical security patch floor', $output, 'no numeric floor is reported as passed');
+            self::assertStringNotContainsString('meets the security patch floor', $output);
+        }
     }
 
     public function testFloorCheckMatchesThePinnedComposerStandard(): void
@@ -166,8 +228,11 @@ final class HistoricalReleaseGuardTest extends TestCase
         return [$checkout, $qualified, $later];
     }
 
-    /** @return array{int, string, string} */
-    private function guard(string $checkout, string $ref, string $sha): array
+    /**
+     * @param array<string, string> $environment
+     * @return array{int, string, string}
+     */
+    private function guard(string $checkout, string $ref, string $sha, array $environment = []): array
     {
         return self::process([
             'bash',
@@ -178,7 +243,7 @@ final class HistoricalReleaseGuardTest extends TestCase
             '--',
             'touch',
             $this->marker(),
-        ]);
+        ], $environment);
     }
 
     private function marker(): string
@@ -193,11 +258,12 @@ final class HistoricalReleaseGuardTest extends TestCase
 
     /**
      * @param list<string> $command
+     * @param array<string, string> $environment Added to the inherited environment.
      * @return array{int, string, string}
      */
-    private static function process(array $command): array
+    private static function process(array $command, array $environment = []): array
     {
-        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, null, $environment === [] ? null : [...getenv(), ...$environment]);
         self::assertIsResource($process);
         $out = (string) stream_get_contents($pipes[1]);
         $err = (string) stream_get_contents($pipes[2]);

@@ -35,11 +35,21 @@ export GIT_NO_REPLACE_OBJECTS=1
 
 [[ -d "$checkout" ]] || fail "checkout $checkout does not exist"
 cd -- "$checkout"
-[[ "$(git rev-parse --show-toplevel 2>/dev/null)" == "$(pwd -P)" ]] || fail 'the checkout is not the root of a Git work tree'
+# Every Git result is captured with its exit status before it is tested: a Git command that
+# fails, even with empty output, never counts as evidence.
+toplevel="$(git rev-parse --show-toplevel)" || fail 'cannot determine the Git work tree root'
+[[ "$toplevel" == "$(pwd -P)" ]] || fail 'the checkout is not the root of a Git work tree'
 tagged="$(git rev-parse --verify --quiet "$ref^{commit}")" || fail "$ref does not exist in the checkout"
 [[ "$tagged" == "$sha" ]] || fail "$ref resolves to $tagged, not the qualified $sha"
-[[ "$(git rev-parse --verify 'HEAD^{commit}')" == "$sha" ]] || fail "the checkout is not at the qualified $sha"
-[[ -z "$(git status --porcelain --untracked-files=all --ignored=matching)" ]] || fail 'the checkout has local changes or extra files'
+head="$(git rev-parse --verify 'HEAD^{commit}')" || fail 'cannot resolve the checked-out commit'
+[[ "$head" == "$sha" ]] || fail "the checkout is not at the qualified $sha"
+changes="$(git status --porcelain --untracked-files=all --ignored=matching)" || fail 'cannot read the checkout status'
+[[ -z "$changes" ]] || fail 'the checkout has local changes or extra files'
+
+inventory="$(mktemp "${TMPDIR:-/tmp}/historical-release-inventory.XXXXXXXX")" || fail 'cannot create the inventory file'
+trap 'rm -f -- "$inventory"' EXIT
+git ls-tree -r -z "$sha" > "$inventory" || fail 'cannot list the qualified tree'
+[[ -s "$inventory" ]] || fail 'the qualified tree lists no files'
 
 while IFS= read -r -d '' entry; do
   metadata="${entry%%$'\t'*}"
@@ -47,12 +57,15 @@ while IFS= read -r -d '' entry; do
   blob="${metadata##* }"
   path="${entry#*$'\t'}"
   [[ -f "$path" && ! -L "$path" ]] || fail "$path is not a regular file"
-  [[ "$(git hash-object --no-filters -- "$path")" == "$blob" ]] || fail "$path differs from the qualified blob"
+  actual="$(git hash-object --no-filters -- "$path")" || fail "cannot hash $path"
+  [[ "$actual" == "$blob" ]] || fail "$path differs from the qualified blob"
   case "$mode" in
     100644) [[ ! -x "$path" ]] || fail "$path is executable" ;;
     100755) [[ -x "$path" ]] || fail "$path is not executable" ;;
     *) fail "$path has unsupported mode $mode" ;;
   esac
-done < <(git ls-tree -r -z "$sha")
+done < "$inventory"
 
+rm -f -- "$inventory"
+trap - EXIT
 exec "$@"

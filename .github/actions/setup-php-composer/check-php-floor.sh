@@ -27,8 +27,12 @@ case "$minor" in
   8.5) floor=80513 ;;
   *) floor= ;;
 esac
-if [[ -n "$floor" ]] && (( 10#$version_id < floor )); then
+if [[ -z "$floor" ]]; then
+  echo "PHP $actual: minor $minor has no canonical security patch floor; its security evidence is verified separately at release qualification"
+  exit 0
+fi
+if (( 10#$version_id < floor )); then
   echo "PHP $actual is below the security patch floor for $minor (PHP_VERSION_ID >= $floor)" >&2
   exit 1
 fi
-echo "PHP $actual meets the security patch floor for $minor"
+echo "PHP $actual meets the security patch floor for $minor (PHP_VERSION_ID >= $floor)"
