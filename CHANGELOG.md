@@ -10,6 +10,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - Optional page read attempt `PdoPageReadAttempt` for one page on the Host's own PDO. On an eligible idle session with server autocommit it owns one read-only `REPEATABLE READ` snapshot for total, filtered count and data, ends it explicitly without chain or release, and returns the same `PageResultDTO` as `PdoPaginator`. Inside a Host transaction it refuses by default or reads without transaction control under `PageReadPolicyEnum::SnapshotOrHostTransaction`. Every attempt publishes a `PageReadSettlementDTO` receipt with a Host action; a Host-managed page is returned, and `RESOLVE_HOST_SCOPE` given, only after the same session is observed with the cursor released. Existing APIs are unchanged. See [DEC-040](docs/decisions/DEC-040-page-read-attempt.md).
 
+### Changed
+
+- The Composer PHP requirement of this source version is the technical range `^8.4` with the minimum platform `8.4.0`. Published `1.0.0` declared `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0` and keeps it. This widens eligibility to every PHP 8.4 and 8.5 patch and forward within PHP 8, and every version `1.0.0` admits stays admitted. CI verifies PHP 8.4, 8.5 and 8.6 on security-qualified interpreters only. Security patch levels are enforced by CI and by the Host runtime, not by this constraint.
+
 ### Fixed
 
 - `PdoHostSnapshotSource::attachExclusive()` rejections no longer expose the Host PDO in B's exception trace arguments when `zend.exception_ignore_args` is disabled.
@@ -33,7 +37,7 @@ First Stable release, published on [Packagist](https://packagist.org/packages/ma
 
 ### Changed
 
-- The Composer PHP requirement stays `^8.4`, the technical minimum of RC.2. Stable `1.0.0` declared `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0`; this version again admits every PHP 8.4 and 8.5 patch, with forward eligibility within PHP 8. CI verifies PHP 8.4, 8.5 and 8.6 on security-qualified interpreters only. Security patch levels are enforced by CI and by the Host runtime, not by this constraint.
+- Raised the Composer PHP patch floors from RC.2's `^8.4`. PHP 8.4.0–8.4.26 and 8.5.0–8.5.11 can no longer resolve this version. The admitted ranges start at 8.4.27 for PHP 8.4 and 8.5.12 for PHP 8.5, with forward eligibility within PHP 8.
 - Raw Ordering allocation through `ScopedOrderingManager::getNextPositionForUpdate()` stops after 64 locking tail reads by default. The optional `maxTailReads` argument accepts 2–512. A tail that would have stabilized later under RC.2 can now raise the existing `OrderingExecutionException` with `TAIL_READ_LIMIT_EXCEEDED` metadata. Existing positional and named calls remain valid. The Host retains control of transaction completion and acquired locks.
 - Raw and protected `moveWithinScope()` validate `updatedAtValue` before issuing SQL. When `updatedAtColumn` is configured, provide a valid `YYYY-MM-DD HH:MM:SS` value with an optional 1–6 digit fraction. This narrows RC.2's driver-dependent acceptance. Convert other formats in the Host before calling the manager.
 - Raw `moveWithinScope()` now throws when settlement of an otherwise ordinary `false` result fails. This changes RC.2 behavior for an unconfirmed package-owned rollback or failed local savepoint release. Handle the existing `TransactionExecutionException` or the original driver throwable and resolve connection state before reuse. Normal results and Host transaction ownership continue to follow the [Ordering contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager).
