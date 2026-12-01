@@ -23,6 +23,7 @@ declare(strict_types=1);
  * In a Composer project, copy this file and _bootstrap.php to examples/ and run it there.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO as Settlement;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
@@ -54,6 +55,61 @@ function php_persistence_example_identity_next(Attempt $attempt): string
     };
 }
 
+/**
+ * Settles a failure that this example expects, without ever replacing the first Throwable. The receipt is
+ * read before any SQL. An unexpected outcome, or a missing receipt, gets no cleanup on the PDO at all and the
+ * same first Throwable is rethrown. Only an expected, confirmed outcome lets the Host end its own transaction,
+ * and a failure of that end is kept as a separate secondary failure while the first Throwable is rethrown.
+ *
+ * @param Closure(?Settlement): bool $isExpected
+ * @param Closure(): bool $hostRollback
+ * @param list<Throwable> $secondary
+ *
+ * @throws Throwable The first failure, whenever the outcome is not the expected and fully settled one.
+ */
+function php_persistence_example_identity_expected_failure(Attempt $attempt, ?Throwable $first, Closure $isExpected, Closure $hostRollback, array &$secondary): void
+{
+    if ($first === null) {
+        throw new RuntimeException('The expected failure did not occur.');
+    }
+    if (!$isExpected($attempt->settlement())) {
+        throw $first;
+    }
+    try {
+        if ($hostRollback() !== true) {
+            throw new RuntimeException('The Host rollback was not acknowledged.');
+        }
+    } catch (Throwable $rollbackFailure) {
+        $secondary[] = $rollbackFailure;
+
+        throw $first;
+    }
+}
+
+/**
+ * Drops one fixture table. A cleanup failure never replaces a failure already in flight, and without one
+ * it fails the example: a green run must have cleaned up.
+ *
+ * @param Closure(): mixed $drop
+ */
+function php_persistence_example_identity_cleanup(Closure $drop, ?Throwable $inFlight): void
+{
+    try {
+        $drop();
+    } catch (Throwable $cleanup) {
+        if ($inFlight === null) {
+            throw $cleanup;
+        }
+        fwrite(STDERR, 'Fixture cleanup failed: ' . $cleanup->getMessage() . "\n");
+    }
+}
+
+$exampleScript = $_SERVER['SCRIPT_FILENAME'] ?? null;
+if (!is_string($exampleScript) || realpath($exampleScript) !== __FILE__) {
+    // Included by a test of the helpers above: define them only.
+    return;
+}
+
 $schema = php_persistence_example_env('PHP_PERSISTENCE_IT_DATABASE');
 $catalog = php_persistence_example_table_name('identity_catalog');
 $tenants = php_persistence_example_table_name('identity_tenants');
@@ -80,6 +136,8 @@ $labelOf = static function (string $table, string $code, ?int $tenant = null) us
     return $value;
 };
 
+$exampleFailure = null;
+$secondary = [];
 try {
     $observer->exec("INSERT INTO $catalog (code, label) VALUES ('ABC-001', 'original'), ('ABC-002', 'second')");
     $observer->exec("INSERT INTO $tenants (tenant_id, code, label) VALUES (42, 'ABC-001', 'a'), (42, 'ABC-002', 'b'), (43, 'ABC-001', 'c')");
@@ -110,20 +168,22 @@ try {
     // Failure: a duplicate label violates a unique key inside the UPDATE.
     $pdo->beginTransaction();
     $failing = new Attempt();
-    $original = null;
+    $driverFailure = null;
     try {
         $failing->runByIdentity($pdo, $plan, 'ABC-002', ['label' => 'renamed']);
-    } catch (PDOException $original) {
-        // Read the receipt before any other SQL on this PDO. The first throwable is kept untouched.
+    } catch (PDOException $driverFailure) {
+        // The first Throwable is kept. The receipt is read before any other SQL on this PDO.
     }
-    php_persistence_example_assert($original instanceof PDOException, 'The original driver failure escapes unchanged');
-    $receipt = $failing->settlement();
-    php_persistence_example_assert(
-        $receipt?->operationOutcome === Effect::LocalUndone && $receipt->failureStage === Stage::Update && $receipt->driverCode === 1062,
-        'Only this operation was undone, and the stage and engine code are kept',
+    php_persistence_example_identity_expected_failure(
+        $failing,
+        $driverFailure,
+        static fn(?Settlement $receipt): bool => $receipt?->operationOutcome === Effect::LocalUndone
+            && $receipt->failureStage === Stage::Update
+            && $receipt->driverCode === 1062
+            && $receipt->disposition === Disposition::HostActiveConfirmed,
+        static fn(): bool => $pdo->rollBack(),
+        $secondary,
     );
-    php_persistence_example_assert(php_persistence_example_identity_next($failing) === 'host-transaction-active', 'The Host transaction is still active and only the Host ends it');
-    $pdo->rollBack();
     php_persistence_example_assert($labelOf($catalog, 'ABC-002') === 'second renamed', 'The Host ended its own transaction and nothing of the failed call remains');
     echo "Failure -> the driver exception escaped, the receipt named the stage and code, and the Host ended its own transaction\n";
 
@@ -169,16 +229,19 @@ try {
     $pdo->rollBack();
     php_persistence_example_assert($labelOf($tenants, 'ABC-001', 42) === 'tenant 42', 'The refused call changed nothing');
     echo "Professional -> a composite identity with explicit Owned and JoinHost proven on the full key, and a mismatch refused with no fallback\n";
+} catch (Throwable $caught) {
+    $exampleFailure = $caught;
+
+    throw $caught;
 } finally {
     // Release the fixture's variable before the observer drops its tables. An application must isolate a
-    // retired connection and all its aliases. A failing cleanup must not bury the first error in flight.
+    // retired connection and all its aliases. A cleanup failure never replaces the first failure.
     unset($pdo);
+    foreach ($secondary as $evidence) {
+        fwrite(STDERR, 'Secondary failure: ' . $evidence::class . ': ' . $evidence->getMessage() . "\n");
+    }
     foreach ([$catalog, $tenants] as $table) {
-        try {
-            $observer->exec("DROP TABLE IF EXISTS $table");
-        } catch (Throwable $cleanup) {
-            fwrite(STDERR, 'Fixture cleanup failed: ' . $cleanup->getMessage() . "\n");
-        }
+        php_persistence_example_identity_cleanup(static fn(): int|false => $observer->exec("DROP TABLE IF EXISTS $table"), $exampleFailure);
     }
 }
 

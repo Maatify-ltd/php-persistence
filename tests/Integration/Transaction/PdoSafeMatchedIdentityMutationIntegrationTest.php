@@ -528,6 +528,41 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         self::assertSame('deny', $this->effectOf($table, 'EG'));
     }
 
+    /**
+     * A real constraint failure inside an Owned UPDATE is rolled back without chaining a new transaction or
+     * releasing the session, under every session completion_type the Host may have set.
+     */
+    #[DataProvider('completionTypes')]
+    public function testOwnedConstraintFailureEndsWithoutChainOrReleaseUnderEveryCompletionType(int $completionType): void
+    {
+        $table = $this->fixture('owned_failure', 'id INT NOT NULL PRIMARY KEY, label VARCHAR(8) NOT NULL UNIQUE, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$table` (id, label, v) VALUES (1, 'a', 0), (2, 'b', 0)");
+        $pdo = $this->eligible(false, true);
+        $session = $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+        $pdo->exec('SET SESSION completion_type = ' . $completionType);
+        $attempt = new Attempt();
+
+        $failure = $this->thrownBy(fn() => $attempt->runByIdentity($pdo, new Plan($this->schema, $table, ['id' => Domain::integer(1, 10)], ['label']), 2, ['label' => 'a'], Ownership::Owned));
+
+        self::assertInstanceOf(PDOException::class, $failure, 'The original driver failure escapes unchanged.');
+        self::assertSame(['23000', 1062], [$failure->errorInfo[0] ?? null, $failure->errorInfo[1] ?? null]);
+        $receipt = $attempt->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Effect::RolledBack, $receipt->operationOutcome);
+        self::assertSame(Transaction::RolledBack, $receipt->transactionOutcome);
+        self::assertSame(Disposition::IdleConfirmed, $receipt->disposition);
+        self::assertSame(Stage::Update, $receipt->failureStage);
+        self::assertSame(['23000', 1062], [$receipt->sqlState, $receipt->driverCode]);
+        self::assertFalse($pdo->inTransaction(), 'No chained transaction was started.');
+        self::assertSame($session, $this->scalar($pdo, 'SELECT CONNECTION_ID()'), 'The session was not released.');
+        self::assertSame(['NO_CHAIN', 'CHAIN', 'RELEASE'][$completionType], $this->scalar($pdo, 'SELECT @@SESSION.completion_type'));
+        self::assertSame(['a', 'b'], $this->labels($table), 'Nothing was written.');
+        // The settled connection is usable at once, and a fresh attempt on it succeeds.
+        self::assertTrue((new Attempt())->runByIdentity($pdo, new Plan($this->schema, $table, ['id' => Domain::integer(1, 10)], ['label']), 2, ['label' => 'c'], Ownership::Owned));
+        self::assertFalse($pdo->inTransaction());
+        self::assertSame(['a', 'c'], $this->labels($table));
+    }
+
     /** @return iterable<string, array{int, bool, bool}> */
     public static function errorModes(): iterable
     {
