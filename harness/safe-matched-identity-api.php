@@ -31,14 +31,15 @@ function identityEnvironment(string $name): string
     return $value;
 }
 
-/** The default PDO of an application: emulated prepares. The identity path admits it. */
+/** An eligible PDO built by the Host with multi-statements off. Emulated prepares are the default and the identity path admits them. */
 function identityConnection(bool $native = false): PDO
 {
     return new PDO(
         'mysql:host=' . identityEnvironment('HOST') . ';port=' . identityEnvironment('PORT') . ';dbname=' . identityEnvironment('DATABASE') . ';charset=utf8mb4',
         identityEnvironment('USER'),
         identityEnvironment('PASSWORD'),
-        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5, PDO::ATTR_EMULATE_PREPARES => !$native],
+        // The Host builds an eligible PDO: the library cannot switch multi-statements off afterwards.
+        [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5, PDO::ATTR_EMULATE_PREPARES => !$native, Pdo\Mysql::ATTR_MULTI_STATEMENTS => false],
     );
 }
 

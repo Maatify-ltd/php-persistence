@@ -17,6 +17,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var list<string> */
     public array $calls = [];
 
+    /** @var list<string> Driver operations and `inTransaction` hints in the order the code under test reached them. */
+    public array $trace = [];
+
     /** @var list<string> */
     public array $controlSql = [];
 
@@ -83,6 +86,8 @@ final class MatchedMutationScriptedPdo extends PDO
 
     public function inTransaction(): bool
     {
+        $this->trace[] = 'hint';
+
         return $this->active;
     }
 
@@ -193,6 +198,7 @@ final class MatchedMutationScriptedPdo extends PDO
     public function fault(string $name): bool
     {
         $this->calls[] = $name;
+        $this->trace[] = $name;
         $this->thrownDiagnostic = null;
         $occurrence = $this->occurrences[$name] = ($this->occurrences[$name] ?? 0) + 1;
         $event = "$name:$occurrence";

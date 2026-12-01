@@ -109,6 +109,7 @@ if ($host === false || $port === false || !in_array($target, [
     'matched-arrival',
     'matched-contender',
     'matched-timeout',
+    'identity-arrival',
     'page-read-barrier',
     'ledger',
     'withhold-reply',
@@ -121,6 +122,9 @@ if ($host === false || $port === false || !in_array($target, [
         || !in_array($matchedAction, ['', 'gap-open', 'gap-blocked'], true)))
     || ($stage === 'matched-contender' && ($target !== 'UPDATE' || !in_array($matchedAction, ['update', 'delete'], true)))
     || ($stage === 'matched-timeout' && $target !== 'ROLLBACK TO SAVEPOINT')
+    || ($stage === 'identity-arrival' && (preg_match('/\Ait_[0-9a-f]{12}_rules\z/', $fixtureTable) !== 1
+        || !in_array($target, ['ROLLBACK AND NO CHAIN NO RELEASE', 'ROLLBACK TO SAVEPOINT'], true)
+        || $matchedKey !== 'identity' || !in_array($matchedAction, ['gap-open', 'gap-blocked'], true)))
     || ($stage === 'page-read-barrier' && ($target !== 'UPDATE' || preg_match('/\Ait_pagination_[0-9a-f]{12}\z/', $fixtureTable) !== 1
         || !in_array($matchedKey, ['insert', 'update', 'delete', 'soft-delete'], true)))
     || ($stage === 'withhold-reply' && !in_array($target, ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ', 'START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY', 'START TRANSACTION READ WRITE', 'SAVEPOINT'], true))
@@ -272,6 +276,17 @@ try {
                     echo "BARRIER WRITE COMMITTED\n";
                     fflush(STDOUT);
                 }
+                if ($stage === 'identity-arrival' && $peer === $client && $sequence === 0) {
+                    // The identity locking read is a COM_QUERY with emulated prepares, or a prepare and an execute with native ones.
+                    $locking = preg_match('/\A[\x03\x16]SELECT .+ FROM `[^`]+`\.`' . preg_quote($fixtureTable, '/') . '` WHERE .+ FOR UPDATE\z/s', $payload) === 1;
+                    if ($locking && $payload[0] === "\x03") {
+                        $matchedReadExecuted = true;
+                    } elseif ($locking) {
+                        $matchedReadPrepared = true;
+                    } elseif (str_starts_with($payload, "\x17") && $matchedReadPrepared) {
+                        $matchedReadExecuted = true;
+                    }
+                }
                 if ($matchedMode && $peer === $client && $sequence === 0) {
                     if (str_starts_with($payload, "\x16SELECT ") && str_contains($payload, '.`' . $fixtureTable . '`')
                         && str_ends_with($payload, 'WHERE `' . $matchedKey . '` = ? FOR UPDATE')) {
@@ -406,6 +421,22 @@ try {
                             $host,
                             $port,
                             "INSERT INTO `$fixtureTable` (id, target_id, v) VALUES ($row)",
+                        );
+                        if ($blocked !== ($matchedAction === 'gap-blocked')) {
+                            throw new RuntimeException('The real insert did not respect the fixture isolation level.');
+                        }
+                        $matchedChallengeDone = true;
+                        echo $blocked ? "INSERT TIMED OUT AFTER LOCKING READ\n" : "ARRIVAL AFTER LOCKING READ\n";
+                        fflush(STDOUT);
+                    } elseif ($stage === 'identity-arrival') {
+                        if (!$matchedReadExecuted || $matchedChallengeDone) {
+                            throw new RuntimeException('The fixture expected one identity locking read before settlement.');
+                        }
+                        // Insert the absent identity on another session after the empty locked read and before settlement.
+                        $blocked = matchedChallengerTimedOut(
+                            $host,
+                            $port,
+                            "INSERT INTO `$fixtureTable` (st, sid, dk, dv, effect, lifecycle) VALUES ('user', '42', 'country', 'EG', 'allow', 'active')",
                         );
                         if ($blocked !== ($matchedAction === 'gap-blocked')) {
                             throw new RuntimeException('The real insert did not respect the fixture isolation level.');

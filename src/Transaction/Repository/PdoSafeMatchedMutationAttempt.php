@@ -25,8 +25,10 @@ use Throwable;
  * Performs one bounded matched UPDATE on an eligible Host PDO and records its settlement.
  *
  * The Host supplies an exclusively usable non-persistent pdo_mysql connection
- * with native prepares, buffered results, a default statement class, and
- * multi-statements disabled at construction. It attests the effective RC/RR
+ * with a default statement class and multi-statements disabled at construction.
+ * The integer-key run() also requires native prepares and buffered results;
+ * runByIdentity() admits every native or emulated and buffered or unbuffered
+ * combination. It attests the effective RC/RR
  * read-write mode, strict SQL, normal uniqueness and foreign-key enforcement,
  * and the absence of pending session effects, alias activity and reconnect.
  * With JoinHost it owns an already-started explicit transaction and all outer

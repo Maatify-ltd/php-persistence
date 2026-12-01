@@ -119,6 +119,21 @@ final class MatchedMutationIdentityExecutionTest extends TestCase
         self::assertSame(['begin', 'rollback'], $pdo->controls);
     }
 
+    /**
+     * The library verifies only what the locked read can show, and it does not certify the schema. These cases pin
+     * where that boundary lies when the driver stringifies fetched values, which the Host may legitimately enable.
+     */
+    public function testFetchTypingBoundsWhatTheLockedReadCanShow(): void
+    {
+        $plan = new Plan('fixture', 'rules', ['tenant_id' => Domain::integer(0, '18446744073709551615'), 'code' => Domain::text()], ['effect']);
+        // A correctly declared integer is proven whether the driver returns an int or its decimal text.
+        self::assertTrue(self::runRow($plan, [42, 'ABC'], 'ABC'));
+        self::assertTrue(self::runRow($plan, ['42', 'ABC'], 'ABC'), 'ATTR_STRINGIFY_FETCHES returns integers as text and the proof still holds.');
+        // A text domain over a numeric column is only visible when the driver returns the number as a number.
+        self::assertInstanceOf(Failure::class, self::thrown(static fn() => self::runRow($plan, [42, 1000], '1e3')), 'An int fetched for a text domain contradicts the domain.');
+        self::assertTrue(self::runRow($plan, [42, '1000'], '1e3'), 'A stringified numeric column cannot be told from text by the fetch: the Host-reviewed schema is the guarantee.');
+    }
+
     public function testTextIdentityIsTheColumnsOwnEqualityNotAPhpByteComparison(): void
     {
         $pdo = new MatchedMutationScriptedPdo();
@@ -214,6 +229,68 @@ final class MatchedMutationIdentityExecutionTest extends TestCase
         self::assertSame([], $pdo->controls);
     }
 
+    /**
+     * A change between the hint and the probes is alias activity or loss, never a mode choice. Every identity mode,
+     * automatic or explicit, must refuse it before transaction control, even when the final state happens to match.
+     *
+     * @return iterable<string, array{Ownership|null, bool, string}>
+     */
+    public static function unstableAdmissions(): iterable
+    {
+        foreach (['automatic' => null, 'Owned' => Ownership::Owned, 'JoinHost' => Ownership::JoinHost] as $mode => $ownership) {
+            foreach (['query:probe:1', 'query:isolation:1'] as $event) {
+                yield "$mode, idle becomes active at $event" => [$ownership, false, $event];
+                yield "$mode, active becomes idle at $event" => [$ownership, true, $event];
+            }
+        }
+    }
+
+    #[DataProvider('unstableAdmissions')]
+    public function testAnyModeRefusesAStateThatChangesDuringAdmissionBeforeAnyControlOrWork(?Ownership $ownership, bool $startsActive, string $event): void
+    {
+        $pdo = new MatchedMutationScriptedPdo(active: $startsActive);
+        $pdo->rows = [[42, 'ABC-001', "\0\xff\x01"]];
+        if ($startsActive) {
+            $pdo->hostLossAt = [$event];
+        } else {
+            $pdo->hostStartAt = [$event];
+        }
+        $execution = new Execution($pdo);
+
+        $failure = self::thrown(static fn() => self::execute($execution, $ownership));
+
+        self::assertInstanceOf(Failure::class, $failure);
+        self::assertSame(Stage::Probe, $failure->failureStage);
+        self::assertSettlement(
+            $execution,
+            Effect::NotRun,
+            $startsActive ? Transaction::HostLost : Transaction::Unknown,
+            Disposition::DiscardRequired,
+            Stage::Probe,
+        );
+        self::assertSame([], $pdo->controls, 'No transaction control, so the unstable state is never adopted or ended.');
+        self::assertSame([], $pdo->workloadSql, 'No work is read or written.');
+    }
+
+    public function testPublishedPathKeepsItsAdmissionOrderAndDoesNotReadTheActivityHintBeforeAnOwnedProbe(): void
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $execution = new Execution($pdo);
+        $plan = new \Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan('fixture', 'ledger', 'scope_id', ['title']);
+
+        self::assertTrue($execution->run($plan, 7, ['title' => 'x'], Ownership::Owned));
+        self::assertSame('query:probe', $pdo->trace[0], 'The published Owned path probes first; its hint is not read before admission.');
+
+        $joined = new MatchedMutationScriptedPdo(active: true);
+        self::assertTrue((new Execution($joined))->run($plan, 7, ['title' => 'x'], Ownership::JoinHost));
+        self::assertSame(['hint', 'query:probe'], array_slice($joined->trace, 0, 2), 'The published JoinHost path reads the hint, then probes.');
+
+        $identity = new MatchedMutationScriptedPdo();
+        $identity->rows = [[42, 'ABC-001', "\0\xff\x01"]];
+        self::execute(new Execution($identity), Ownership::Owned);
+        self::assertSame(['hint', 'query:probe'], array_slice($identity->trace, 0, 2), 'The identity path reads the hint before the probes in every mode.');
+    }
+
     /** @return iterable<string, array{Ownership, bool}> */
     public static function explicitMismatches(): iterable
     {
@@ -281,6 +358,15 @@ final class MatchedMutationIdentityExecutionTest extends TestCase
         self::assertStringNotContainsString('OR', $target->predicate());
         self::assertStringNotContainsString('42', $target->predicate());
         self::assertSame("x' OR '1'='1", $target->bindings()[':k1']);
+    }
+
+    /** @param list<mixed> $row */
+    private static function runRow(Plan $plan, array $row, mixed $code): bool
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $pdo->rows = [$row];
+
+        return (new Execution($pdo))->runTarget(Target::identity($plan, $plan->normalizeIdentity(['tenant_id' => 42, 'code' => $code])), ['effect' => 'deny'], null);
     }
 
     private static function assertSettlement(

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Transaction\ValueObject;
 
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use SensitiveParameter;
 
 /**
  * The value and equality domain of one identity column of a matched mutation.
@@ -82,7 +83,7 @@ final readonly class MatchedMutationIdentityDomain
      *
      * @internal
      */
-    public static function canonicalInteger(mixed $value): ?string
+    public static function canonicalInteger(#[SensitiveParameter] mixed $value): ?string
     {
         if (is_int($value)) {
             return (string) $value;
@@ -99,7 +100,7 @@ final readonly class MatchedMutationIdentityDomain
      *
      * @internal
      */
-    public static function compare(string $left, string $right): int
+    public static function compare(#[SensitiveParameter] string $left, #[SensitiveParameter] string $right): int
     {
         $leftNegative = $left[0] === '-';
         $rightNegative = $right[0] === '-';

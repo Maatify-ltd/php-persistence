@@ -7,6 +7,7 @@ namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
 use Maatify\PhpPersistence\Tests\Integration\Support\PartnerProcess;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan as Plan;
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
@@ -15,12 +16,15 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnu
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt as Attempt;
+use Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
+use LogicException;
 use PDO;
 use PDOException;
 use PDOStatement;
 use Pdo\Mysql;
 use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -138,15 +142,16 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
 
     /**
      * An exact integer identity touches only its own row, including the values that a float or a narrower
-     * integer would conflate: neighbours of two to the 53, PHP_INT_MAX and the BIGINT limits.
+     * integer would conflate: the neighbours on both sides of two to the 53, of PHP_INT_MAX and of each BIGINT
+     * limit. The change counter proves after every call that the requested value, and only it, was written.
      */
     #[DataProvider('integerBoundaries')]
     public function testExactIntegerIdentityNeverTouchesANeighbouringValue(bool $emulated, bool $buffered, string $kind): void
     {
         $signed = $kind === 'signed';
         $values = $signed
-            ? ['-9223372036854775808', '-9007199254740993', '-9007199254740992', '-1', '0', '1', '9007199254740992', '9007199254740993', '9223372036854775806', '9223372036854775807']
-            : ['0', '1', '9007199254740992', '9007199254740993', '9223372036854775807', '9223372036854775808', '9223372036854775809', '18446744073709551614', '18446744073709551615'];
+            ? ['-9223372036854775808', '-9223372036854775807', '-9007199254740993', '-9007199254740992', '-9007199254740991', '-1', '0', '1', '9007199254740991', '9007199254740992', '9007199254740993', '9223372036854775806', '9223372036854775807']
+            : ['0', '1', '9007199254740991', '9007199254740992', '9007199254740993', '9223372036854775806', '9223372036854775807', '9223372036854775808', '9223372036854775809', '18446744073709551614', '18446744073709551615'];
         $table = $this->fixture('ints', 'id ' . ($signed ? 'BIGINT' : 'BIGINT UNSIGNED') . ' NOT NULL PRIMARY KEY, v INT NOT NULL');
         foreach ($values as $value) {
             $this->observer->exec("INSERT INTO `$table` (id, v) VALUES ($value, 0)");
@@ -159,7 +164,8 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         foreach ($values as $index => $value) {
             $given = (string) (int) $value === $value ? (int) $value : $value;
             $attempt = new Attempt();
-            self::assertTrue($attempt->runByIdentity($pdo, $plan, $given, ['v' => $index + 1]), $value);
+            // Alternate the scalar and the one-column map: both must address exactly the same row.
+            self::assertTrue($attempt->runByIdentity($pdo, $plan, $index % 2 === 0 ? $given : ['id' => $given], ['v' => $index + 1]), $value);
             self::assertSame(
                 array_map(static fn(int $position): int => $position <= $index ? $position + 1 : 0, array_keys($values)),
                 $this->column($table, 'v', 'id'),
@@ -253,21 +259,31 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         ], ['v']);
 
         foreach ($rows as $index => [$tenant, $code, $token]) {
-            self::assertTrue((new Attempt())->runByIdentity($pdo, $plan, ['token' => $token, 'code' => $code, 'tenant_id' => $tenant === '18446744073709551615' ? $tenant : (int) $tenant], ['v' => 7]));
-            $state = $this->fetchRows($this->observer->query("SELECT tenant_id, code, HEX(token), v FROM `$table` ORDER BY tenant_id, code, token"));
-            $changed = array_filter($state, fn(array $row): bool => $this->intOf($row[3] ?? null) === 7);
-            self::assertCount(1, $changed, 'Exactly one row changed for row ' . $index);
+            $given = ['token' => $token, 'code' => $code, 'tenant_id' => $tenant === '18446744073709551615' ? $tenant : (int) $tenant];
+            self::assertTrue((new Attempt())->runByIdentity($pdo, $plan, $given, ['v' => 7]));
+            $expected = [];
+            foreach ($rows as [$otherTenant, $otherCode, $otherToken]) {
+                $expected["$otherTenant|$otherCode|" . strtoupper(bin2hex($otherToken))] = $otherTenant === $tenant && $otherCode === $code && $otherToken === $token ? 7 : 0;
+            }
+            self::assertSame($expected, $this->map($table, "CONCAT(tenant_id, '|', code, '|', HEX(token))", 'v'), "Only the complete identity of row $index changed, whatever the other components share.");
             $this->observer->exec("UPDATE `$table` SET v = 0");
         }
+        // Each component alone is wrong by one: no other row may answer to it.
+        foreach ([['tenant_id' => 41, 'code' => 'ABC-001', 'token' => "\x01"], ['tenant_id' => 42, 'code' => 'ABC-00', 'token' => "\x01"], ['tenant_id' => 42, 'code' => 'ABC-001', 'token' => "\x03"]] as $nearMiss) {
+            self::assertFalse((new Attempt())->runByIdentity($pdo, $plan, $nearMiss, ['v' => 9]));
+        }
         self::assertFalse((new Attempt())->runByIdentity($pdo, $plan, ['tenant_id' => 42, 'code' => 'ABC-002', 'token' => "\x02"], ['v' => 9]), 'Complete identities that do not exist are missing.');
+        self::assertNotContains(9, $this->column($table, 'v', 'tenant_id'));
     }
 
     /**
-     * The domain declaration protects against a schema that does not match it: a text identity over an integer
-     * column would let the engine coerce '1e3' to 1000, so the locked row is refused before any UPDATE.
+     * The Host-reviewed schema is the guarantee: the library does not certify column types, keys or collations. It
+     * refuses before the UPDATE only the contradictions that the locked read can show. Here a text identity over an
+     * integer column would let the engine coerce '1e3' to 1000, and the returned row comes back as a number, not as
+     * the text that the domain promised.
      */
     #[DataProvider('driverModes')]
-    public function testADomainThatDoesNotMatchTheColumnIsRefusedBeforeAnyUpdate(bool $emulated, bool $buffered): void
+    public function testADomainContradictionThatTheLockedReadCanShowIsRefusedBeforeAnyUpdate(bool $emulated, bool $buffered): void
     {
         $numeric = $this->fixture('ints_as_text', 'id INT NOT NULL PRIMARY KEY, v INT NOT NULL');
         $this->observer->exec("INSERT INTO `$numeric` (id, v) VALUES (1000, 0)");
@@ -287,6 +303,32 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         self::assertInstanceOf(MatchedMutationExecutionException::class, $failure);
         self::assertSame(Stage::Read, $failure->failureStage);
         self::assertSame([0, 0, 0], $this->column($textual, 'v', 'code'), 'Three different texts all equal 5 numerically; none was written.');
+    }
+
+    /**
+     * Fetch typing bounds what the read can show. With ATTR_STRINGIFY_FETCHES the driver returns every number as text:
+     * a correctly declared integer is still proven exactly, while a text domain over a numeric column returns a
+     * string that the fetch cannot tell from real text. That case is outside the library's proof and stays the
+     * Host-reviewed schema's responsibility, which is why it is pinned here and documented rather than claimed.
+     */
+    #[DataProvider('driverModes')]
+    public function testStringifiedFetchesKeepTheIntegerProofAndMarkTheLimitOfTheTextProof(bool $emulated, bool $buffered): void
+    {
+        $unsigned = $this->fixture('stringified_ints', 'id BIGINT UNSIGNED NOT NULL PRIMARY KEY, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$unsigned` (id, v) VALUES (9007199254740993, 0), (18446744073709551615, 0)");
+        $numeric = $this->fixture('stringified_numeric_as_text', 'id INT NOT NULL PRIMARY KEY, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$numeric` (id, v) VALUES (1000, 0)");
+        $pdo = $this->eligible($emulated, $buffered, stringify: true);
+
+        $plan = new Plan($this->schema, $unsigned, ['id' => Domain::integer(0, '18446744073709551615')], ['v']);
+        self::assertTrue((new Attempt())->runByIdentity($pdo, $plan, '18446744073709551615', ['v' => 5]));
+        self::assertSame([0, 5], $this->column($unsigned, 'v', 'id'), 'The integer proof holds when the driver returns text.');
+        self::assertFalse((new Attempt())->runByIdentity($pdo, $plan, '18446744073709551614', ['v' => 6]));
+
+        $contradicting = new Plan($this->schema, $numeric, ['id' => Domain::text()], ['v']);
+        $attempt = new Attempt();
+        self::assertTrue($attempt->runByIdentity($pdo, $contradicting, '1e3', ['v' => 9]), 'A stringified number cannot be told from text by the fetch.');
+        self::assertSame([9], $this->column($numeric, 'v', 'id'), 'The engine coerced 1e3 to 1000: this is the boundary of the proof, not a guarantee.');
     }
 
     /** A declared identity that is not actually unique is caught by the locked read, before the UPDATE. */
@@ -486,12 +528,14 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         self::assertSame('deny', $this->effectOf($table, 'EG'));
     }
 
-    /** @return iterable<string, array{int}> */
+    /** @return iterable<string, array{int, bool, bool}> */
     public static function errorModes(): iterable
     {
-        yield 'exception' => [PDO::ERRMODE_EXCEPTION];
-        yield 'silent' => [PDO::ERRMODE_SILENT];
-        yield 'warning' => [PDO::ERRMODE_WARNING];
+        foreach (self::driverModes() as $driver => [$emulated, $buffered]) {
+            yield "exception, $driver" => [PDO::ERRMODE_EXCEPTION, $emulated, $buffered];
+            yield "silent, $driver" => [PDO::ERRMODE_SILENT, $emulated, $buffered];
+            yield "warning, $driver" => [PDO::ERRMODE_WARNING, $emulated, $buffered];
+        }
     }
 
     /**
@@ -499,11 +543,11 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
      * identity row and the Host's earlier work survive the local undo, and the receipt names the stage.
      */
     #[DataProvider('errorModes')]
-    public function testConstraintDiagnosticsStayDistinctInEveryErrorMode(int $mode): void
+    public function testConstraintDiagnosticsStayDistinctInEveryErrorModeAndDriverMode(int $mode, bool $emulated, bool $buffered): void
     {
         $table = $this->fixture('unique', 'id INT NOT NULL PRIMARY KEY, label VARCHAR(8) NOT NULL UNIQUE, v INT NOT NULL');
         $this->observer->exec("INSERT INTO `$table` (id, label, v) VALUES (1, 'a', 0), (2, 'b', 0)");
-        $pdo = $this->eligible(false, true, $mode);
+        $pdo = $this->eligible($emulated, $buffered, $mode);
         self::assertTrue($pdo->beginTransaction());
         self::assertSame(1, $pdo->exec("UPDATE `$table` SET v = 5 WHERE id = 1"));
         $attempt = new Attempt();
@@ -528,34 +572,251 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         self::assertSame(Disposition::HostActiveConfirmed, $receipt->disposition);
         self::assertSame($mode === PDO::ERRMODE_WARNING ? 1 : 0, $warnings > 0 ? 1 : 0);
         self::assertSame([5, 0], $this->valuesOn($pdo, $table), 'The Host work before the attempt survived the local undo.');
+        self::assertSame($buffered, (bool) $pdo->getAttribute(Mysql::ATTR_USE_BUFFERED_QUERY), 'The attempt never reconfigured the driver.');
+        self::assertSame($emulated, (bool) $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES));
+        // The cursor of the failed statement was released: another statement runs at once, with no stale result set.
+        self::assertSame([5, 0], $this->valuesOn($pdo, $table));
         self::assertTrue($pdo->rollBack());
     }
 
-    /** An identity attempt and a legacy attempt cannot be used on one PDO at the same time, and the claim is the same. */
-    public function testIdentityAttemptHonoursTheSameClaimAsTheLegacyPath(): void
+    /** @return iterable<string, array{Ownership|null, bool}> */
+    public static function reentryPaths(): iterable
     {
-        $table = $this->rules();
-        $this->insertRule($table, ['user', '42', 'country', 'EG'], 'allow');
-        $pdo = $this->eligible(true, false);
-        $running = new Attempt();
+        yield 'automatic Owned' => [null, false];
+        yield 'explicit Owned' => [Ownership::Owned, false];
+        yield 'automatic JoinHost' => [null, true];
+        yield 'explicit JoinHost' => [Ownership::JoinHost, true];
+    }
 
-        // A throwing Host warning handler cannot let the identity call be re-entered on its own claimed PDO.
-        $plan = $this->rulesPlan($table);
-        $reentry = null;
-        set_error_handler(static function () use ($pdo, $plan, &$reentry): never {
+    /**
+     * A Host warning handler runs inside the real driver call of an identity attempt in ERRMODE_WARNING. It stays
+     * installed until the attempt has settled, re-enters through the running object, a new identity attempt and a
+     * published-path attempt on the same PDO, and then throws its own object. Every re-entry is refused without
+     * touching the database or the original claim, and the first Throwable survives with its identity.
+     */
+    #[DataProvider('reentryPaths')]
+    public function testAWarningHandlerThatReentersCannotReuseTheClaimedPdoAndItsThrowableSurvives(?Ownership $ownership, bool $joined): void
+    {
+        $table = $this->fixture('reentry', 'id INT NOT NULL PRIMARY KEY, label VARCHAR(8) NOT NULL UNIQUE, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$table` (id, label, v) VALUES (1, 'a', 0), (2, 'b', 0)");
+        $pdo = $this->eligible(false, true, PDO::ERRMODE_WARNING);
+        if ($joined) {
+            self::assertTrue($pdo->beginTransaction());
+        }
+        $plan = new Plan($this->schema, $table, ['id' => Domain::integer(1, 10)], ['label']);
+        $legacyPlan = new SafeMatchedMutationPlan($this->schema, $table, 'id', ['label']);
+        $running = new Attempt();
+        $identityRival = new Attempt();
+        $legacyRival = new Attempt();
+        $original = new RuntimeException('The Host warning handler refused the driver operation.');
+        $calls = 0;
+        $refusals = [];
+        set_error_handler(static function () use ($pdo, $plan, $legacyPlan, $running, $identityRival, $legacyRival, $original, &$calls, &$refusals): never {
+            ++$calls;
+            self::assertNull($running->settlement(), 'The running attempt has no receipt yet.');
             try {
-                (new Attempt())->runByIdentity($pdo, $plan, ['st' => 'user', 'sid' => '42', 'dk' => 'country', 'dv' => 'EG'], ['effect' => 'x']);
-            } catch (InvalidTransactionConfigurationException $refusal) {
-                $reentry = $refusal;
+                $running->runByIdentity($pdo, $plan, 1, ['label' => 'x']);
+                self::fail('A running attempt cannot start again.');
+            } catch (LogicException) {
+                $refusals[] = 'running object';
+                self::assertNull($running->settlement());
+            }
+            try {
+                $identityRival->runByIdentity($pdo, $plan, 1, ['label' => 'x']);
+                self::fail('A rival identity attempt cannot acquire the claimed PDO.');
+            } catch (InvalidTransactionConfigurationException) {
+                $refusals[] = 'identity rival';
+                self::assertSame(Disposition::NoAccess, $identityRival->settlement()?->disposition);
+            }
+            try {
+                $legacyRival->run($pdo, $legacyPlan, 1, ['label' => 'y'], Ownership::Owned);
+                self::fail('A rival published-path attempt cannot acquire the claimed PDO.');
+            } catch (InvalidTransactionConfigurationException) {
+                $refusals[] = 'published rival';
+                self::assertSame(Disposition::NoAccess, $legacyRival->settlement()?->disposition);
             }
 
-            throw new \RuntimeException('handler');
-        });
-        restore_error_handler();
+            throw $original;
+        }, E_WARNING);
+        try {
+            try {
+                $running->runByIdentity($pdo, $plan, 2, ['label' => 'a'], $ownership);
+                self::fail('The warning handler threw, so the attempt cannot succeed.');
+            } catch (RuntimeException $caught) {
+                self::assertSame($original, $caught, 'The first Throwable is the handler object, unchanged.');
+            }
+        } finally {
+            restore_error_handler();
+        }
 
-        self::assertTrue($running->runByIdentity($pdo, $plan, ['st' => 'user', 'sid' => '42', 'dk' => 'country', 'dv' => 'EG'], ['effect' => 'deny']));
-        self::assertNull($reentry);
-        self::assertSame('deny', $this->effectOf($table, 'EG'));
+        self::assertSame(1, $calls, 'The handler ran inside the driver call of the UPDATE.');
+        self::assertSame(['running object', 'identity rival', 'published rival'], $refusals);
+        $receipt = $running->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Stage::Update, $receipt->failureStage);
+        self::assertNull($receipt->driverCode, 'A Host throwable is never turned into a driver diagnostic.');
+        self::assertSame($joined ? Effect::LocalUndone : Effect::RolledBack, $receipt->operationOutcome);
+        self::assertSame($joined ? Disposition::HostActiveConfirmed : Disposition::IdleConfirmed, $receipt->disposition);
+        self::assertSame($joined, $pdo->inTransaction());
+        self::assertSame([0, 0], $this->column($table, 'v', 'id'));
+        self::assertSame(['a', 'b'], $this->labels($table), 'Nothing the rivals or the failed UPDATE attempted was written.');
+        // Settled and confirmed, the claim was released: a fresh attempt on the same PDO can run again.
+        self::assertTrue((new Attempt())->runByIdentity($pdo, $plan, 1, ['label' => 'z'], $ownership));
+        if ($joined) {
+            self::assertTrue($pdo->rollBack());
+        }
+    }
+
+    /**
+     * A real DISCARD_REQUIRED: the server connection of a Host transaction is killed before the attempt. The claim is
+     * retained and sticky, so neither entry point, nor the used instance, can run on that PDO, and no later call
+     * reaches the driver (each is refused as a configuration or lifecycle error, never as a driver failure).
+     */
+    public function testRetirementRequiredByATransportLossIsStickyForEveryEntryPoint(): void
+    {
+        $table = $this->fixture('retire', 'id INT NOT NULL PRIMARY KEY, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$table` (id, v) VALUES (1, 0)");
+        $pdo = $this->eligible(false, true);
+        self::assertTrue($pdo->beginTransaction());
+        $this->observer->exec('KILL ' . (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()'));
+        $plan = new Plan($this->schema, $table, ['id' => Domain::integer(1, 10)], ['v']);
+        $first = new Attempt();
+
+        $failure = $this->thrownBy(fn() => $first->runByIdentity($pdo, $plan, 1, ['v' => 9]));
+
+        self::assertInstanceOf(Throwable::class, $failure);
+        $receipt = $first->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Disposition::DiscardRequired, $receipt->disposition);
+        self::assertSame(Effect::NotRun, $receipt->operationOutcome);
+        self::assertSame(Stage::Probe, $receipt->failureStage);
+        self::assertTrue(TransactionConnectionClaim::exists($pdo), 'The claim is retained: the PDO is retired.');
+
+        $followUps = [
+            'identity attempt, automatic' => fn() => (new Attempt())->runByIdentity($pdo, $plan, 1, ['v' => 9]),
+            'identity attempt, explicit JoinHost' => fn() => (new Attempt())->runByIdentity($pdo, $plan, 1, ['v' => 9], Ownership::JoinHost),
+            'identity attempt, explicit Owned' => fn() => (new Attempt())->runByIdentity($pdo, $plan, 1, ['v' => 9], Ownership::Owned),
+            'published attempt' => fn() => (new Attempt())->run($pdo, new SafeMatchedMutationPlan($this->schema, $table, 'id', ['v']), 1, ['v' => 9], Ownership::Owned),
+        ];
+        foreach ($followUps as $label => $followUp) {
+            $denied = $this->thrownBy($followUp);
+            self::assertInstanceOf(InvalidTransactionConfigurationException::class, $denied, $label);
+        }
+        $reused = $this->thrownBy(fn() => $first->runByIdentity($pdo, $plan, 1, ['v' => 9]));
+        self::assertInstanceOf(LogicException::class, $reused, 'The used instance is one-shot.');
+        self::assertSame($receipt, $first->settlement(), 'The first receipt is kept.');
+        self::assertSame([0], $this->column($table, 'v', 'id'));
+    }
+
+    /** @return iterable<string, array{string, string, bool, bool}> */
+    public static function absenceWindows(): iterable
+    {
+        foreach (['READ COMMITTED' => 'gap-open', 'REPEATABLE READ' => 'gap-blocked'] as $isolation => $gap) {
+            foreach (['Owned' => 'ROLLBACK AND NO CHAIN NO RELEASE', 'JoinHost' => 'ROLLBACK TO SAVEPOINT'] as $path => $control) {
+                foreach (['native buffered' => [false, true], 'emulated unbuffered' => [true, false]] as $driver => [$emulated, $buffered]) {
+                    yield "$isolation / $path / $driver" => [$isolation, $path, $emulated, $buffered];
+                }
+            }
+        }
+    }
+
+    /**
+     * The competitor row arrives inside the real window: after the empty locked read has been answered and before the
+     * absence settlement reaches the server, in a deterministic order imposed by a relay on the PDO's own connection.
+     * Under READ COMMITTED the insert succeeds in the window and its row is never mutated by the earlier false. Under
+     * REPEATABLE READ the held gap blocks the insert for as long as the window is open.
+     */
+    #[DataProvider('absenceWindows')]
+    public function testACompetingInsertInsideTheAbsenceWindowIsNeverMutated(string $isolation, string $path, bool $emulated, bool $buffered): void
+    {
+        $table = $this->rules();
+        $joined = $path === 'JoinHost';
+        $repeatable = $isolation === 'REPEATABLE READ';
+        $retained = $repeatable && $joined && $this->gapRetainedAfterNativeUndo($table);
+        $relay = PartnerProcess::start([
+            PHP_BINARY,
+            dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php',
+            $joined ? 'ROLLBACK TO SAVEPOINT' : 'ROLLBACK AND NO CHAIN NO RELEASE',
+            'identity-arrival',
+            $table,
+            'identity',
+            $repeatable ? 'gap-blocked' : 'gap-open',
+        ]);
+        $pdo = null;
+        try {
+            $ready = $relay->readLine(10.0);
+            self::assertMatchesRegularExpression('/\AREADY 127\.0\.0\.1:[0-9]+\z/', $ready);
+            $pdo = $this->eligible($emulated, $buffered, isolation: $isolation, relayPort: substr($ready, strlen('READY 127.0.0.1:')));
+            if ($joined) {
+                self::assertTrue($pdo->beginTransaction());
+            }
+            $attempt = new Attempt();
+
+            self::assertFalse($attempt->runByIdentity($pdo, $this->rulesPlan($table), ['st' => 'user', 'sid' => '42', 'dk' => 'country', 'dv' => 'EG'], ['effect' => 'deny'], $joined ? Ownership::JoinHost : Ownership::Owned));
+
+            self::assertSame($repeatable ? 'INSERT TIMED OUT AFTER LOCKING READ' : 'ARRIVAL AFTER LOCKING READ', $relay->readLine(10.0));
+            self::assertSame([
+                'operationOutcome' => 'NO_MATCH',
+                'transactionOutcome' => $joined ? 'HOST_ACTIVE' : 'ROLLED_BACK',
+                'disposition' => $joined ? 'HOST_ACTIVE_CONFIRMED' : 'IDLE_CONFIRMED',
+                'failureStage' => null,
+                'sqlState' => null,
+                'driverCode' => null,
+            ], $this->receipt($attempt));
+            self::assertSame($joined, $pdo->inTransaction());
+            self::assertSame($repeatable ? '' : 'allow', $this->effectOf($table, 'EG'), $repeatable ? 'The held gap kept the rival out of the window.' : 'The rival row arrived in the window and was never touched by the false.');
+            if ($repeatable) {
+                $rival = $this->connect();
+                $rival->exec('SET SESSION innodb_lock_wait_timeout = 1');
+                $insert = $rival->prepare("INSERT INTO `$table` (st, sid, dk, dv, effect, lifecycle) VALUES ('user', '42', 'country', 'EG', 'allow', 'active')");
+                if ($retained) {
+                    self::assertSame(1205, self::driverCode(self::failureOf(static fn() => $insert->execute())), 'InnoDB keeps the gap after the local undo, as after the same raw undo.');
+                    self::assertTrue($pdo->rollBack());
+                }
+                self::assertTrue($insert->execute(), 'The rival can insert once the lock is released.');
+                self::assertSame('allow', $this->effectOf($table, 'EG'));
+            }
+            if ($joined && $pdo->inTransaction()) {
+                self::assertTrue($pdo->rollBack());
+            }
+        } finally {
+            $pdo = null;
+            $relay->stop();
+        }
+    }
+
+    /**
+     * Unbuffered results are the one mode in which a cursor left open blocks the next statement on the connection.
+     * The control proves that hazard exists on this driver and engine, so that the attempt's later success is
+     * evidence that it drained and released its own cursors without reconfiguring the connection.
+     */
+    #[DataProvider('driverModes')]
+    public function testUnbufferedCursorIsReleasedByTheAttemptWhileAnOpenOneWouldBlockTheConnection(bool $emulated, bool $buffered): void
+    {
+        $table = $this->fixture('cursor', 'id INT NOT NULL PRIMARY KEY, v INT NOT NULL');
+        $this->observer->exec("INSERT INTO `$table` (id, v) VALUES (1, 0), (2, 0)");
+        $plan = new Plan($this->schema, $table, ['id' => Domain::integer(1, 10)], ['v']);
+        $pdo = $this->eligible($emulated, $buffered);
+
+        self::assertTrue((new Attempt())->runByIdentity($pdo, $plan, 1, ['v' => 5]));
+        self::assertFalse((new Attempt())->runByIdentity($pdo, $plan, 3, ['v' => 5]));
+        $next = $pdo->query("SELECT COUNT(*) FROM `$table`");
+        self::assertInstanceOf(PDOStatement::class, $next, 'The connection is immediately usable after the attempts.');
+        self::assertSame('2', (string) $next->fetchColumn());
+        self::assertTrue($next->closeCursor());
+        self::assertSame($buffered, (bool) $pdo->getAttribute(Mysql::ATTR_USE_BUFFERED_QUERY));
+        self::assertSame($emulated, (bool) $pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES));
+
+        if (!$buffered) {
+            $control = $this->eligible($emulated, false);
+            $open = $control->query("SELECT id FROM `$table` ORDER BY id");
+            self::assertInstanceOf(PDOStatement::class, $open);
+            self::assertNotFalse($open->fetch(), 'One row was read; the cursor stays open on the second.');
+            $blocked = $this->thrownBy(static fn() => $control->query('SELECT 1'));
+            self::assertInstanceOf(PDOException::class, $blocked, 'An unbuffered cursor left open does block the connection.');
+            self::assertSame(2014, $blocked->errorInfo[1] ?? null);
+            self::assertTrue($open->closeCursor());
+        }
     }
 
     // -- fixtures and helpers -------------------------------------------------------------------------------------
@@ -594,14 +855,23 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
      * Eligible connections are deliberately not registered with the base cleanup: it would issue rollback on
      * retired or killed connections.
      */
-    private function eligible(bool $emulated, bool $buffered, int $errorMode = PDO::ERRMODE_EXCEPTION, bool $foundRows = false, string $isolation = 'READ COMMITTED'): PDO
-    {
-        $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
+    private function eligible(
+        bool $emulated,
+        bool $buffered,
+        int $errorMode = PDO::ERRMODE_EXCEPTION,
+        bool $foundRows = false,
+        string $isolation = 'READ COMMITTED',
+        ?string $relayPort = null,
+        bool $stringify = false,
+    ): PDO {
+        $dsn = 'mysql:host=' . ($relayPort === null ? self::setting('HOST') : '127.0.0.1')
+            . ';port=' . ($relayPort ?? self::setting('PORT')) . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
         $pdo = new PDO($dsn, self::setting('USER'), self::setting('PASSWORD'), [
             PDO::ATTR_ERRMODE => $errorMode,
             PDO::ATTR_EMULATE_PREPARES => $emulated,
             PDO::ATTR_PERSISTENT => false,
             PDO::ATTR_TIMEOUT => 10,
+            PDO::ATTR_STRINGIFY_FETCHES => $stringify,
             Mysql::ATTR_FOUND_ROWS => $foundRows,
             Mysql::ATTR_MULTI_STATEMENTS => false,
             Mysql::ATTR_USE_BUFFERED_QUERY => $buffered,
@@ -678,6 +948,15 @@ final class PdoSafeMatchedIdentityMutationIntegrationTest extends IntegrationTes
         }
 
         return $map;
+    }
+
+    /** @return list<string> The label column ordered by the key column. */
+    private function labels(string $table): array
+    {
+        $statement = $this->observer->query("SELECT label FROM `$table` ORDER BY id");
+        self::assertInstanceOf(PDOStatement::class, $statement);
+
+        return array_values(array_map(static fn(mixed $value): string => is_string($value) ? $value : '', $statement->fetchAll(PDO::FETCH_COLUMN)));
     }
 
     /** @return list<int> */

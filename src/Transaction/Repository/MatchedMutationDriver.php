@@ -102,7 +102,7 @@ final class MatchedMutationDriver
     }
 
     /** Locks and verifies the one target row, advances to EOF, and proves cursor release before returning. */
-    public function readTarget(MatchedMutationTarget $target): bool
+    public function readTarget(#[SensitiveParameter] MatchedMutationTarget $target): bool
     {
         $sql = sprintf('SELECT %s FROM `%s`.`%s` WHERE %s FOR UPDATE', $target->selectList(), $target->schema, $target->table, $target->predicate());
         $statement = $this->prepare($sql, Stage::Read);
@@ -148,6 +148,7 @@ final class MatchedMutationDriver
      * @param Closure(): void $beforeDispatch Marks the boundary between a known not-sent and a possibly applied UPDATE.
      */
     public function updateTarget(
+        #[SensitiveParameter]
         MatchedMutationTarget $target,
         #[SensitiveParameter]
         array $assignments,

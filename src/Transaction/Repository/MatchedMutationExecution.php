@@ -30,6 +30,7 @@ final class MatchedMutationExecution
     private ?array $session = null;
     private bool $host = false;
     private bool $automatic = false;
+    private bool $strict = false;
     private Effect $effect = Effect::NotRun;
     private Transaction $transaction = Transaction::Unknown;
     private Disposition $disposition = Disposition::DiscardRequired;
@@ -64,11 +65,13 @@ final class MatchedMutationExecution
      * @param non-empty-array<string, int|string|bool|null> $assignments Already validated against the plan.
      */
     public function runTarget(
+        #[SensitiveParameter]
         MatchedMutationTarget $target,
         #[SensitiveParameter]
         array $assignments,
         ?Ownership $ownership,
     ): bool {
+        $this->strict = !$target->isLegacy();
         $this->automatic = $ownership === null;
         $this->host = $ownership === Ownership::JoinHost;
 
@@ -133,22 +136,7 @@ final class MatchedMutationExecution
 
     private function admit(): void
     {
-        $priorActivity = $this->driver->activityHint();
-        [$session, $active] = $this->driver->inspect(Stage::Probe);
-
-        if ($this->automatic) {
-            // Stable state only: a change between the two observations is alias activity or loss, never a mode choice.
-            if ($priorActivity !== $active) {
-                $this->transaction = $priorActivity ? Transaction::HostLost : Transaction::Unknown;
-
-                throw new MatchedMutationExecutionException('The transaction state changed while the matched mutation was admitted.', Stage::Probe);
-            }
-            $this->host = $active;
-        } elseif ($this->host && $priorActivity && !$active) {
-            $this->transaction = Transaction::HostLost;
-
-            throw new MatchedMutationExecutionException('The Host transaction ended before admission.', Stage::Probe);
-        }
+        [$session, $active] = $this->strict ? $this->inspectStable() : $this->inspectPublished();
 
         $modes = explode(',', $session['sqlMode']);
         if ($active !== $this->host
@@ -167,6 +155,49 @@ final class MatchedMutationExecution
         }
 
         $this->session = $session;
+    }
+
+    /**
+     * The published path keeps its documented order: only a JoinHost admission reads the activity hint before the probe.
+     *
+     * @return array{Session, bool}
+     */
+    private function inspectPublished(): array
+    {
+        $priorHostActivity = $this->host && $this->driver->activityHint();
+        [$session, $active] = $this->driver->inspect(Stage::Probe);
+
+        if ($priorHostActivity && !$active) {
+            $this->transaction = Transaction::HostLost;
+
+            throw new MatchedMutationExecutionException('The Host transaction ended before admission.', Stage::Probe);
+        }
+
+        return [$session, $active];
+    }
+
+    /**
+     * The identity path, automatic or explicit, requires a stable state across the admission probes before any
+     * transaction control. A change is alias activity or loss and retires the connection. Only after stability is
+     * proven does an automatic call select its mode and an explicit call compare it with the requested mode.
+     *
+     * @return array{Session, bool}
+     */
+    private function inspectStable(): array
+    {
+        $priorActivity = $this->driver->activityHint();
+        [$session, $active] = $this->driver->inspect(Stage::Probe);
+
+        if ($priorActivity !== $active) {
+            $this->transaction = $priorActivity ? Transaction::HostLost : Transaction::Unknown;
+
+            throw new MatchedMutationExecutionException('The transaction state changed while the matched mutation was admitted.', Stage::Probe);
+        }
+        if ($this->automatic) {
+            $this->host = $active;
+        }
+
+        return [$session, $active];
     }
 
     private function openWindow(): ?SavepointScope

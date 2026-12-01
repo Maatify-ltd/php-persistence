@@ -6,20 +6,25 @@ declare(strict_types=1);
  * Matched mutation by a complete unique identity against a disposable database. Unreleased: this
  * capability is in the current source candidate, not in the tagged 1.0.0 release.
  *
- * Basic: register a trusted plan once, then pass only the PDO, the identity and the changed values.
- * The ownership is chosen from the connection's proven state: an idle session with autocommit enabled
- * is Owned and the change is durable when the call returns; inside your own transaction it is JoinHost
- * and the change is only pending in that transaction until you end it. After every return or throw,
- * read the receipt before any other SQL on the PDO and take the Host action its disposition names.
+ * Basic: a table keyed by one textual code. Register a trusted plan once, then pass only the PDO, the
+ * identity (a scalar, or the exact column => value map) and the changed values. The ownership is chosen
+ * from the connection's proven state: an idle session with autocommit enabled is Owned and the change is
+ * durable when the call returns; inside your own transaction it is JoinHost and the change is only
+ * pending in that transaction until you end it.
  *
- * Professional: the same call with a composite identity and an explicit ownership. An explicit mode that
- * does not match the state is refused and never falls back.
+ * Professional: a composite tenant and code identity, with an explicit Owned and an explicit JoinHost,
+ * each proven on the full key against an independent observer, and a refused mismatch.
  *
- * The attempt does not retire a PDO and does not send outer cleanup. Do not wrap it in a runner that
- * does. In a Composer project, copy this file and _bootstrap.php to examples/ and run it there.
+ * After every return or throw, read the receipt before any other SQL on the PDO. The receipt is not
+ * permission to run SQL: a no-authority or discard receipt means this attempt grants nothing, and the
+ * Host decides about its own transaction and PDO. The attempt does not retire a PDO and does not send
+ * outer cleanup, so do not wrap it in a runner that does. The PDO is built eligible by the Host: this
+ * example sets multi-statements off at construction, because the library cannot change it afterwards.
+ * In a Composer project, copy this file and _bootstrap.php to examples/ and run it there.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
@@ -30,118 +35,151 @@ require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/_bootstrap.php';
 
 /**
- * What to do with the PDO after an attempt, from the receipt alone.
+ * What the receipt alone lets the Host do next. None of these is a way to retry or to send SQL on this PDO.
  *
- * @return 'continue'|'host-decides'|'stop'
+ * @return 'idle-confirmed'|'host-transaction-active'|'no-authority'|'discard'
  */
-function php_persistence_example_identity_action(Attempt $attempt): string
+function php_persistence_example_identity_next(Attempt $attempt): string
 {
-    $disposition = $attempt->settlement()?->disposition;
-
-    return match ($disposition) {
+    return match ($attempt->settlement()?->disposition) {
         // Owned finished and the idle session is confirmed. Nothing is pending.
-        Disposition::IdleConfirmed => 'continue',
-        // Your transaction is still active and the change in it is pending. You end it.
-        Disposition::HostActiveConfirmed => 'host-decides',
-        // This attempt had no authority over the connection: nothing was started.
-        Disposition::NoAccess => 'continue',
-        // Stop every alias of this PDO, reconcile the database outcome and retire the connection.
-        default => 'stop',
+        Disposition::IdleConfirmed => 'idle-confirmed',
+        // Your own transaction is still active and the change in it is pending. You decide how it ends.
+        Disposition::HostActiveConfirmed => 'host-transaction-active',
+        // This attempt was refused and started nothing. The connection may still be claimed or retired:
+        // use the Host's own authority over the PDO, never a generic continue.
+        Disposition::NoAccess => 'no-authority',
+        // DiscardRequired, or no receipt at all: stop every alias, reconcile the outcome and retire the PDO.
+        default => 'discard',
     };
 }
 
 $schema = php_persistence_example_env('PHP_PERSISTENCE_IT_DATABASE');
-$table = php_persistence_example_table_name('identity');
+$catalog = php_persistence_example_table_name('identity_catalog');
+$tenants = php_persistence_example_table_name('identity_tenants');
 $pdo = new PDO(
     'mysql:host=' . php_persistence_example_env('PHP_PERSISTENCE_IT_HOST')
         . ';port=' . php_persistence_example_env('PHP_PERSISTENCE_IT_PORT') . ';dbname=' . $schema . ';charset=utf8mb4',
     php_persistence_example_env('PHP_PERSISTENCE_IT_USER'),
     php_persistence_example_env('PHP_PERSISTENCE_IT_PASSWORD'),
-    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5],
+    // Eligible by construction: the library cannot switch multi-statements off afterwards.
+    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5, Pdo\Mysql::ATTR_MULTI_STATEMENTS => false],
 );
 $observer = php_persistence_example_connect();
-$observer->exec("CREATE TABLE $table (tenant_id BIGINT UNSIGNED NOT NULL, code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, label VARCHAR(32) NOT NULL, is_active TINYINT NOT NULL DEFAULT 0, PRIMARY KEY (tenant_id, code), UNIQUE KEY uq_label (label)) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $catalog (code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, label VARCHAR(32) NOT NULL, UNIQUE KEY uq_label (label)) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $tenants (tenant_id BIGINT UNSIGNED NOT NULL, code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, label VARCHAR(32) NOT NULL, PRIMARY KEY (tenant_id, code)) ENGINE=InnoDB");
 
-$labelOf = static function (string $code) use ($observer, $table): string {
-    $statement = php_persistence_example_require_statement($observer->prepare("SELECT label FROM $table WHERE code = ?"), 'Cannot prepare the observer read');
-    $statement->execute([$code]);
+/** One independent read per key component: the observer sees only what is committed. */
+$labelOf = static function (string $table, string $code, ?int $tenant = null) use ($observer): string {
+    $sql = "SELECT label FROM $table WHERE code = ?" . ($tenant === null ? '' : ' AND tenant_id = ?');
+    $statement = php_persistence_example_require_statement($observer->prepare($sql), 'Cannot prepare the observer read');
+    $statement->execute($tenant === null ? [$code] : [$code, $tenant]);
+    $value = php_persistence_example_to_string($statement->fetchColumn());
+    php_persistence_example_assert($statement->closeCursor(), 'Cannot close the observer read');
 
-    return php_persistence_example_to_string($statement->fetchColumn());
+    return $value;
 };
 
 try {
-    $observer->exec("INSERT INTO $table (tenant_id, code, label) VALUES (42, 'ABC-001', 'original'), (42, 'ABC-002', 'second'), (43, 'ABC-001', 'other tenant')");
+    $observer->exec("INSERT INTO $catalog (code, label) VALUES ('ABC-001', 'original'), ('ABC-002', 'second')");
+    $observer->exec("INSERT INTO $tenants (tenant_id, code, label) VALUES (42, 'ABC-001', 'a'), (42, 'ABC-002', 'b'), (43, 'ABC-001', 'c')");
 
-    // ---- Basic: one trusted plan, then only the identity and the changed values -------------------------------------
-    echo "Input -> a plan registered once for the table; identity 'ABC-001' for tenant 42\n";
-    $plan = new SafeMatchedIdentityMutationPlan(
-        schema: $schema,
-        table: $table,
-        keyColumns: ['tenant_id' => Domain::integer(0, '18446744073709551615'), 'code' => Domain::text()],
-        writableColumns: ['label', 'is_active'],
-    );
+    // ---- Basic: one textual identity -------------------------------------------------------------------------------
+    echo "Input -> a catalog keyed by the textual code; 'ABC-001' is renamed, 'ABC-002' is its neighbour\n";
+    $plan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $catalog, keyColumns: ['code' => Domain::text()], writableColumns: ['label']);
 
     $durable = new Attempt();
-    php_persistence_example_assert($durable->runByIdentity($pdo, $plan, ['tenant_id' => 42, 'code' => 'ABC-001'], ['label' => 'renamed', 'is_active' => true]), 'The identity must match');
-    php_persistence_example_assert(php_persistence_example_identity_action($durable) === 'continue', 'An idle session ends Owned and confirmed');
-    php_persistence_example_assert($labelOf('ABC-001') === 'renamed' || $labelOf('ABC-001') === 'other tenant', 'The change is durable for every other session');
+    php_persistence_example_assert($durable->runByIdentity($pdo, $plan, 'ABC-001', ['label' => 'renamed']), 'The scalar identity must match');
+    php_persistence_example_assert(php_persistence_example_identity_next($durable) === 'idle-confirmed', 'An idle session ends Owned and confirmed');
+    php_persistence_example_assert($labelOf($catalog, 'ABC-001') === 'renamed' && $labelOf($catalog, 'ABC-002') === 'second', 'Only the identified row changed, and it is durable');
     $absent = new Attempt();
-    php_persistence_example_assert(!$absent->runByIdentity($pdo, $plan, ['tenant_id' => 42, 'code' => 'MISSING'], ['label' => 'unused']), 'A missing identity returns false');
+    php_persistence_example_assert(!$absent->runByIdentity($pdo, $plan, ['code' => 'MISSING'], ['label' => 'unused']), 'A missing identity returns false, given as a map');
     php_persistence_example_assert($absent->settlement()?->operationOutcome === Effect::NoMatch, 'Absence carries its own evidence, it is not a failure');
-    echo "Result -> idle session: Owned, durable; an unknown identity returned false and changed nothing\n";
+    echo "Result -> an idle session ran Owned and durable; an unknown identity returned false and changed nothing\n";
 
     $pdo->beginTransaction();
-    $pdo->exec("UPDATE $table SET is_active = 1 WHERE tenant_id = 42 AND code = 'ABC-002'");
     $pending = new Attempt();
-    php_persistence_example_assert($pending->runByIdentity($pdo, $plan, ['tenant_id' => 42, 'code' => 'ABC-002'], ['label' => 'second renamed']), 'The joined change must match');
+    php_persistence_example_assert($pending->runByIdentity($pdo, $plan, 'ABC-002', ['label' => 'second renamed']), 'The joined change must match');
     php_persistence_example_assert($pending->settlement()?->operationOutcome === Effect::PendingHost, 'True inside your transaction is pending, not durable');
-    php_persistence_example_assert(php_persistence_example_identity_action($pending) === 'host-decides', 'The Host owns the outer end');
-    php_persistence_example_assert($labelOf('ABC-002') === 'second', 'Other sessions do not see the pending change');
+    php_persistence_example_assert(php_persistence_example_identity_next($pending) === 'host-transaction-active', 'The Host owns the outer end');
+    php_persistence_example_assert($labelOf($catalog, 'ABC-002') === 'second', 'Other sessions do not see the pending change');
     $pdo->commit();
-    php_persistence_example_assert($labelOf('ABC-002') === 'second renamed', 'The Host commit made it durable');
-    echo "Boundary -> inside the caller's transaction the same call was JoinHost; the caller's commit made it durable\n";
+    php_persistence_example_assert($labelOf($catalog, 'ABC-002') === 'second renamed' && $labelOf($catalog, 'ABC-001') === 'renamed', 'The Host commit made it durable');
+    echo "Boundary -> inside the caller's transaction the same call joined it; the caller's commit made it durable\n";
 
-    // Failure: the same actionable path. A duplicate label violates a unique key inside the UPDATE.
+    // Failure: a duplicate label violates a unique key inside the UPDATE.
     $pdo->beginTransaction();
-    $pdo->exec("UPDATE $table SET is_active = 1 WHERE tenant_id = 43 AND code = 'ABC-001'");
     $failing = new Attempt();
     $original = null;
     try {
-        $failing->runByIdentity($pdo, $plan, ['tenant_id' => 42, 'code' => 'ABC-002'], ['label' => 'renamed']);
+        $failing->runByIdentity($pdo, $plan, 'ABC-002', ['label' => 'renamed']);
     } catch (PDOException $original) {
-        // Take the Host action before any other SQL on this PDO.
+        // Read the receipt before any other SQL on this PDO. The first throwable is kept untouched.
     }
     php_persistence_example_assert($original instanceof PDOException, 'The original driver failure escapes unchanged');
     $receipt = $failing->settlement();
-    php_persistence_example_assert($receipt?->operationOutcome === Effect::LocalUndone && $receipt->driverCode === 1062, 'Only this operation was undone, and the engine code is kept');
-    php_persistence_example_assert(php_persistence_example_identity_action($failing) === 'host-decides', 'The Host transaction is still active and the Host decides');
+    php_persistence_example_assert(
+        $receipt?->operationOutcome === Effect::LocalUndone && $receipt->failureStage === Stage::Update && $receipt->driverCode === 1062,
+        'Only this operation was undone, and the stage and engine code are kept',
+    );
+    php_persistence_example_assert(php_persistence_example_identity_next($failing) === 'host-transaction-active', 'The Host transaction is still active and only the Host ends it');
     $pdo->rollBack();
-    php_persistence_example_assert($labelOf('ABC-002') === 'second renamed', 'The Host rolled back its own work after the failure');
+    php_persistence_example_assert($labelOf($catalog, 'ABC-002') === 'second renamed', 'The Host ended its own transaction and nothing of the failed call remains');
     echo "Failure -> the driver exception escaped, the receipt named the stage and code, and the Host ended its own transaction\n";
 
-    // ---- Professional: explicit ownership with a composite identity -------------------------------------------------
-    $explicit = new Attempt();
-    php_persistence_example_assert($explicit->runByIdentity($pdo, $plan, ['code' => 'ABC-001', 'tenant_id' => 43], ['label' => 'tenant 43'], Ownership::Owned), 'The identity may be given in any order');
-    php_persistence_example_assert($labelOf('ABC-001') === 'renamed' || $labelOf('ABC-001') === 'tenant 43', 'Explicit Owned committed');
+    // ---- Professional: composite identity with explicit ownership --------------------------------------------------
+    $composite = new SafeMatchedIdentityMutationPlan(
+        schema: $schema,
+        table: $tenants,
+        keyColumns: ['tenant_id' => Domain::integer(0, '18446744073709551615'), 'code' => Domain::text()],
+        writableColumns: ['label'],
+    );
+
+    $owned = new Attempt();
+    php_persistence_example_assert($owned->runByIdentity($pdo, $composite, ['code' => 'ABC-001', 'tenant_id' => 43], ['label' => 'tenant 43'], Ownership::Owned), 'The identity may be given in any order');
+    php_persistence_example_assert(php_persistence_example_identity_next($owned) === 'idle-confirmed', 'Explicit Owned on an idle session is confirmed');
+    php_persistence_example_assert(
+        $labelOf($tenants, 'ABC-001', 43) === 'tenant 43' && $labelOf($tenants, 'ABC-001', 42) === 'a' && $labelOf($tenants, 'ABC-002', 42) === 'b',
+        'Only the full key (43, ABC-001) changed: the same code of another tenant and the neighbour are untouched',
+    );
+
+    $pdo->beginTransaction();
+    $joined = new Attempt();
+    php_persistence_example_assert($joined->runByIdentity($pdo, $composite, ['tenant_id' => '42', 'code' => 'ABC-001'], ['label' => 'tenant 42'], Ownership::JoinHost), 'The explicit JoinHost identity must match');
+    php_persistence_example_assert($joined->settlement()?->operationOutcome === Effect::PendingHost, 'Explicit JoinHost leaves the change pending');
+    php_persistence_example_assert(php_persistence_example_identity_next($joined) === 'host-transaction-active' && $pdo->inTransaction(), 'The Host transaction is still active');
+    php_persistence_example_assert($labelOf($tenants, 'ABC-001', 42) === 'a', 'Other sessions do not see the pending change');
+    $pdo->commit();
+    php_persistence_example_assert(
+        $labelOf($tenants, 'ABC-001', 42) === 'tenant 42' && $labelOf($tenants, 'ABC-001', 43) === 'tenant 43' && $labelOf($tenants, 'ABC-002', 42) === 'b',
+        'The Host commit made exactly the full key (42, ABC-001) durable',
+    );
 
     $pdo->beginTransaction();
     $mismatch = new Attempt();
     $refused = null;
     try {
-        $mismatch->runByIdentity($pdo, $plan, ['tenant_id' => 42, 'code' => 'ABC-001'], ['label' => 'never'], Ownership::Owned);
+        $mismatch->runByIdentity($pdo, $composite, ['tenant_id' => 42, 'code' => 'ABC-001'], ['label' => 'never'], Ownership::Owned);
     } catch (InvalidTransactionConfigurationException $refused) {
         // An explicit mode that does not match the state is refused, and nothing was started.
     }
     php_persistence_example_assert($refused instanceof InvalidTransactionConfigurationException, 'Explicit Owned inside a Host transaction is refused');
-    php_persistence_example_assert($mismatch->settlement()?->disposition === Disposition::NoAccess, 'A refusal grants no authority and sends no work');
-    php_persistence_example_assert($pdo->inTransaction(), 'The Host transaction is untouched');
+    php_persistence_example_assert(php_persistence_example_identity_next($mismatch) === 'no-authority', 'A refusal grants no authority and sends no work');
+    php_persistence_example_assert($pdo->inTransaction(), 'The Host transaction is untouched, and only the Host ends it');
     $pdo->rollBack();
-    echo "Professional -> a composite identity in any key order, an explicit ownership, and a mismatch refused with no fallback\n";
+    php_persistence_example_assert($labelOf($tenants, 'ABC-001', 42) === 'tenant 42', 'The refused call changed nothing');
+    echo "Professional -> a composite identity with explicit Owned and JoinHost proven on the full key, and a mismatch refused with no fallback\n";
 } finally {
-    // Release the fixture's variable before the observer drops its table.
-    // An application must isolate a retired connection and all its aliases.
+    // Release the fixture's variable before the observer drops its tables. An application must isolate a
+    // retired connection and all its aliases. A failing cleanup must not bury the first error in flight.
     unset($pdo);
-    $observer->exec("DROP TABLE IF EXISTS $table");
+    foreach ([$catalog, $tenants] as $table) {
+        try {
+            $observer->exec("DROP TABLE IF EXISTS $table");
+        } catch (Throwable $cleanup) {
+            fwrite(STDERR, 'Fixture cleanup failed: ' . $cleanup->getMessage() . "\n");
+        }
+    }
 }
 
 echo "SAFE MATCHED IDENTITY MUTATION EXAMPLE OK\n";

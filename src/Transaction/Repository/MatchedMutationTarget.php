@@ -28,9 +28,16 @@ final readonly class MatchedMutationTarget
     private function __construct(
         public string $schema,
         public string $table,
+        #[SensitiveParameter]
         private array $columns,
         private ?int $legacyKey,
     ) {}
+
+    /** Whether this is the published single positive integer identity, whose admission and SQL stay unchanged. */
+    public function isLegacy(): bool
+    {
+        return $this->legacyKey !== null;
+    }
 
     /** The published single positive integer identity, with its original SQL and proof. */
     public static function legacy(SafeMatchedMutationPlan $plan, int $key): self
@@ -99,7 +106,8 @@ final readonly class MatchedMutationTarget
     }
 
     /**
-     * Proves that the locked row carries the exact identity in the declared domain.
+     * Proves what the locked read can show about the exact identity in the declared domain. It does not certify the
+     * schema: a text domain over a numeric column is only detectable when the driver returns the number as a number.
      *
      * @param list<mixed> $row
      *
