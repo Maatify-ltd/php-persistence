@@ -219,10 +219,42 @@ function publishedObserveInstallation(string $path, int $commandStatus): ?array
     return $installation;
 }
 
-/** Accepts the exact Stable version with or without Composer's tag prefix. */
-function publishedVersion(mixed $version): bool
+/** Accepts the exact version with or without Composer's tag prefix. */
+function publishedVersion(mixed $version, string $target): bool
 {
-    return $version === RELEASE_TARGET || $version === 'v' . RELEASE_TARGET;
+    return $version === $target || $version === 'v' . $target;
+}
+
+/**
+ * Validates the retained qualification evidence of a Release Artifact Verification PASS and binds it to the
+ * exact package, target and SHA. The semantic review is never repeated here and live main is never consulted:
+ * the evidence names the archive bytes that the published distribution must equal.
+ *
+ * @return array{tree: string, gitArchiveSha256: string, composerArchiveSha256: string, acceptedRecordSha256: string}
+ */
+function publishedEvidence(string $json, string $target, string $sha): array
+{
+    try {
+        $evidence = publishedJson($json);
+    } catch (RuntimeException|JsonException) {
+        throw new RuntimeException('The retained qualification evidence is not a JSON object');
+    }
+    $archives = $evidence['archives'] ?? null;
+    $git = is_array($archives) ? ($archives['git'] ?? null) : null;
+    $composer = is_array($archives) ? ($archives['composer'] ?? null) : null;
+    $tree = $evidence['tree'] ?? null;
+    $record = $evidence['acceptedRecordSha256'] ?? null;
+    if (($evidence['package'] ?? null) !== RELEASE_PACKAGE || ($evidence['target'] ?? null) !== $target || ($evidence['sha'] ?? null) !== $sha
+        || ($evidence['result'] ?? null) !== 'RAV PASS' || ($evidence['central'] ?? null) !== 'CONFORMANT'
+        || !is_string($tree) || preg_match('/\A[0-9a-f]{40}\z/D', $tree) !== 1
+        || !is_string($git) || preg_match('/\A[0-9a-f]{64}\z/D', $git) !== 1
+        || !is_string($composer) || preg_match('/\A[0-9a-f]{64}\z/D', $composer) !== 1
+        || !is_string($record) || preg_match('/\A[0-9a-f]{64}\z/D', $record) !== 1
+    ) {
+        throw new RuntimeException('The retained qualification evidence does not bind this package, target and SHA to a RAV PASS');
+    }
+
+    return ['tree' => $tree, 'gitArchiveSha256' => $git, 'composerArchiveSha256' => $composer, 'acceptedRecordSha256' => $record];
 }
 
 /**
@@ -287,11 +319,11 @@ function publishedReference(array $metadata, string $sha): void
  *
  * @param array<array-key, mixed> $metadata
  */
-function publishedResolvedVersion(array $metadata, string $sha): string
+function publishedResolvedVersion(array $metadata, string $sha, string $target): string
 {
     $versions = $metadata['versions'] ?? null;
     $version = is_array($versions) && count($versions) === 1 ? $versions[0] ?? null : null;
-    if (($metadata['name'] ?? null) !== RELEASE_PACKAGE || !is_string($version) || !publishedVersion($version)) {
+    if (($metadata['name'] ?? null) !== RELEASE_PACKAGE || !is_string($version) || !publishedVersion($version, $target)) {
         throw new RuntimeException('Packagist did not resolve the exact package and release version');
     }
     publishedReference($metadata, $sha);
@@ -306,14 +338,14 @@ function publishedResolvedVersion(array $metadata, string $sha): string
  * @param array<array-key, mixed> $installation
  * @return array<array-key, mixed>
  */
-function publishedInstalledPackage(array $installation, string $sha): array
+function publishedInstalledPackage(array $installation, string $sha, string $target): array
 {
     $matches = publishedPackageMatches($installation);
     if ($matches === null) {
         throw new RuntimeException('Composer did not record installed packages');
     }
     $package = $matches[0] ?? null;
-    if (count($matches) !== 1 || !is_array($package) || !publishedVersion($package['version'] ?? null)
+    if (count($matches) !== 1 || !is_array($package) || !publishedVersion($package['version'] ?? null, $target)
         || ($package['installation-source'] ?? null) !== 'dist'
         || ($package['install-path'] ?? null) !== '../' . RELEASE_PACKAGE
     ) {
@@ -332,7 +364,7 @@ function publishedInstalledPackage(array $installation, string $sha): array
  * @param (Closure(array<string, mixed>): void)|null $record
  * @return array<string, string>
  */
-function publishedContents(string $reference, string $installed, array $runtime, ?Closure $record = null): array
+function publishedContents(string $reference, string $installed, array $runtime, string $target, ?Closure $record = null): array
 {
     $expectedFiles = publishedInventory($reference);
     $installedFiles = publishedInventory($installed);
@@ -377,7 +409,7 @@ function publishedContents(string $reference, string $installed, array $runtime,
             . implode(', ', [...array_keys($missingOrChanged), ...array_keys($extra)]));
     }
 
-    verifyReleasePresentation($installed, RELEASE_TARGET);
+    requireReleasePresentation($installed, $target);
 
     return $installedFiles;
 }
@@ -388,20 +420,33 @@ if (!is_string($scriptFilename) || realpath($scriptFilename) !== __FILE__) {
     return;
 }
 
-$arguments = $_SERVER['argv'] ?? [];
-if (!is_array($arguments) || count($arguments) !== 3 || ($arguments[1] ?? null) !== '--target=' . RELEASE_TARGET
-    || !is_string($arguments[2] ?? null) || preg_match('/^--sha=([0-9a-f]{40})$/D', $arguments[2], $matches) !== 1
-) {
+const PUBLISHED_USAGE = 'Usage: composer release:verify-published -- --target=<exact SemVer> --sha=<full qualified SHA> --evidence=<retained qualification evidence file>';
+
+$target = null;
+$sha = null;
+$evidencePath = null;
+foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [], 1) as $argument) {
+    if (is_string($argument) && preg_match('/\A--target=(.+)\z/Ds', $argument, $matches) === 1 && $target === null && releaseTargetIsValid($matches[1])) {
+        $target = $matches[1];
+    } elseif (is_string($argument) && preg_match('/\A--sha=([0-9a-f]{40})\z/D', $argument, $matches) === 1 && $sha === null) {
+        $sha = $matches[1];
+    } elseif (is_string($argument) && preg_match('/\A--evidence=(.+)\z/Ds', $argument, $matches) === 1 && $evidencePath === null) {
+        $evidencePath = $matches[1];
+    } else {
+        publishedLog('RESULT', ['integrity' => 'NOT PASS', 'stage' => 'usage', 'exitCode' => EXIT_USAGE, 'cleanup' => 'not-started']);
+        fail(EXIT_USAGE, PUBLISHED_USAGE);
+    }
+}
+if ($target === null || $sha === null || $evidencePath === null) {
     publishedLog('RESULT', ['integrity' => 'NOT PASS', 'stage' => 'usage', 'exitCode' => EXIT_USAGE, 'cleanup' => 'not-started']);
-    fail(EXIT_USAGE, 'Usage: composer release:verify-published -- --target=' . RELEASE_TARGET . ' --sha=<full qualified SHA>');
+    fail(EXIT_USAGE, PUBLISHED_USAGE);
 }
 
-$sha = $matches[1];
 $root = dirname(__DIR__);
-$tag = 'refs/tags/v' . RELEASE_TARGET;
+$tag = 'refs/tags/v' . $target;
 publishedLog('EXPECTED', [
     'package' => RELEASE_PACKAGE,
-    'target' => RELEASE_TARGET,
+    'target' => $target,
     'sha' => $sha,
     'tag' => $tag,
     'installationSource' => 'dist',
@@ -421,10 +466,13 @@ try {
     if (publishedCommand(['git', 'rev-parse', '--verify', $tag . '^{commit}'], $root) !== $sha) {
         throw new RuntimeException('The release tag must resolve to the exact qualified SHA');
     }
+    $stage = 'evidence';
+    $qualified = publishedEvidence(publishedRead($evidencePath), $target, $sha);
+    publishedLog('EVIDENCE', ['target' => $target, 'sha' => $sha, 'tree' => $qualified['tree'], 'acceptedRecordSha256' => $qualified['acceptedRecordSha256']]);
 
     $stage = 'manifest';
     $manifest = json_encode([
-        'require' => [RELEASE_PACKAGE => RELEASE_TARGET],
+        'require' => [RELEASE_PACKAGE => $target],
         'repositories' => ['packagist.org' => ['type' => 'composer', 'url' => 'https://repo.packagist.org']],
         'config' => ['preferred-install' => 'dist', 'allow-plugins' => false],
     ], JSON_THROW_ON_ERROR);
@@ -449,12 +497,12 @@ try {
     }
 
     $stage = 'resolution';
-    [$composerStatus, $metadataOutput] = publishedComposer(['show', '--all', RELEASE_PACKAGE, RELEASE_TARGET, '--format=json'], $workspace);
+    [$composerStatus, $metadataOutput] = publishedComposer(['show', '--all', RELEASE_PACKAGE, $target, '--format=json'], $workspace);
     $metadata = publishedObserveResolution($metadataOutput, $composerStatus);
     if ($composerStatus !== 0 || $metadata === null) {
         throw new RuntimeException('Composer resolution failed');
     }
-    publishedResolvedVersion($metadata, $sha);
+    publishedResolvedVersion($metadata, $sha, $target);
 
     $stage = 'composer-update';
     [$composerStatus] = publishedComposer(['update', '--prefer-dist', '--no-progress'], $workspace);
@@ -467,7 +515,7 @@ try {
     if ($installation === null) {
         throw new RuntimeException('Composer installation metadata is unavailable');
     }
-    publishedInstalledPackage($installation, $sha);
+    publishedInstalledPackage($installation, $sha, $target);
 
     $stage = 'reference-archive';
     $composerStatus = null;
@@ -477,6 +525,9 @@ try {
         throw new RuntimeException('Cannot create reference directory');
     }
     publishedCommand(['git', 'archive', '--format=tar', '--output=' . $archive, $sha], $root);
+    if (hash_file('sha256', $archive) !== $qualified['gitArchiveSha256']) {
+        throw new RuntimeException('The qualified git archive differs from the retained qualification evidence');
+    }
     publishedCommand(['tar', '-xf', $archive, '-C', $reference], $workspace);
     $runtime = publishedCommand(['git', 'ls-tree', '-r', '--name-only', $sha, '--', 'src'], $root);
     $stage = 'content';
@@ -484,6 +535,7 @@ try {
         $reference,
         $workspace . '/vendor/' . RELEASE_PACKAGE,
         $runtime === '' ? [] : explode("\n", $runtime),
+        $target,
         static fn(array $evidence) => publishedLog('CONTENT', $evidence),
     );
     $stage = 'complete';
@@ -506,6 +558,6 @@ publishedLog('RESULT', [
     'cleanup' => $clean ? 'verified' : 'failed',
 ]);
 if ($status === 0) {
-    echo 'PAV VERIFICATION OK target=' . RELEASE_TARGET . " sha={$sha}\n";
+    echo 'PAV VERIFICATION OK target=' . $target . " sha={$sha}\n";
 }
 exit($status);

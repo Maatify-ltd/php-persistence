@@ -1,0 +1,36 @@
+{
+    "profileVersion": 1,
+    "package": "maatify/php-persistence",
+    "changelogCarrier": "first-release-heading-after-unreleased",
+    "obligations": [
+        {"id": "RP-MANIFEST", "mode": "A", "evidence": "composer.json names the exact package, type, license and production PSR-4 autoload, and carries no version field."},
+        {"id": "RP-FILES", "mode": "A", "evidence": "Every required consumer file, the verification profile and all runtime source are present in both the git archive and the composer archive."},
+        {"id": "RP-DIST", "mode": "A", "evidence": "Both archives are byte-identical to the candidate tree for every file, hold only allowed paths and no private key material."},
+        {"id": "RP-ID-TARGET", "mode": "A+B", "evidence": "README.md declares the exact target identity line once; semantic review judges every other identity claim."},
+        {"id": "RP-INSTALL", "mode": "A+B", "evidence": "README.md declares the exact target install command and its conditional-resolution sentence once; semantic review judges competing or hidden install commands."},
+        {"id": "RP-NO-FALSE-PUB", "mode": "B", "evidence": "Semantic review of every release-facing document, read in full from the raw archive bytes."},
+        {"id": "RP-TIME-SCOPE", "mode": "B", "evidence": "Semantic review of every retained live or current fact about an earlier version."},
+        {"id": "RP-CL-STRUCT", "mode": "A", "evidence": "The first release heading after the Unreleased heading of CHANGELOG.md is exactly the undated target heading."},
+        {"id": "RP-CL-SEMANTIC", "mode": "B", "evidence": "Semantic review of every release heading of CHANGELOG.md, including content that rendering would hide."},
+        {"id": "RP-SEC-LIFECYCLE", "mode": "A+B", "evidence": "SECURITY.md declares the artifact lifecycle line for the exact target once; semantic review judges the published support lines."}
+    ],
+    "literals": [
+        {"obligation": "RP-ID-TARGET", "file": "README.md", "kind": "line", "text": "This release artifact targets Stable `{target}`."},
+        {"obligation": "RP-INSTALL", "file": "README.md", "kind": "line", "text": "The following command resolves after this exact version is published on Packagist."},
+        {"obligation": "RP-INSTALL", "file": "README.md", "kind": "line", "text": "composer require maatify/php-persistence:{target}"},
+        {"obligation": "RP-SEC-LIFECYCLE", "file": "SECURITY.md", "kind": "line", "text": "This security policy accompanies the Stable target `{target}`."}
+    ],
+    "reviewFiles": [
+        "README.md",
+        "CHANGELOG.md",
+        "SECURITY.md",
+        "PHP_PERSISTENCE_PACKAGE_REFERENCE.md",
+        "CONTRIBUTING.md",
+        "llms.txt",
+        "docs/guides/USAGE_GUIDE.md",
+        "docs/guides/CONSUMER_VERIFICATION.md",
+        "docs/guides/RELEASE_ARTIFACT_VERIFICATION.md",
+        "docs/release/verification-profile.json"
+    ],
+    "localPolicy": []
+}
