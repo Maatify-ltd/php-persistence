@@ -57,7 +57,7 @@ The target is an exact Stable SemVer such as `1.1.0`: a range, a tag name or a p
 - `RAV EVIDENCE` prints the exact package, target, SHA and tree, the result of each component, both archive hashes and the raw hash of every file of each archive. Retain it outside the candidate tree.
 - `RAV MECHANICAL PASS|FAIL` closes the output. It is a mechanical result only. The command reads no semantic verdict and no acceptance, and it never reports a final RAV result.
 
-The semantic components, and the final RAV result for the exact SHA and target, are the Lead's direct review of the raw release-facing files and of that evidence. The Lead records an actual `RAV PASS` on the release thread (#129) for that exact target and SHA, naming the SHA-256 of the retained evidence. Published Artifact Verification starts only from such a recorded `RAV PASS`; a mechanical pass alone is not enough. For a future target, CI can run the same command on the candidate commit as a mechanical check; the published `1.1.0` is covered by the historical check above.
+The semantic components, and the final RAV result for the exact SHA and target, are the Lead's direct review of the raw release-facing files and of that evidence. The Lead records an actual `RAV PASS` on the release thread (#129) for that exact target and SHA, naming the SHA-256 of the retained evidence. Published Artifact Verification starts only from such a recorded `RAV PASS`; a mechanical pass alone is not enough. For a newly selected release target, required RAV runs on the actual candidate `main` commit and the exact target ([CI Workflow Standard §2.4](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#24-release-sha-qualification) and [§2.5.4](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#254-historical-artifact-checks-after-publication)); CI records the exact target, SHA and outcome of the automated command, and historical evidence never qualifies the new target. No future target is selected or allocated here, and the published `1.1.0` is covered by the historical check above.
 
 The regression suite covers the results with test-owned specimens that do not read live release documentation, the network or a local tag: `tests/Regression/ReleaseVerificationTest.php` for the mechanical components and `tests/Regression/ReleaseArtifactCliTest.php` for the command on a temporary repository.
 
@@ -85,12 +85,17 @@ The Consumer Verification Harness supplies separate runtime evidence. Publicatio
 
 ### Stable 1.1.0 publication check
 
-Verify the published `1.1.0` distribution from the qualified checkout (`published-1.1.0` above, the same `QUALIFIED_SHA`), not from current `main`, with the retained RAV evidence file and the hash that the Lead's acceptance record names:
+Verify the published `1.1.0` distribution from the qualified checkout, not from current `main`. The command below is self-contained: it pins the qualified SHA, takes the absolute path of the retained RAV evidence file from a variable that you set, and runs inside the `published-1.1.0` checkout created above (so the tag resolves in that checkout). The hash is the one that the Lead's acceptance record names.
 
 ```sh
-composer release:verify-published -- --target=1.1.0 --sha="$QUALIFIED_SHA" \
-  --evidence=<retained RAV evidence file> \
-  --evidence-sha256=5c044544813e2caacba5b93acc2c5f3777cae9b212a7a9b6173922c565739f84
+EVIDENCE_FILE=/absolute/path/to/the/retained/rav-evidence-1.1.0.json
+(
+  cd published-1.1.0 &&
+  composer release:verify-published -- --target=1.1.0 \
+    --sha=41bf988a10af522168de18a835947309b03b8376 \
+    --evidence="$EVIDENCE_FILE" \
+    --evidence-sha256=5c044544813e2caacba5b93acc2c5f3777cae9b212a7a9b6173922c565739f84
+)
 ```
 
 The evidence file is the JSON recorded on [#129](https://github.com/Maatify-ltd/php-persistence/issues/129#issuecomment-7336853337), extracted without a prefix or a trailing newline. The original execution of this check on 2026-12-02 and its complete log are retained on the same thread.
