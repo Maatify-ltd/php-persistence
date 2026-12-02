@@ -32,6 +32,9 @@ final class PublishedArtifactEvidenceTest extends TestCase
         yield 'qualified git files differ from the evidence' => ['evidence-git-files', 1, 'binding'];
         yield 'installed files differ from the qualified composer archive' => ['evidence-composer-files', 1, 'binding'];
         yield 'evidence of a failed mechanical check' => ['evidence-mechanical', 1, 'evidence'];
+        yield 'evidence whose summary contradicts a failed component' => ['evidence-contradiction', 1, 'evidence'];
+        yield 'evidence without the per-component results' => ['evidence-no-components', 1, 'evidence'];
+        yield 'evidence missing one required component' => ['evidence-missing-component', 1, 'evidence'];
     }
 
     #[DataProvider('outcomes')]
@@ -97,6 +100,19 @@ final class PublishedArtifactEvidenceTest extends TestCase
             ksort($raw);
             $gitFiles = $case === 'evidence-git-files' ? [...$raw, 'README.md' => str_repeat('e', 64)] : $raw;
             $composerFiles = $case === 'evidence-composer-files' ? [...$raw, 'README.md' => str_repeat('f', 64)] : $raw;
+            $components = [];
+            foreach (releaseMechanicalIdentifiers() as $identifier) {
+                $components[$identifier] = ['status' => 'PASS', 'reason' => ''];
+            }
+            if ($case === 'evidence-mechanical' || $case === 'evidence-contradiction') {
+                $components['RP-DIST'] = ['status' => 'FAIL', 'reason' => 'bytes differ'];
+            }
+            if ($case === 'evidence-missing-component') {
+                unset($components['RP-FILES']);
+            }
+            if ($case === 'evidence-no-components') {
+                $components = [];
+            }
             $document = json_encode([
                 'package' => 'maatify/php-persistence',
                 'target' => '1.1.0',
@@ -105,6 +121,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 'archives' => ['git' => $case === 'evidence-archive' ? str_repeat('b', 64) : hash_file('sha256', $archive), 'composer' => str_repeat('c', 64)],
                 'files' => ['git' => $gitFiles, 'composer' => $composerFiles],
                 'mechanical' => $case === 'evidence-mechanical' ? 'FAIL' : 'PASS',
+                'components' => $components,
             ], JSON_THROW_ON_ERROR);
             self::assertNotFalse(file_put_contents($evidence, $document));
             $retainedHash = hash('sha256', $document);
@@ -147,7 +164,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::assertSame($exit === 0, str_contains($output, 'PAV VERIFICATION OK'));
             self::assertSame('dist', $records['EXPECTED']['installationSource']);
 
-            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-mechanical'], true)) {
+            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-mechanical', 'evidence-contradiction', 'evidence-no-components', 'evidence-missing-component'], true)) {
                 self::assertArrayNotHasKey('EVIDENCE', $records, 'Evidence for another SHA is rejected before it is recorded as accepted.');
                 self::assertArrayNotHasKey('COMPOSER', $records, 'No Composer command runs before the evidence is bound.');
 

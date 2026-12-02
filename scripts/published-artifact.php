@@ -248,6 +248,12 @@ function publishedEvidence(string $json, string $retainedSha256, string $target,
     $composer = is_array($archives) ? ($archives['composer'] ?? null) : null;
     $tree = $evidence['tree'] ?? null;
     $files = is_array($evidence['files'] ?? null) ? $evidence['files'] : [];
+    $components = [];
+    foreach (is_array($evidence['components'] ?? null) ? $evidence['components'] : [] as $identifier => $component) {
+        if (is_string($identifier) && is_array($component) && is_string($component['status'] ?? null) && is_string($component['reason'] ?? null)) {
+            $components[$identifier] = ['status' => $component['status'], 'reason' => $component['reason']];
+        }
+    }
     if (($evidence['package'] ?? null) !== RELEASE_PACKAGE || ($evidence['target'] ?? null) !== $target || ($evidence['sha'] ?? null) !== $sha
         || ($evidence['mechanical'] ?? null) !== 'PASS'
         || !is_string($tree) || preg_match('/\A[0-9a-f]{40}\z/D', $tree) !== 1
@@ -255,6 +261,11 @@ function publishedEvidence(string $json, string $retainedSha256, string $target,
         || !is_string($composer) || preg_match('/\A[0-9a-f]{64}\z/D', $composer) !== 1
     ) {
         throw new RuntimeException('The retained RAV evidence does not bind this package, target and SHA to a mechanical pass');
+    }
+    // The summary must agree with the per-component results that the verifier produced: a missing, failed or
+    // contradictory required component is rejected with the same check the verifier applies.
+    if (!releaseMechanicalPasses($components) || count($components) !== count(releaseMechanicalIdentifiers())) {
+        throw new RuntimeException('The retained RAV evidence lacks a passing result for every required mechanical component');
     }
     $maps = [];
     foreach (['git', 'composer'] as $label) {

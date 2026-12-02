@@ -80,6 +80,7 @@ final class ReleaseVerificationTest extends TestCase
         yield 'a required line ending in CR' => ['RP-ID-TARGET', ['README.md' => str_replace("\n", "\r\n", $documents['README.md'])]];
         yield 'a dated target heading' => ['RP-CL-STRUCT', ['CHANGELOG.md' => str_replace('## [1.1.0]', '## [1.1.0] - 2026-12-01', $documents['CHANGELOG.md'])]];
         yield 'a missing carrier line' => ['RP-CL-STRUCT', ['CHANGELOG.md' => "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-07-01\n"]];
+        yield 'the exact undated section repeated' => ['RP-CL-STRUCT', ['CHANGELOG.md' => $documents['CHANGELOG.md'] . "\n## [1.1.0]\n\nA repeated section.\n"]];
         yield 'a misplaced carrier line' => ['RP-CL-STRUCT', ['CHANGELOG.md' => "# Changelog\n\n## [Unreleased]\n\n## [1.0.1] - 2026-08-01\n\n## [1.1.0]\n"]];
         yield 'a missing lifecycle line' => ['RP-SEC-LIFECYCLE', ['SECURITY.md' => "# Security Policy\n\nThe support line `1.x` is supported.\n"]];
     }
@@ -93,6 +94,15 @@ final class ReleaseVerificationTest extends TestCase
         self::assertContains($obligation, self::failing($assessment));
         $passing = ['RP-MANIFEST' => ['status' => 'PASS', 'reason' => ''], 'RP-FILES' => ['status' => 'PASS', 'reason' => ''], 'RP-DIST' => ['status' => 'PASS', 'reason' => '']];
         self::assertFalse(releaseMechanicalPasses($assessment + $passing));
+    }
+
+    public function testAnExampleThatShowsTheExactHeadingInsideACodeBlockIsNotASection(): void
+    {
+        $changelog = str_replace('- Release change.', "- Release change.\n\n```md\n## [1.1.0]\n```\n\n~~~\n## [1.1.0]\n~~~", Fixture::DOCUMENTS['CHANGELOG.md']);
+
+        self::assertSame(1, releaseChangelogTargetCount($changelog, '1.1.0'));
+        self::assertSame([], self::failing(self::assess(['CHANGELOG.md' => $changelog])), 'A correct example is not rejected for its form.');
+        self::assertSame(2, releaseChangelogTargetCount(Fixture::DOCUMENTS['CHANGELOG.md'] . "\n## [1.1.0]\n", '1.1.0'));
     }
 
     public function testADatedDuplicateOutsideTheCarrierIsLeftToTheSemanticReview(): void

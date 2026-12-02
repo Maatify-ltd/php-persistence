@@ -69,7 +69,7 @@ function releaseCarriers(string $target): array
 
 /**
  * The carrier line of the CHANGELOG: the first release heading after `## [Unreleased]`, or the first release
- * heading when there is none. Only this declared position is checked.
+ * heading when there is none. Uniqueness of the exact section is checked separately.
  */
 function releaseChangelogCarrier(string $changelog): ?string
 {
@@ -83,6 +83,25 @@ function releaseChangelogCarrier(string $changelog): ?string
     }
 
     return null;
+}
+
+/**
+ * How many times the exact undated heading of the target appears as a whole line. Lines inside a fenced code block
+ * are examples, not sections, and are not counted; this is the only structure the check understands.
+ */
+function releaseChangelogTargetCount(string $changelog, string $target): int
+{
+    $count = 0;
+    $fenced = false;
+    foreach (explode("\n", $changelog) as $line) {
+        if (preg_match('/^[ \t]{0,3}(?:```|~~~)/', $line) === 1) {
+            $fenced = !$fenced;
+        } elseif (!$fenced && $line === '## [' . $target . ']') {
+            ++$count;
+        }
+    }
+
+    return $count;
 }
 
 /**
@@ -104,9 +123,12 @@ function releaseAssessPresentation(string $target, callable $read): array
             $statuses[$carrier['obligation']] = ['status' => 'FAIL', 'reason' => sprintf('a required line appears %d times in %s, not exactly once', $count, $carrier['file'])];
         }
     }
-    $statuses['RP-CL-STRUCT'] = releaseChangelogCarrier($read('CHANGELOG.md')) === '## [' . $target . ']'
-        ? ['status' => 'PASS', 'reason' => '']
-        : ['status' => 'FAIL', 'reason' => 'the CHANGELOG carrier line is missing, dated or misplaced'];
+    $changelog = $read('CHANGELOG.md');
+    $statuses['RP-CL-STRUCT'] = releaseChangelogCarrier($changelog) !== '## [' . $target . ']'
+        ? ['status' => 'FAIL', 'reason' => 'the CHANGELOG carrier line is missing, dated or misplaced']
+        : (releaseChangelogTargetCount($changelog, $target) !== 1
+            ? ['status' => 'FAIL', 'reason' => 'the exact undated target section is not unique in the CHANGELOG']
+            : ['status' => 'PASS', 'reason' => '']);
 
     return $statuses;
 }
