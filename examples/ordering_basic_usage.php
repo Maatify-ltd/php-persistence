@@ -50,6 +50,8 @@ function php_persistence_example_read_orders(PDO $pdo, string $quotedTable, int 
 $pdo = php_persistence_example_connect();
 // Fixture setup and cleanup use their own connection, so the example's connection is never used to clean up.
 $fixture = php_persistence_example_connect();
+// A leftover lock on the example's connection must not make cleanup wait for long; the failure is reported instead.
+$fixture->exec('SET SESSION lock_wait_timeout = 5');
 $table = php_persistence_example_table_name('shipping_rates');
 $quotedTable = '`' . $table . '`';
 $quotedMethods = '`' . php_persistence_example_table_name('shipping_methods') . '`';
@@ -159,18 +161,12 @@ try {
     // connection. When a caller transaction is active, the move participates
     // in it and the caller alone decides its final outcome.
     php_persistence_example_assert($pdo->beginTransaction(), 'failed to begin the caller-owned transaction');
-    $primary = null;
-    try {
-        $participatingMove = $manager->moveWithinScope($pdo, $config, scopeValue: 7, id: 1, newOrder: 1);
-        php_persistence_example_assert($participatingMove === true, 'expected the participating move to succeed');
-        php_persistence_example_assert($pdo->inTransaction(), 'the participating move ended the caller transaction');
-    } catch (Throwable $failure) {
-        $primary = $failure;
-
-        throw $failure;
-    } finally {
-        php_persistence_example_end_host_transaction($pdo, $primary);
-    }
+    $participatingMove = $manager->moveWithinScope($pdo, $config, scopeValue: 7, id: 1, newOrder: 1);
+    php_persistence_example_assert($participatingMove === true, 'expected the participating move to succeed');
+    php_persistence_example_assert($pdo->inTransaction(), 'the participating move ended the caller transaction');
+    // The healthy path: the caller ends its own transaction. After an unexpected failure above, this example sends no
+    // rollback on this connection, because PDO's idea of the transaction is not proof that the server still holds it.
+    php_persistence_example_assert($pdo->rollBack(), 'failed to roll back the caller-owned transaction');
 
     $ordersAfterCallerRollback = php_persistence_example_read_orders($pdo, $quotedTable, 7);
     php_persistence_example_assert(
@@ -184,19 +180,10 @@ try {
     php_persistence_example_assert($firstPosition === 1, 'expected position 1 for the first shipping rate');
 
     php_persistence_example_assert($pdo->beginTransaction(), 'failed to begin the caller-owned append transaction');
-    $primary = null;
-    try {
-        $secondPosition = $append(8, 6);
-        php_persistence_example_assert($secondPosition === 2, 'expected position 2 for the second shipping rate');
-        php_persistence_example_assert($pdo->inTransaction(), 'the append ended the caller transaction');
-        php_persistence_example_assert($pdo->commit(), 'failed to commit the second shipping rate');
-    } catch (Throwable $failure) {
-        $primary = $failure;
-
-        throw $failure;
-    } finally {
-        php_persistence_example_end_host_transaction($pdo, $primary);
-    }
+    $secondPosition = $append(8, 6);
+    php_persistence_example_assert($secondPosition === 2, 'expected position 2 for the second shipping rate');
+    php_persistence_example_assert($pdo->inTransaction(), 'the append ended the caller transaction');
+    php_persistence_example_assert($pdo->commit(), 'failed to commit the second shipping rate');
 
     $newScopeOrders = array_values(php_persistence_example_read_orders($pdo, $quotedTable, 8));
     php_persistence_example_assert($newScopeOrders === [1, 2], 'expected both committed positions in the new scope');
@@ -206,14 +193,12 @@ try {
 
     throw $caught;
 } finally {
-    // A failure never replaces the first one. The Host ends its own open transaction before the fixture connection drops the tables.
-    try {
-        php_persistence_example_end_host_transaction($pdo, $exampleFailure);
-    } finally {
-        php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedTable}"), $exampleFailure);
-        if ($methodsCreated) {
-            php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedMethods}"), $exampleFailure);
-        }
+    // Cleanup uses only the independent fixture connection and sends nothing on the example's connection, whose
+    // transaction state is not confirmed after a failure. A cleanup failure never replaces the first failure, and a
+    // first cleanup failure on a normal path is the failure: later steps do not run.
+    php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedTable}"), $exampleFailure);
+    if ($methodsCreated) {
+        php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedMethods}"), $exampleFailure);
     }
 }
 

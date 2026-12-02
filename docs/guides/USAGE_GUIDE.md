@@ -520,6 +520,10 @@ try {
             $hostPdo = $checkout->returnForHost();
         } else {
             $checkout->discardForHost();
+            if ($primary === null && $disposition === null) {
+                // Nothing failed first, yet no end was ever confirmed: the discard above is not a success.
+                throw new RuntimeException('The checkout ended without a confirmed outcome.');
+            }
         }
     } catch (Throwable $handoffFailure) {
         if ($primary === null) {
@@ -530,7 +534,7 @@ try {
 }
 ```
 
-A failure while ending the transaction, or while handing the connection back or discarding it, never replaces the first failure and never hides itself when there is none. A checkout with no receipt after a success is not a confirmed end: discard it and treat that as a failure of its own. The runnable example applies this pattern to the Global and the Scoped list.
+A failure while ending the transaction, or while handing the connection back or discarding it, never replaces the first failure and never hides itself when there is none. A checkout with no receipt after a success is not a confirmed end: the snippet discards it and then raises that as a failure of its own. The runnable example applies this pattern to the Global and the Scoped list.
 
 Run the [complete example](../../examples/ordering_unique_usage.php) with `composer examples:smoke` to verify append, move and delete on a disposable database; it covers this Global list and the Professional Scoped list below.
 

@@ -18,7 +18,6 @@ use Maatify\PhpPersistence\Ordering\Config\ScopedOrderingConfig;
 use Maatify\PhpPersistence\Ordering\Repository\ProtectedScopedOrderingManager;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandCatalog;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandPlan;
-use Maatify\PhpPersistence\Transaction\DTO\ProtectedTransactionSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionReasonEnum;
 use Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout;
@@ -65,8 +64,6 @@ try {
     ]);
     $manager = new ProtectedScopedOrderingManager();
 
-    $committed = null;
-    $rolledBack = null;
     // The Host's work: prove the parent lock, take the next position under it and insert. A missing parent row or a
     // wrong affected-row count is a failure; the example never goes on without a proved lock.
     $append = static function (PdoProtectedTransactionCheckout $checkout, int $rateId) use ($manager, $ordering): int {
@@ -80,8 +77,9 @@ try {
 
     // ---- Commit path ---------------------------------------------------------------------------------------------
     echo "Input -> lock method 7, append rate 3 under the lock and move it to the front, then commit\n";
+    $commit = PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog);
     php_persistence_example_in_checkout(
-        PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog),
+        $commit,
         static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $ordering, $append, $observer, $itemTable): bool {
             php_persistence_example_assert($append($checkout, 3) === 3, 'Unexpected next position.');
             php_persistence_example_assert($manager->moveWithinScope($checkout, $ordering, 7, 3, newOrder: 1), 'Expected row 3 in scope 7.');
@@ -90,12 +88,9 @@ try {
 
             return true;
         },
-        static function (?ProtectedTransactionSettlementDTO $settled) use (&$committed): void {
-            $committed = $settled;
-        },
     );
     php_persistence_example_assert(
-        $committed?->reason === ProtectedTransactionReasonEnum::Committed && $committed->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        $commit->settlement()?->reason === ProtectedTransactionReasonEnum::Committed && $commit->settlement()->disposition === ProtectedTransactionDispositionEnum::Reusable,
         'The commit must be confirmed and the connection reusable.',
     );
     php_persistence_example_assert(protected_example_order($observer, $itemTable, 7) === [3, 1, 2], 'Unexpected durable order.');
@@ -103,19 +98,17 @@ try {
 
     // ---- Rollback path -------------------------------------------------------------------------------------------
     echo "Input -> the same locked append, then the Host decides to roll back\n";
+    $rollback = PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog);
     php_persistence_example_in_checkout(
-        PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog),
+        $rollback,
         static function (PdoProtectedTransactionCheckout $checkout) use ($append): bool {
             php_persistence_example_assert($append($checkout, 4) === 4, 'Unexpected next position.');
 
             return false;
         },
-        static function (?ProtectedTransactionSettlementDTO $settled) use (&$rolledBack): void {
-            $rolledBack = $settled;
-        },
     );
     php_persistence_example_assert(
-        $rolledBack?->reason === ProtectedTransactionReasonEnum::RolledBack && $rolledBack->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        $rollback->settlement()?->reason === ProtectedTransactionReasonEnum::RolledBack && $rollback->settlement()->disposition === ProtectedTransactionDispositionEnum::Reusable,
         'The rollback must be confirmed and the connection reusable.',
     );
     php_persistence_example_assert(protected_example_order($observer, $itemTable, 7) === [3, 1, 2], 'A rolled back append must leave no row.');

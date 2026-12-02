@@ -44,12 +44,19 @@ actionlint .github/workflows/*.yml
 
 The ordinary `composer update` above resolves under `config.platform.php` `8.4.0`, so it is not the CI latest-compatible resolution. To reproduce the CI resolutions, use the repository script in a **disposable checkout or workspace**, because the `latest` mode edits `composer.json` (it unsets `config.platform.php` so that the emulation cannot mask a newer compatible dependency) and must never be committed:
 
+Run each mode in **its own clean disposable workspace**, never one after the other in the same one. The `latest` mode unsets `config.platform.php` and the `lowest` mode does not restore it, so running `lowest` after `latest` would resolve against the actual platform instead of the declared technical minimum. If you must reuse a workspace, restore the exact committed `composer.json` first.
+
 ```bash
+# workspace 1: a clean disposable checkout
 bash scripts/resolve-dependencies.sh latest   # effective actual platform
+php scripts/dependency-audit.php
+
+# workspace 2: another clean disposable checkout
 bash scripts/resolve-dependencies.sh lowest   # declared technical minimum
+php scripts/dependency-audit.php
 ```
 
-The committed manifest stays as it is, and no `composer.lock` is tracked. Run the dependency audit after either resolution.
+The committed manifest stays as it is, and no `composer.lock` is tracked.
 
 On PHP 8.6, run `php scripts/check-per-cs-3-1.php` for the independent PER-CS 3.1 check. PHP CS Fixer runs on PHP 8.4 and 8.5 under [DEC-028](docs/decisions/DEC-028-php-cs-fixer-host-separation-for-php-86.md).
 

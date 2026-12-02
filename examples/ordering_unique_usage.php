@@ -19,7 +19,6 @@ use Maatify\PhpPersistence\Ordering\Config\UniqueOrderingConfig;
 use Maatify\PhpPersistence\Ordering\Repository\ProtectedScopedOrderingManager;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandCatalog;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandPlan;
-use Maatify\PhpPersistence\Transaction\DTO\ProtectedTransactionSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionReasonEnum;
 use Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout;
@@ -169,18 +168,19 @@ try {
     // Fixture setup, not actor work: the Host provisioned playlist 2 for its owner (6) with one item at position 1.
     $setup->exec("INSERT INTO $playlistItemsSql (id, scope_id, pos) VALUES (21, 2, 1)");
     $actorId = 5;
-    $committed = null;
-    $refused = null;
     // The authorization locks the parent that is also the ordering anchor; the Host decides on what it reads.
-    $authorize = static function (PdoProtectedTransactionCheckout $checkout, int $playlistId) use ($actorId): void {
+    // The refusal the Host raises, created before the call so that the exact object can be recognised afterwards.
+    $denied = new RuntimeException('Playlist unavailable to this actor.');
+    $authorize = static function (PdoProtectedTransactionCheckout $checkout, int $playlistId) use ($actorId, $denied): void {
         $rows = $checkout->runRegisteredCommand('playlist.authorize', ['scope_id' => $playlistId]);
         if (!is_array($rows) || count($rows) !== 1 || php_persistence_example_to_string($rows[0]['owner_id']) !== (string) $actorId) {
-            throw new RuntimeException('Playlist unavailable to this actor.');
+            throw $denied;
         }
     };
     echo "Input -> actor 5 owns playlist 1: items 11 to 13 are appended, item 13 moves first and item 11 is removed\n";
+    $owned = PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $scopedCatalog);
     php_persistence_example_in_checkout(
-        PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $scopedCatalog),
+        $owned,
         static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $scopedConfig, $authorize): bool {
             $authorize($checkout, 1);
             foreach ([11, 12, 13] as $itemId) {
@@ -192,12 +192,9 @@ try {
 
             return true;
         },
-        static function (?ProtectedTransactionSettlementDTO $settled) use (&$committed): void {
-            $committed = $settled;
-        },
     );
     php_persistence_example_assert(
-        $committed?->reason === ProtectedTransactionReasonEnum::Committed && $committed->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        $owned->settlement()?->reason === ProtectedTransactionReasonEnum::Committed && $owned->settlement()->disposition === ProtectedTransactionDispositionEnum::Reusable,
         'The commit must be confirmed and the connection reusable.',
     );
     php_persistence_example_assert(b1_example_positions($setup, $playlistItemsSql, 1) === [13 => 1, 12 => 2], 'Unexpected order of playlist 1.');
@@ -208,28 +205,26 @@ try {
     // raised, the Host rolled back its own transaction, and the receipt confirms it before the connection is reused.
     echo "Boundary -> actor 5 tries to append to playlist 2, which belongs to owner 6\n";
     $refusal = null;
+    $refusedCheckout = PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $scopedCatalog);
     try {
         php_persistence_example_in_checkout(
-            PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $scopedCatalog),
+            $refusedCheckout,
             static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $scopedConfig, $authorize): bool {
                 $authorize($checkout, 2);
                 $manager->getNextUniquePositionForAppend($checkout, $scopedConfig, scopeId: 2);
 
                 return true;
             },
-            static function (?ProtectedTransactionSettlementDTO $settled) use (&$refused): void {
-                $refused = $settled;
-            },
         );
     } catch (RuntimeException $refusalCaught) {
         $refusal = $refusalCaught;
     }
     php_persistence_example_assert(
-        $refusal instanceof RuntimeException && $refusal->getMessage() === 'Playlist unavailable to this actor.' && $refusal->getPrevious() === null,
-        'The first failure must be the Host authorization refusal, unchanged.',
+        $refusal === $denied,
+        'The first failure must be the exact authorization refusal the Host raised, unchanged.',
     );
     php_persistence_example_assert(
-        $refused?->reason === ProtectedTransactionReasonEnum::RolledBack && $refused->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        $refusedCheckout->settlement()?->reason === ProtectedTransactionReasonEnum::RolledBack && $refusedCheckout->settlement()->disposition === ProtectedTransactionDispositionEnum::Reusable,
         'The Host rollback must be confirmed by the receipt.',
     );
     php_persistence_example_assert(

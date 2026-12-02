@@ -183,15 +183,13 @@ function php_persistence_example_dispose(
 /**
  * Runs the Host's work in one protected transaction and disposes of the checkout from its own receipt. The work
  * returns true to commit and false to roll back. The first failure is rethrown unchanged; a failed rollback is a
- * secondary failure. The final receipt is handed to $onSettled, also after a failure and before the connection is disposed of.
+ * secondary failure. The caller keeps the checkout and reads its immutable receipt with `settlement()` afterwards.
  *
  * @param Closure(Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout): bool $work
- * @param (Closure(?Maatify\PhpPersistence\Transaction\DTO\ProtectedTransactionSettlementDTO): void)|null $onSettled
  */
 function php_persistence_example_in_checkout(
     Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout $checkout,
     Closure $work,
-    ?Closure $onSettled = null,
 ): void {
     $primary = null;
     try {
@@ -213,12 +211,8 @@ function php_persistence_example_in_checkout(
 
         throw $failure;
     } finally {
-        $settled = $checkout->settlement();
-        if ($onSettled !== null) {
-            $onSettled($settled);
-        }
         php_persistence_example_dispose(
-            $settled?->disposition,
+            $checkout->settlement()?->disposition,
             $primary,
             static function () use ($checkout): void {
                 $checkout->returnForHost();
@@ -247,23 +241,5 @@ function php_persistence_example_drop_fixture(Closure $cleanup, ?Throwable $inFl
             throw $failure;
         }
         fwrite(STDERR, 'Fixture cleanup failed: ' . $failure->getMessage() . "\n");
-    }
-}
-
-/**
- * Ends a caller-owned transaction on the Host's own PDO that the example left active. A failed or unacknowledged
- * rollback never replaces a failure already in flight, and without one it is the failure.
- */
-function php_persistence_example_end_host_transaction(PDO $pdo, ?Throwable $inFlight): void
-{
-    try {
-        if ($pdo->inTransaction() && !$pdo->rollBack()) {
-            throw new RuntimeException('The Host rollback was not acknowledged.');
-        }
-    } catch (Throwable $failure) {
-        if ($inFlight === null) {
-            throw $failure;
-        }
-        fwrite(STDERR, 'Secondary failure (Host rollback): ' . $failure->getMessage() . "\n");
     }
 }
