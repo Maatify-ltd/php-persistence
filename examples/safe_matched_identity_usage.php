@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Matched mutation by a complete unique identity against a disposable database. Unreleased: this
- * capability is in the current source candidate, not in the tagged 1.0.0 release.
+ * Matched mutation by a complete unique identity against a disposable database. Added in 1.1.0:
+ * this capability is not in the 1.0.0 release.
  *
  * Basic: a table keyed by one textual code. Register a trusted plan once, then pass only the PDO, the
  * identity (a scalar, or the exact column => value map) and the changed values. The ownership is chosen

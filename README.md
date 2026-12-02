@@ -9,7 +9,7 @@
 </picture>
 
 [![Status: Stable](https://img.shields.io/badge/Status-Stable-blue)](CHANGELOG.md)
-[![Latest Stable version: 1.0.0](https://img.shields.io/badge/Version-1.0.0-blue)](https://packagist.org/packages/maatify/php-persistence#v1.0.0)
+[![Packagist version](https://img.shields.io/packagist/v/maatify/php-persistence)](https://packagist.org/packages/maatify/php-persistence)
 [![PHP](https://img.shields.io/badge/PHP-8.4%20minimum-8892BF)](composer.json)
 [![License](https://img.shields.io/badge/License-Proprietary-green)](LICENSE)
 [![PHPStan](https://img.shields.io/badge/PHPStan-Level%20Max-brightgreen)](README.md#quality-status)
@@ -39,7 +39,9 @@ Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB
 
 ## Release artifact
 
-Stable `1.0.0` is available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0). See the [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0) for release notes and the tagged source.
+This release artifact targets Stable `1.1.0`.
+
+Stable `1.1.0` is a release target and is not published yet. At qualification, Stable `1.0.0` was the latest published Stable release, available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0) with its [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0).
 
 ## Key Features
 
@@ -52,7 +54,7 @@ Stable `1.0.0` is available on [Packagist](https://packagist.org/packages/maatif
 
 The artifact declares its runtime requirements in [`composer.json`](composer.json).
 
-- PHP `^8.4` for this source (unreleased) version. Published Stable `1.0.0` declares `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0` and keeps it.
+- PHP `^8.4` for this artifact (`1.1.0`). Stable `1.0.0` declares `>=8.4.27 <8.5.0 || >=8.5.12 <9.0.0` and keeps it.
 - `ext-pdo`, `ext-pdo_mysql`
 - `maatify/exceptions ^1.0`
 
@@ -60,13 +62,13 @@ The Composer constraint permits forward installation within PHP 8. The [CI matri
 
 ## Installation
 
-Install Stable `1.0.0` from Packagist.
+The following command resolves after this exact version is published on Packagist.
 
 ```bash
-composer require maatify/php-persistence:1.0.0
+composer require maatify/php-persistence:1.1.0
 ```
 
-Use the [installed 1.0.0 examples](docs/guides/USAGE_GUIDE.md#run-the-examples-from-a-100-install) after installation. For a source checkout, [consumer verification](docs/guides/USAGE_GUIDE.md#verify-an-exact-source-checkout-in-a-clean-consumer) installs an exact Git candidate in separate Composer roots.
+Use the [installed 1.1.0 examples](docs/guides/USAGE_GUIDE.md#run-the-examples-from-a-110-install) after installation. For a source checkout, [consumer verification](docs/guides/USAGE_GUIDE.md#verify-an-exact-source-checkout-in-a-clean-consumer) installs an exact Git candidate in separate Composer roots.
 
 See the [changelog](CHANGELOG.md) and [security policy](SECURITY.md) for release and support details.
 
@@ -104,8 +106,8 @@ The public surface is three independent capability namespaces under `Maatify\Php
 
 - `Transaction\Repository\{TransactionRunnerInterface, SavepointTransactionRunnerInterface, PdoTransactionRunner, PdoSavepointTransactionRunner}` and `Transaction\Exception\{InvalidTransactionConfigurationException, TransactionExecutionException}`.
 - `Pagination\{Criteria\PageRequest, Config\PaginationConfig, ValueObject\SortWhitelist, Criteria\PdoPaginationQueryDescriptor, Repository\PdoPaginator, DTO\PageResultDTO, Enum\SortDirectionEnum}` and `Pagination\Exception\{InvalidPaginationConfigurationException, InvalidPaginationQueryException, PaginationExecutionException}`. The optional C1 surface adds `Pagination\{Repository\PdoSnapshotPaginator, DTO\SnapshotConnectionOutcomeDTO, Enum\SnapshotConnectionDispositionEnum, Exception\SnapshotPaginationException}`.
-- **Unreleased (current source, not in `1.0.0`)** — optional transaction attempt: `Transaction\Repository\PdoTransactionAttempt` runs one callback on the Host's own PDO in an owned transaction, or behind an operation savepoint inside an active Host transaction, with `run()` or an explicit `Command\TransactionDecisionCommand` through `runWithDecision()`, and a `DTO\TransactionAttemptSettlementDTO` receipt. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#524-optional-transaction-attempt) · [Runnable example](examples/transaction_attempt_usage.php)
-- **Unreleased (current source, not in `1.0.0`)** — optional page read attempt: `Pagination\Repository\PdoPageReadAttempt` reads one page on the Host's own PDO, with one owned read-only snapshot on an eligible idle connection or an explicit Host-managed read, and a `DTO\PageReadSettlementDTO` receipt. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#536-optional-page-read-attempt) · [Runnable example](examples/pagination_page_read_usage.php)
+- **Added in `1.1.0`** — optional transaction attempt: `Transaction\Repository\PdoTransactionAttempt` runs one callback on the Host's own PDO in an owned transaction, or behind an operation savepoint inside an active Host transaction, with `run()` or an explicit `Command\TransactionDecisionCommand` through `runWithDecision()`, and a `DTO\TransactionAttemptSettlementDTO` receipt. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#524-optional-transaction-attempt) · [Runnable example](examples/transaction_attempt_usage.php)
+- **Added in `1.1.0`** — optional page read attempt: `Pagination\Repository\PdoPageReadAttempt` reads one page on the Host's own PDO, with one owned read-only snapshot on an eligible idle connection or an explicit Host-managed read, and a `DTO\PageReadSettlementDTO` receipt. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#536-optional-page-read-attempt) · [Runnable example](examples/pagination_page_read_usage.php)
 - Optional forward-only Keyset pagination runs on the Host’s PDO through `Pagination\{Repository\PdoKeysetPaginator, Criteria\KeysetQueryDescriptor, DTO\KeysetPageResultDTO, Exception\InvalidKeysetCursorException}`. [Keyset contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#532-optional-forward-only-keyset-pagination) · [Runnable example](examples/pagination_keyset_usage.php)
 - Optional static composite Offset pagination uses `Pagination\Config\StaticSortPlan` with `PdoPaginator::paginateWithStaticSort()`. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#534-optional-static-composite-offset-pagination) · [Runnable example](examples/pagination_static_sort_usage.php)
 - Optional dynamic Offset sorting uses `PdoPaginator::paginateWithDynamicSort()` for up to three independently directed public sort keys. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#535-optional-dynamic-offset-sorting) · [Runnable example](examples/pagination_dynamic_sort_usage.php)
@@ -115,7 +117,7 @@ The public surface is three independent capability namespaces under `Maatify\Php
 - Optional protected write checkout uses `PdoProtectedTransactionCheckout` and `ProtectedScopedOrderingManager` on an exclusively delegated Host connection. The Host directs transaction completion and uses the settlement to decide handoff or discard. [Protected transaction contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#521-optional-protected-host-write-transaction)
 - **Optional verified checkout (C2).** `PdoVerifiedTransactionCheckout` runs an explicit Apply or Discard decision on an exclusively delegated PDO connection. It verifies the required transaction or savepoint control before returning the payload and reports the database outcome and connection disposition separately. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#522-optional-verified-apply-and-discard) · [Walkthrough](docs/guides/USAGE_GUIDE.md#optional-verified-checkout-c2) · [Runnable example](examples/verified_transaction_usage.php)
 - **Safe matched mutation.** `PdoSafeMatchedMutationAttempt` updates one matching key on eligible PDO with explicit Owned or JoinHost control and a per-attempt receipt. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation) · [Runnable example](examples/safe_matched_mutation_usage.php)
-- **Unreleased (current source, not in `1.0.0`) — matched mutation by complete unique identity.** `PdoSafeMatchedMutationAttempt::runByIdentity()` updates one row identified by a unique key of one or several columns (integer up to the unsigned BIGINT range, text or binary, mixed in one key), with automatic Owned or JoinHost selection from the proven transaction state or an explicit choice. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--unreleased) · [Runnable example](examples/safe_matched_identity_usage.php)
+- **Added in `1.1.0` — matched mutation by complete unique identity.** `PdoSafeMatchedMutationAttempt::runByIdentity()` updates one row identified by a unique key of one or several columns (integer up to the unsigned BIGINT range, text or binary, mixed in one key), with automatic Owned or JoinHost selection from the proven transaction state or an explicit choice. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--added-in-110) · [Runnable example](examples/safe_matched_identity_usage.php)
 - One package-wide exception marker: `Exception\PhpPersistenceExceptionInterface`.
 
 The package uses internal helpers in the capability repositories. The [Package Reference](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#35-internal-types-excluded-from-the-public-contract) identifies them and their contract status.
@@ -125,7 +127,7 @@ The complete, verified inventory — every constructor, named parameter, default
 ## Critical Runtime Behavior
 
 - **Caller-owned vs. package-owned transactions:** every runner and `moveWithinScope()` participates in an already-active transaction without ever beginning, committing, or finally rolling it back; it owns a transaction only when none was already active. The two transaction runners can opt into replay on that path. Ordering does not enable replay. See [Package Reference §4 and §7](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#4-ownership-vocabulary).
-- **Pagination runs the counts and optional data query separately.** With `PdoPaginator`, the caller controls snapshot consistency through its transaction, isolation, and SQL read semantics. A `READ COMMITTED` transaction can observe concurrent commits between statements. In the optional C1 path, the Host delegates one eligible read connection for a single snapshot page and receives its terminal disposition. The unreleased optional page read attempt, available only from the current source and not in `1.0.0`, gives one snapshot page on the Host's own eligible PDO without delegation ([§5.3.6](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#536-optional-page-read-attempt)). See [Package Reference §5.3](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#53-pdopaginatorpaginate) and [§5.3.1](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#531-optional-c1-snapshot-pagination).
+- **Pagination runs the counts and optional data query separately.** With `PdoPaginator`, the caller controls snapshot consistency through its transaction, isolation, and SQL read semantics. A `READ COMMITTED` transaction can observe concurrent commits between statements. In the optional C1 path, the Host delegates one eligible read connection for a single snapshot page and receives its terminal disposition. The optional page read attempt, added in `1.1.0` and not in `1.0.0`, gives one snapshot page on the Host's own eligible PDO without delegation ([§5.3.6](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#536-optional-page-read-attempt)). See [Package Reference §5.3](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#53-pdopaginatorpaginate) and [§5.3.1](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#531-optional-c1-snapshot-pagination).
 - **MariaDB `innodb_snapshot_isolation=ON`** can make a raw locking Ordering read fail with driver error `1020` after the server has already rolled back the caller's whole transaction. The Host handles the raw transaction failure. The [optional protected path](docs/guides/USAGE_GUIDE.md#protected-ordering-and-domain-constraints) fences a lost transaction. See [Package Reference §7.3](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#73-mariadb-innodb_snapshot_isolation-hazard).
 - Deadlock replay is opt-in, bounded to 3 retries after the initial attempt, and applies only to a package-owned transaction under the exact SQLSTATE `40001`/driver-code `1213` signature.
 

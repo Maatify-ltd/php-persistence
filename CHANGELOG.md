@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.1.0]
+
 ### Added
 
 - Optional transaction attempt `PdoTransactionAttempt` for one callback on the Host's own PDO. On an eligible idle session with server autocommit it owns the transaction, protects it with a witness savepoint, and ends it explicitly without chain or release. Inside an active Host transaction it works behind an operation savepoint and never ends the Host transaction. `run()` returns the callback result unchanged; `runWithDecision()` settles an explicit `TransactionDecisionCommand` and returns its payload. Every attempt publishes a `TransactionAttemptSettlementDTO` receipt with a Host action, and nothing is retried. Existing APIs are unchanged. See [DEC-041](docs/decisions/DEC-041-transaction-attempt.md).

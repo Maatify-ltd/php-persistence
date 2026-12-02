@@ -1,10 +1,8 @@
 # PHP Persistence Package Reference
 
-This is the public runtime contract for Stable `1.0.0` of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
+This is the public runtime contract for the Stable `1.1.0` release target of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
-**Unreleased in this source candidate:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) and the optional transaction attempt (`PdoTransactionAttempt`, `TransactionDecisionCommand`, its receipt and enums, [§5.2.4](#524-optional-transaction-attempt)) are not part of the tagged `1.0.0` release. Its entries below describe the current source only. For the tagged release, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
-
-**Release verification profile:** the package's version-controlled verification profile for Release Artifact Verification is [`docs/release/verification-profile.json`](docs/release/verification-profile.json). It declares evidence and carriers, never a result. See [Release Artifact Verification](docs/guides/RELEASE_ARTIFACT_VERIFICATION.md#verify-a-new-target-on-its-candidate-commit).
+**Added in `1.1.0`:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) and the optional transaction attempt (`PdoTransactionAttempt`, `TransactionDecisionCommand`, its receipt and enums, [§5.2.4](#524-optional-transaction-attempt)) are not part of `1.0.0`. For `1.0.0`, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
 
 This document is the single canonical Package Reference required by the pinned [Package Building Standard](docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md) §3. It owns the stable public Runtime API inventory, behavior and exception guarantees, and package boundaries. It supersedes [docs/architecture/CONTRACT_MATRIX.md](docs/architecture/CONTRACT_MATRIX.md) and [docs/architecture/BEHAVIOR_CONTRACT.md](docs/architecture/BEHAVIOR_CONTRACT.md) as the *current* public-contract surface; those documents remain as dated design/evidence records (legacy mapping and the test evidence recorded per behavior) and are not a second competing contract.
 
@@ -170,7 +168,7 @@ src/
 └── Transaction/
     ├── Criteria/ProtectedTransactionCommandCatalog.php
     ├── Criteria/ProtectedTransactionCommandPlan.php
-    ├── Criteria/SafeMatchedIdentityMutationPlan.php   (Unreleased)
+    ├── Criteria/SafeMatchedIdentityMutationPlan.php   (Added in 1.1.0)
     ├── Criteria/SafeMatchedMutationPlan.php
     ├── Command/TransactionDecisionCommand.php
     ├── Command/VerifiedTransactionDecisionCommand.php
@@ -220,7 +218,7 @@ src/
     ├── Repository/TransactionRunnerInterface.php
     ├── Repository/VerifiedTransactionCommandScope.php   (@internal)
     ├── Repository/VerifiedTransactionCommandsInterface.php
-    └── ValueObject/MatchedMutationIdentityDomain.php   (Unreleased)
+    └── ValueObject/MatchedMutationIdentityDomain.php   (Added in 1.1.0)
 ```
 
 Root PSR-4 namespace: `Maatify\PhpPersistence\` → `src/` ([DEC-004](docs/decisions/DEC-004-package-identity-namespace-and-exception-marker.md)). `@internal` classes are loadable (PHP enforces no visibility on a class itself) but are **not** part of the public contract or SemVer; see §3.5.
@@ -358,9 +356,9 @@ public function discardForHost(): void
 
 The unbacked `Enum\VerifiedTransactionOutcomeEnum` has `NotStarted`, `PendingHost`, `LocalUndone`, `Committed`, `RolledBack`, `Unknown`. The unbacked `Enum\VerifiedTransactionReasonEnum` has `QualificationFailed`, `StartUnconfirmed`, `ContinuityUnconfirmed`, `SavepointUnconfirmed`, `CallbackFailed`, `CommandFailed`, `CursorUnconfirmed`, `RollbackToUnconfirmed`, `ReleaseUnconfirmed`, `CommitOutcomeUnknown`, `RollbackUnconfirmed`, `HandoffUnconfirmed`, `TransactionLost`, `HostDiscarded`. The settlement carries data without authority to use PDO. Its JSON field names and codes follow the contract above. See [§5.2.2](#522-optional-verified-apply-and-discard).
 
-#### `Repository\PdoTransactionAttempt` (final, one operation per instance) — Unreleased
+#### `Repository\PdoTransactionAttempt` (final, one operation per instance) — Added in 1.1.0
 
-Unreleased: available in the current source candidate, not in the tagged `1.0.0` release. An opt-in, one-shot write on the Host's own PDO: the callback runs in an owned transaction, or behind an operation savepoint inside an active Host transaction, and the attempt publishes a settlement receipt. Construction performs no I/O. The first call consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
+Added in `1.1.0`; not in `1.0.0`. An opt-in, one-shot write on the Host's own PDO: the callback runs in an owned transaction, or behind an operation savepoint inside an active Host transaction, and the attempt publishes a settlement receipt. Construction performs no I/O. The first call consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
 
 ```php
 public function __construct();
@@ -427,9 +425,9 @@ The key is a positive integer representable by PHP and valid for the declared co
 
 `Exception\MatchedMutationExecutionException` implements the package marker. It exposes readonly `failureStage` (`MatchedMutationFailureStageEnum`), `sqlState` (`?string`) and `driverCode` (`?int`). See [§5.2.3](#523-safe-matched-mutation) and [§6.1](#61-transaction).
 
-#### Safe Matched Mutation by complete unique identity — Unreleased
+#### Safe Matched Mutation by complete unique identity — Added in 1.1.0
 
-Unreleased: available in the current source candidate, not in the tagged `1.0.0` release. It generalizes the single positive integer target to a complete unique identity of one or several columns, with the same attempt, receipt, enums and exception. Everything above stays exactly as published.
+Added in `1.1.0`; not in `1.0.0`. It generalizes the single positive integer target to a complete unique identity of one or several columns, with the same attempt, receipt, enums and exception. Everything above stays exactly as published.
 
 `ValueObject\MatchedMutationIdentityDomain` is final readonly and is created only by its three factories. It declares the value and equality domain of one identity column, never SQL.
 
@@ -702,9 +700,9 @@ public function connectionOutcome(): ?SnapshotConnectionOutcomeDTO;
 
 Behavior: see §5.3.1.
 
-#### `Repository\PdoPageReadAttempt` (final, one page per instance) — Unreleased
+#### `Repository\PdoPageReadAttempt` (final, one page per instance) — Added in 1.1.0
 
-Unreleased: available in the current source candidate, not in the tagged `1.0.0` release. An opt-in, one-shot read of one page on the Host's own PDO with an explicit policy and a settlement receipt. It reuses the descriptor, request, configuration, mapper and result types of `PdoPaginator`. Construction performs no I/O. The first `run()` consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
+Added in `1.1.0`; not in `1.0.0`. An opt-in, one-shot read of one page on the Host's own PDO with an explicit policy and a settlement receipt. It reuses the descriptor, request, configuration, mapper and result types of `PdoPaginator`. Construction performs no I/O. The first `run()` consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
 
 ```php
 public function __construct(
@@ -1106,11 +1104,11 @@ The first driver or Host throwable retains its identity. For a driver false retu
 
 Inspect the receipt from `settlement()` after return or exception before any other SQL. Its `disposition` is the PHP enum case and its JSON projection uses the backed code. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
 
-**Identity-based entry point (Unreleased).** `runByIdentity()` applies the same window, receipt and rules to a complete unique identity of one or several columns, with an optional automatic ownership. Its contract is in [Safe Matched Mutation by complete unique identity](#safe-matched-mutation-by-complete-unique-identity--unreleased). The published `run()` above is unchanged.
+**Identity-based entry point (Added in 1.1.0).** `runByIdentity()` applies the same window, receipt and rules to a complete unique identity of one or several columns, with an optional automatic ownership. Its contract is in [Safe Matched Mutation by complete unique identity](#safe-matched-mutation-by-complete-unique-identity--added-in-110). The published `run()` above is unchanged.
 
 #### 5.2.4 Optional transaction attempt
 
-**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
 
 `PdoTransactionAttempt` runs one Host callback in a transaction on the Host's own PDO and publishes a receipt. `run()` commits, or keeps pending in the Host transaction, and returns the callback result unchanged. `runWithDecision()` settles the returned `TransactionDecisionCommand` and returns its payload unchanged. Both entry points share one execution; the callback runs once and nothing is retried. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-041](docs/decisions/DEC-041-transaction-attempt.md) and the [runnable example](examples/transaction_attempt_usage.php).
 
@@ -1250,7 +1248,7 @@ Existing `paginate()`, static sort, C1, B, and Keyset calls keep their own resul
 
 ### 5.3.6 Optional page read attempt
 
-**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
 
 `PdoPageReadAttempt::run()` reads one page on the Host's own PDO. It uses the page engine of [§5.3](#53-pdopaginatorpaginate), so normalization, counts, the empty-result shortcut, page reset, sorting, mapper validation and `PageResultDTO` are the same as `paginate()`. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-040](docs/decisions/DEC-040-page-read-attempt.md) and the [runnable example](examples/pagination_page_read_usage.php).
 
@@ -1406,8 +1404,8 @@ External `\PDOException` or callback/mapper `Throwable` generally propagates unc
 
 | Exception | Base | Thrown when |
 |---|---|---|
-| `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`, or a Safe Matched Mutation plan, identity, input, connection or ownership is ineligible; or the transaction attempt receives an ineligible PDO object or an idle session with server autocommit off (§5.2.4, unreleased). |
-| `TransactionExecutionException` | `SystemMaatifyException` | A PDO transaction-control statement (`BEGIN`, `COMMIT`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, or the required raw Ordering `ROLLBACK`) returns `false` instead of throwing. It is also raised when the package cannot confirm the required owned rollback and idle PDO state, or when the shared helper observes that a caller-owned transaction is no longer active immediately after `SAVEPOINT`. The transaction attempt also raises it when it cannot confirm a session, savepoint, transaction state or control operation, when the preflight state changes, or when `runWithDecision()` receives a value that is not a `TransactionDecisionCommand` (§5.2.4, unreleased). |
+| `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`, or a Safe Matched Mutation plan, identity, input, connection or ownership is ineligible; or the transaction attempt receives an ineligible PDO object or an idle session with server autocommit off (§5.2.4, added in 1.1.0). |
+| `TransactionExecutionException` | `SystemMaatifyException` | A PDO transaction-control statement (`BEGIN`, `COMMIT`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, or the required raw Ordering `ROLLBACK`) returns `false` instead of throwing. It is also raised when the package cannot confirm the required owned rollback and idle PDO state, or when the shared helper observes that a caller-owned transaction is no longer active immediately after `SAVEPOINT`. The transaction attempt also raises it when it cannot confirm a session, savepoint, transaction state or control operation, when the preflight state changes, or when `runWithDecision()` receives a value that is not a `TransactionDecisionCommand` (§5.2.4, added in 1.1.0). |
 | `ProtectedTransactionException` | `SystemMaatifyException` | The optional [Protected](#521-optional-protected-host-write-transaction) and [Verified](#522-optional-verified-apply-and-discard) paths reject a connection, lifecycle action, command registration, lookup, bindings or row bound, or cannot confirm a resource, session or control operation when the driver does not throw. Verified also rejects an invalid callback decision, an unavailable command grant and an unsafe PDO handoff. Propagated driver and callback throwables retain their identity under the precedence rules in §5.2.1 and §5.2.2. |
 | `MatchedMutationExecutionException` | `SystemMaatifyException` | Safe matched mutation received a failed driver return, invalid row evidence, or an unconfirmed settlement. An earlier driver or Host throwable keeps its identity. Admission and one-shot failures are detailed in [§3.2](#32-transaction-capability--maatifyphppersistencetransaction). |
 
@@ -1429,8 +1427,8 @@ The required `message` is a library explanation without SQL, bound values or dri
 | Exception | Base | Thrown when |
 |---|---|---|
 | `InvalidPaginationConfigurationException` | `SystemMaatifyException` | Invalid `PaginationConfig` or `StaticSortPlan` construction; an empty or malformed `SortWhitelist`; `SortWhitelist::quotedIdentifierFor()` called with a key outside the whitelist; ambiguous qualifier casing in dynamic sorting (§5.3.5); invalid Keyset limit policy or signing keyring (see §3.3). |
-| `InvalidPaginationQueryException` | `SystemMaatifyException` | Invalid `PdoPaginationQueryDescriptor` construction (blank/`;`-containing/reserved-placeholder SQL, or an invalid parameter key/value); a whitelisted request key excluded from a static sort plan (§5.3.4); invalid or forbidden dynamic sort input (§5.3.5); an invalid Keyset registration, request or binding map, or an ineligible Keyset connection (see §5.3.2); an ineligible PDO object or observed state for the page read attempt (§5.3.6, unreleased). |
-| `PaginationExecutionException` | `SystemMaatifyException` | Offset execution failure in the standard, static or dynamic path (§5.3); an invalid `PageResultDTO`, inconsistent dynamic result metadata, or attempted native restoration of a dynamic result (§3.3); an invalid Keyset result, a failed Keyset execution or unsupported paginator serialization or restoration (§3.3/§5.3.2); rejected B page results such as invalid counts, data rows, or mapper return values (§5.3.3); a page read attempt failure the library detects, such as an unconfirmed session, cursor release, transaction control or Host scope (§5.3.6, unreleased). |
+| `InvalidPaginationQueryException` | `SystemMaatifyException` | Invalid `PdoPaginationQueryDescriptor` construction (blank/`;`-containing/reserved-placeholder SQL, or an invalid parameter key/value); a whitelisted request key excluded from a static sort plan (§5.3.4); invalid or forbidden dynamic sort input (§5.3.5); an invalid Keyset registration, request or binding map, or an ineligible Keyset connection (see §5.3.2); an ineligible PDO object or observed state for the page read attempt (§5.3.6, added in 1.1.0). |
+| `PaginationExecutionException` | `SystemMaatifyException` | Offset execution failure in the standard, static or dynamic path (§5.3); an invalid `PageResultDTO`, inconsistent dynamic result metadata, or attempted native restoration of a dynamic result (§3.3); an invalid Keyset result, a failed Keyset execution or unsupported paginator serialization or restoration (§3.3/§5.3.2); rejected B page results such as invalid counts, data rows, or mapper return values (§5.3.3); a page read attempt failure the library detects, such as an unconfirmed session, cursor release, transaction control or Host scope (§5.3.6, added in 1.1.0). |
 | `SnapshotPaginationException` | `SystemMaatifyException` | C1 rejects the delegated connection or operation state, cannot confirm resources or owned transaction control, or is given an invalid discard outcome. Driver and mapper throwables retain their identities. |
 | `InvalidKeysetCursorException` | `ValidationMaatifyException` | A supplied Keyset cursor is malformed, out of range, unauthentic, uses an unavailable key, or does not match the authorized query context. |
 | `HostSnapshotPaginationException` | `SystemMaatifyException` | B reports invalid registration or bindings, an ineligible connection, an unavailable checkout or attempt, a rejected retirement, blocked serialization or restoration, a registered command exceeding its row bound, or a driver return value or observation that prevents confirmation of resources, session, or transaction state. External driver or mapper throwables retain their identities under the failure rules in [§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction). |
@@ -1457,7 +1455,7 @@ The required `message` is a library explanation without SQL, bound values or dri
 | Callback/operation throws | The original `Throwable` is rethrown unchanged. A cleanup (rollback/savepoint-undo) failure never replaces it. |
 | Deadlock (`40001`/`1213`) in a package-owned transaction | Replayed only under the exact conditions of §5.1, default off (`$maxDeadlockRetries = 0`). |
 | Deadlock or any error in a caller-owned transaction | Never replayed by this package; it propagates to the caller, which decides. |
-| Transaction attempt (unreleased, §5.2.4) | On a stable idle session with server autocommit it owns the transaction and ends it explicitly without chain or release after confirming its witness savepoint and the same session. On a stable active session it works behind an operation savepoint and never ends the Host transaction. An unconfirmed step stops without a blind end, and the receipt names the Host action. |
+| Transaction attempt (added in 1.1.0, §5.2.4) | On a stable idle session with server autocommit it owns the transaction and ends it explicitly without chain or release after confirming its witness savepoint and the same session. On a stable active session it works behind an operation savepoint and never ends the Host transaction. An unconfirmed step stops without a blind end, and the receipt names the Host action. |
 | Engine ends the transaction on the server (e.g. MariaDB `1020`, §7.3) | A thrown error propagates unchanged. Ordering reports a return-value failure as described in §5.4. The package never retries the caller's work and never changes a setting to work around it. |
 
 Ordinary and Keyset pagination use the transaction context supplied by the Host ([§5.3](#53-pdopaginatorpaginate) and [§5.3.2](#532-optional-forward-only-keyset-pagination)). C1 manages the read transaction it starts on an eligible delegated connection and reports a terminal outcome to the Host ([§5.3.1](#531-optional-c1-snapshot-pagination)). The page read attempt owns one read-only transaction only on a stable idle session with server autocommit, reads a Host-managed state without control under its opt-in policy, and reports a receipt ([§5.3.6](#536-optional-page-read-attempt)). In B, the Host directs transaction control through explicit commands and keeps ownership throughout the checkout. The source serializes those commands with page attempts, and the Host decides remediation, handoff, or discard ([§5.3.3](#533-optional-b-pagination-in-a-host-owned-transaction)).

@@ -460,7 +460,7 @@ final class IntegrationInfrastructureTest extends TestCase
         yield 'matching but stale presentation' => [
             ['README.md' => 'Old release identity.'],
             ['README.md' => 'Old release identity.'],
-            'RP-ID-TARGET failed: a declared line appears 0 times in README.md, not exactly once',
+            'RP-ID-TARGET failed: a required line appears 0 times in README.md, not exactly once',
         ];
         $datedChangelog = [
             'CHANGELOG.md' => str_replace(
@@ -484,7 +484,7 @@ final class IntegrationInfrastructureTest extends TestCase
         yield 'matching but missing lifecycle line' => [
             $activeSecuritySupport,
             $activeSecuritySupport,
-            'RP-SEC-LIFECYCLE failed: a declared line appears 0 times in SECURITY.md, not exactly once',
+            'RP-SEC-LIFECYCLE failed: a required line appears 0 times in SECURITY.md, not exactly once',
         ];
     }
 

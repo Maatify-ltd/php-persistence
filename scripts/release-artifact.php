@@ -23,7 +23,6 @@ const RELEASE_FILES = [
     'docs/guides/CONSUMER_VERIFICATION.md',
     'docs/guides/RELEASE_ARTIFACT_VERIFICATION.md',
     'docs/guides/USAGE_GUIDE.md',
-    RELEASE_PROFILE_PATH,
     'examples/_bootstrap.php',
     'examples/ordering_basic_usage.php',
     'examples/ordering_unique_usage.php',
@@ -91,36 +90,25 @@ function verifyReleaseManifest(string $directory): void
 }
 
 /**
- * Loads the version-controlled verification profile of an archive directory.
- *
- * @return array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>}
- */
-function releaseLoadProfile(string $directory): array
-{
-    return releaseProfileParse(releaseFile($directory . '/' . RELEASE_PROFILE_PATH));
-}
-
-/**
  * Applies the mechanical `A` components that read the presentation documents of one archive directory: the
- * manifest, the declared literals and the CHANGELOG carrier. The release claims
- * also require separate semantic review, which this check never replaces.
+ * manifest, the required lines derived from the exact target and the CHANGELOG carrier. The release claims also
+ * require the Lead's semantic review, which this check never replaces.
  *
- * @param array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>} $profile
- * @return array{a: array<string, array{status: string, reason: string}>}
+ * @return array<string, array{status: string, reason: string}>
  */
-function verifyReleasePresentation(string $directory, string $target, array $profile): array
+function verifyReleasePresentation(string $directory, string $target): array
 {
     verifyReleaseManifest($directory);
-    $assessment = releaseAssessPresentation($profile, $target, static fn(string $path): string => releaseFile($directory . '/' . $path));
-    $assessment['a']['RP-MANIFEST'] = ['status' => 'PASS', 'reason' => ''];
+    $statuses = releaseAssessPresentation($target, static fn(string $path): string => releaseFile($directory . '/' . $path));
+    $statuses['RP-MANIFEST'] = ['status' => 'PASS', 'reason' => ''];
 
-    return $assessment;
+    return $statuses;
 }
 
 /** Fails with the first mechanical problem; the published verifier needs a plain accept or reject. */
 function requireReleasePresentation(string $directory, string $target): void
 {
-    foreach (verifyReleasePresentation($directory, $target, releaseLoadProfile($directory))['a'] as $identifier => $status) {
+    foreach (verifyReleasePresentation($directory, $target) as $identifier => $status) {
         if ($status['status'] !== 'PASS') {
             throw new RuntimeException($identifier . ' failed: ' . $status['reason']);
         }
@@ -189,13 +177,14 @@ if (!is_string($scriptFilename) || realpath($scriptFilename) !== __FILE__) {
     return;
 }
 
-const RELEASE_USAGE = 'Usage: composer release:verify -- --target=<exact SemVer> --sha=<full commit SHA> [--qualification-state=<file>] [--record-source=<directory of records>]';
+const RELEASE_USAGE = 'Usage: composer release:verify -- --target=<exact SemVer> --sha=<full commit SHA> [--mechanical-only] [--qualification-state=<file>] [--acceptance=<file>]...';
 
 $root = dirname(__DIR__);
 $target = null;
 $sha = null;
 $statePath = null;
-$recordSource = null;
+$acceptancePaths = [];
+$mechanicalOnly = false;
 foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [], 1) as $argument) {
     if (!is_string($argument)) {
         fail(EXIT_USAGE, RELEASE_USAGE);
@@ -206,8 +195,10 @@ foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [],
         $sha = $m[1];
     } elseif (preg_match('/\A--qualification-state=(.+)\z/Ds', $argument, $m) === 1 && $statePath === null) {
         $statePath = $m[1];
-    } elseif (preg_match('/\A--record-source=(.+)\z/Ds', $argument, $m) === 1 && $recordSource === null) {
-        $recordSource = $m[1];
+    } elseif (preg_match('/\A--acceptance=(.+)\z/Ds', $argument, $m) === 1) {
+        $acceptancePaths[] = $m[1];
+    } elseif ($argument === '--mechanical-only' && !$mechanicalOnly) {
+        $mechanicalOnly = true;
     } else {
         fail(EXIT_USAGE, RELEASE_USAGE);
     }
@@ -251,15 +242,12 @@ try {
 
     // Every mechanical component is FAIL until it has actually passed on both archives: missing or inconclusive is FAIL.
     $mechanical = [];
-    foreach (RELEASE_REQUIRED_MODES as $identifier => $mode) {
-        if (in_array('A', releaseModeComponents($mode) ?? [], true)) {
-            $mechanical[$identifier] = ['status' => 'FAIL', 'reason' => 'not evaluated'];
-        }
+    foreach (releaseMechanicalIdentifiers() as $identifier) {
+        $mechanical[$identifier] = ['status' => 'FAIL', 'reason' => 'not evaluated'];
     }
     $archiveHashes = [];
     $fileHashes = [];
-    $profile = null;
-    $blockingFailure = null;
+    $archivesAreSound = false;
     try {
         foreach (['git', 'composer'] as $label) {
             $archive = $workspace . '/' . $label . '.tar';
@@ -270,17 +258,12 @@ try {
             }
             echo 'RAV INVENTORY ' . json_encode(['archive' => $label, 'sha256' => $archiveHashes[$label], 'files' => $files], JSON_THROW_ON_ERROR) . "\n";
         }
-        // Both archives are byte-identical to the tree for every required file; the profile and presentation are read from them.
-        $profile = releaseLoadProfile($workspace . '/git');
-        if (releaseFile($workspace . '/composer/' . RELEASE_PROFILE_PATH) !== releaseFile($workspace . '/git/' . RELEASE_PROFILE_PATH)) {
-            throw new ReleaseObligationFailure('RP-DIST', 'The profile differs between the two archives');
-        }
+        $archivesAreSound = true;
         $mechanical['RP-FILES'] = ['status' => 'PASS', 'reason' => ''];
         $mechanical['RP-DIST'] = ['status' => 'PASS', 'reason' => ''];
         $perArchive = [];
         foreach (['git', 'composer'] as $label) {
-            $assessment = verifyReleasePresentation($workspace . '/' . $label, $target, $profile);
-            foreach ($assessment['a'] as $identifier => $result) {
+            foreach (verifyReleasePresentation($workspace . '/' . $label, $target) as $identifier => $result) {
                 $perArchive[$identifier][$label] = $result;
             }
         }
@@ -292,85 +275,60 @@ try {
                 : ['status' => 'FAIL', 'reason' => implode('; ', array_map(static fn(string $label, array $result): string => $label . ': ' . $result['reason'], array_keys($failed), $failed))];
         }
     } catch (ReleaseObligationFailure $failure) {
-        $identifier = $failure->obligation;
-        if (isset($mechanical[$identifier])) {
-            $mechanical[$identifier] = ['status' => 'FAIL', 'reason' => $failure->getMessage()];
-        } else {
-            // A malformed or inconsistent profile is not one obligation's failure: nothing could be evaluated.
-            echo 'RAV ' . $identifier . ' FAIL ' . $failure->getMessage() . "\n";
-        }
-        $blockingFailure = $failure->getMessage();
+        $mechanical[$failure->obligation] = ['status' => 'FAIL', 'reason' => $failure->getMessage()];
+    }
+    foreach ($mechanical as $identifier => $result) {
+        echo 'RAV A ' . $identifier . ' ' . $result['status'] . ($result['reason'] === '' ? '' : ' ' . $result['reason']) . "\n";
     }
 
-    // Independent facts for the semantic record: recomputed here, never read from the record.
-    $recordContext = null;
-    if ($blockingFailure === null) {
-        $reviewed = [];
-        foreach ($profile['reviewFiles'] as $path) {
-            $reviewed[] = [
-                'path' => $path,
-                'blob' => releaseCommand(['git', 'rev-parse', $sha . ':' . $path], $source),
-                'gitSha256' => hash('sha256', releaseFile($workspace . '/git/' . $path)),
-                'composerSha256' => hash('sha256', releaseFile($workspace . '/composer/' . $path)),
-            ];
+    if ($mechanicalOnly) {
+        // Records the mechanical components only. No semantic verdict is read, claimed or implied.
+        $passed = releaseDecide($mechanical, ['status' => 'PASS', 'reasons' => [], 'recordRef' => null, 'recordSha256' => null]) === 'RAV PASS';
+        echo 'RAV MECHANICAL-ONLY ' . ($passed ? 'PASS' : 'FAIL') . " target={$target} sha={$sha} tree={$tree} package=" . RELEASE_PACKAGE . " (no semantic verdict was evaluated)\n";
+        $status = $passed ? 0 : EXIT_TEST_FAILURE;
+    } else {
+        // Independent facts for the acceptance entry: recomputed here, never read from it.
+        $context = null;
+        if ($archivesAreSound) {
+            $reviewed = [];
+            foreach (RELEASE_REVIEW_FILES as $path) {
+                $reviewed[] = [
+                    'path' => $path,
+                    'gitSha256' => hash('sha256', releaseFile($workspace . '/git/' . $path)),
+                    'composerSha256' => hash('sha256', releaseFile($workspace . '/composer/' . $path)),
+                ];
+            }
+            $state = null;
+            if ($statePath !== null) {
+                $decoded = json_decode(releaseFile($statePath), true, 16, JSON_THROW_ON_ERROR);
+                $state = is_array($decoded) && !array_is_list($decoded) ? $decoded : null;
+            }
+            $context = ['package' => RELEASE_PACKAGE, 'target' => $target, 'sha' => $sha, 'tree' => $tree, 'files' => $reviewed, 'state' => $state];
         }
-        $state = null;
-        if ($statePath !== null) {
-            $decoded = json_decode(releaseFile($statePath), true, 16, JSON_THROW_ON_ERROR);
-            $state = is_array($decoded) && !array_is_list($decoded) ? $decoded : null;
-        }
-        $recordContext = [
+        $semantic = $context === null
+            ? ['status' => 'NOT QUALIFIED', 'reasons' => ['the archives could not be verified, so no acceptance can be bound'], 'recordRef' => null, 'recordSha256' => null]
+            : releaseAssessAcceptance($context, array_map(static fn(string $path): string => releaseFile($path), $acceptancePaths));
+        $result = releaseDecide($mechanical, $semantic);
+        echo 'RAV B ' . $semantic['status'] . ' ' . json_encode($semantic['reasons'], JSON_THROW_ON_ERROR) . "\n";
+        echo 'RAV EVIDENCE ' . json_encode([
             'package' => RELEASE_PACKAGE,
             'target' => $target,
             'sha' => $sha,
             'tree' => $tree,
-            'profileBlob' => releaseCommand(['git', 'rev-parse', $sha . ':' . RELEASE_PROFILE_PATH], $source),
-            'files' => $reviewed,
-            'state' => $state,
-        ];
+            'archives' => $archiveHashes,
+            'files' => $fileHashes,
+            'recordRef' => $semantic['recordRef'],
+            'acceptedRecordSha256' => $semantic['recordSha256'],
+            'central' => $result === 'RAV PASS' ? 'CONFORMANT' : $result,
+            'result' => $result,
+        ], JSON_THROW_ON_ERROR) . "\n";
+        $status = match ($result) {
+            'RAV PASS' => 0,
+            'NOT QUALIFIED' => RELEASE_EXIT_NOT_QUALIFIED,
+            default => EXIT_TEST_FAILURE,
+        };
+        echo 'RAV RESULT ' . $result . " target={$target} sha={$sha} tree={$tree} package=" . RELEASE_PACKAGE . "\n";
     }
-    // Every file of the declared source is a record: the caller does not select which ones count.
-    $records = [];
-    if ($recordSource !== null) {
-        $names = scandir($recordSource);
-        if ($names === false) {
-            throw new RuntimeException('Cannot read the record source');
-        }
-        foreach ($names as $name) {
-            if ($name !== '.' && $name !== '..') {
-                $records[] = releaseFile($recordSource . '/' . $name);
-            }
-        }
-    }
-    $semantic = $recordContext === null
-        ? ['status' => 'NOT QUALIFIED', 'reasons' => ['semantic review is not reached while a mechanical component fails'], 'recordSha256' => null, 'acceptedRecordSha256' => null]
-        : releaseAssessRecords($recordContext, $records);
-
-    $decision = releaseDecide($mechanical, $semantic, []);
-    foreach ($mechanical as $identifier => $result) {
-        echo 'RAV A ' . $identifier . ' ' . $result['status'] . ($result['reason'] === '' ? '' : ' ' . $result['reason']) . "\n";
-    }
-    echo 'RAV B ' . $semantic['status'] . ' ' . json_encode($semantic['reasons'], JSON_THROW_ON_ERROR) . "\n";
-    echo 'RAV EVIDENCE ' . json_encode([
-        'package' => RELEASE_PACKAGE,
-        'target' => $target,
-        'sha' => $sha,
-        'tree' => $tree,
-        'archives' => $archiveHashes,
-        'files' => $fileHashes,
-        'profileBlob' => $recordContext['profileBlob'] ?? null,
-        'recordSha256' => $semantic['recordSha256'],
-        'acceptedRecordSha256' => $semantic['acceptedRecordSha256'],
-        'central' => $decision['central'],
-        'localPolicy' => $decision['local'],
-        'result' => $decision['result'],
-    ], JSON_THROW_ON_ERROR) . "\n";
-    $status = match ($decision['result']) {
-        'RAV PASS' => 0,
-        'NOT QUALIFIED' => RELEASE_EXIT_NOT_QUALIFIED,
-        default => EXIT_TEST_FAILURE,
-    };
-    echo 'RAV RESULT ' . $decision['result'] . " target={$target} sha={$sha} tree={$tree} package=" . RELEASE_PACKAGE . "\n";
 } catch (Throwable $exception) {
     fwrite(STDERR, 'Release artifact verification failed: ' . $exception->getMessage() . "\n");
     $status = EXIT_TEST_FAILURE;

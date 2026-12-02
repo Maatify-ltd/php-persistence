@@ -1,6 +1,6 @@
 # PHP Persistence
 
-> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README lists the published release and its installation command.
+> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README states the release artifact target and its installation command.
 
 This map is for package consumers. Use the Package Reference for the public runtime contract and the guide and examples for usage. Repository workflow and governance are documented separately for contributors in CONTRIBUTING.md.
 
@@ -11,7 +11,7 @@ This map is for package consumers. Use the Package Reference for the public runt
 - [docs/guides/USAGE_GUIDE.md](docs/guides/USAGE_GUIDE.md): a capability map and an `Input → Public Call → Result → Boundary` walkthrough for each capability.
 - [examples/](examples/): maintained standalone and Host-dependent examples that use only the Public API and the production autoload.
 
-- [Matched mutation by identity](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--unreleased) (unreleased): UPDATE by a complete unique key of one or several columns, automatic or explicit ownership
+- [Matched mutation by identity](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--added-in-110) (added in 1.1.0): UPDATE by a complete unique key of one or several columns, automatic or explicit ownership
 - [Safe matched mutation](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation): single-key UPDATE, explicit transaction ownership, and post-failure receipt rules.
 
 ## Release and support

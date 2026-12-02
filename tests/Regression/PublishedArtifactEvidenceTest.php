@@ -31,7 +31,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
         yield 'evidence file replaced after its hash was retained' => ['evidence-replaced', 1, 'evidence'];
         yield 'qualified git files differ from the evidence' => ['evidence-git-files', 1, 'binding'];
         yield 'installed files differ from the qualified composer archive' => ['evidence-composer-files', 1, 'binding'];
-        yield 'evidence for another profile blob' => ['evidence-profile', 1, 'evidence'];
+        yield 'evidence without a record reference' => ['evidence-reference', 1, 'evidence'];
     }
 
     #[DataProvider('outcomes')]
@@ -69,7 +69,6 @@ final class PublishedArtifactEvidenceTest extends TestCase
             ];
             $fixtureContents = StableReleasePresentationFixture::DOCUMENTS + [
                 'src/Fixture.php' => "<?php\n",
-                'docs/release/verification-profile.json' => StableReleasePresentationFixture::profileJson(),
             ];
             foreach ($tracked as $file) {
                 $destination = $repo . '/' . $file;
@@ -103,7 +102,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 'target' => '1.1.0',
                 'sha' => $case === 'evidence-binding' ? str_repeat('a', 40) : $sha,
                 'tree' => self::fixtureGit($repo, $environment, 'rev-parse', $sha . '^{tree}'),
-                'profileBlob' => $case === 'evidence-profile' ? str_repeat('9', 40) : self::fixtureGit($repo, $environment, 'rev-parse', $sha . ':docs/release/verification-profile.json'),
+                'recordRef' => $case === 'evidence-reference' ? ' ' : 'https://github.com/Maatify-ltd/php-persistence/issues/129#issuecomment-1',
                 'archives' => ['git' => $case === 'evidence-archive' ? str_repeat('b', 64) : hash_file('sha256', $archive), 'composer' => str_repeat('c', 64)],
                 'files' => ['git' => $gitFiles, 'composer' => $composerFiles],
                 'acceptedRecordSha256' => str_repeat('d', 64),
@@ -151,7 +150,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::assertSame($exit === 0, str_contains($output, 'PAV VERIFICATION OK'));
             self::assertSame('dist', $records['EXPECTED']['installationSource']);
 
-            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-profile'], true)) {
+            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-reference'], true)) {
                 self::assertArrayNotHasKey('EVIDENCE', $records, 'Evidence for another SHA is rejected before it is recorded as accepted.');
                 self::assertArrayNotHasKey('COMPOSER', $records, 'No Composer command runs before the evidence is bound.');
 

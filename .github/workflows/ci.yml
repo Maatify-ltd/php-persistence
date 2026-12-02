@@ -252,6 +252,14 @@ jobs:
       - uses: ./.github/actions/setup-php-composer
         with:
           php-version: "8.4"
+      # Mechanical components only, on the exact candidate commit and the declared target. It records no semantic verdict:
+      # the Lead's acceptance is a separate record that the full verifier binds at qualification.
+      - name: Mechanical release check for the declared target
+        env:
+          RELEASE_TARGET: 1.1.0
+        run: |
+          set -euo pipefail
+          composer release:verify -- --target="$RELEASE_TARGET" --sha="$(git rev-parse HEAD)" --mechanical-only
       # Historical archive checks: each published tag runs its own tagged verifier after the guard.
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
