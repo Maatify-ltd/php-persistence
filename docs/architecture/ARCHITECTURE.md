@@ -25,7 +25,7 @@ WU-9 delivered the Package Reference required by the pinned standards. It is now
 
 | Source | Role |
 |---|---|
-| [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) | Adoption record; pinned upstream commit `028ae948ee1750d7ecb212991dd70049cd42d079` ([DEC-043](../decisions/DEC-043-standards-upgrade-to-028ae94.md)) |
+| [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) | Adoption record; pinned upstream commit `14505abd4e3790a02c0e0830aa3bd273ebbc0e70` ([DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md)) |
 | Pinned standards under `docs/php-engineering-standards/standards/` | Normative rules; this document links to them rather than copying them |
 | Decisions `ACTIVE` in the index | Closed choices; `PROPOSED` records are not implementation authority |
 | Issue [#1](https://github.com/Maatify/php-persistence/issues/1) | Architecture study (historical; superseded parts are not decisions) |

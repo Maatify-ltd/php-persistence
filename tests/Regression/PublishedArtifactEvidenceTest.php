@@ -26,6 +26,15 @@ final class PublishedArtifactEvidenceTest extends TestCase
         yield 'failed update with installed metadata' => ['update', 1, 'composer-update'];
         yield 'cleanup failure' => ['cleanup', 3, 'complete'];
         yield 'unknown Composer version' => ['version', 1, 'composer-version'];
+        yield 'evidence for another SHA' => ['evidence-binding', 1, 'evidence'];
+        yield 'archive differs from the retained evidence' => ['evidence-archive', 1, 'reference-archive'];
+        yield 'evidence file replaced after its hash was retained' => ['evidence-replaced', 1, 'evidence'];
+        yield 'qualified git files differ from the evidence' => ['evidence-git-files', 1, 'binding'];
+        yield 'installed files differ from the qualified composer archive' => ['evidence-composer-files', 1, 'binding'];
+        yield 'evidence of a failed mechanical check' => ['evidence-mechanical', 1, 'evidence'];
+        yield 'evidence whose summary contradicts a failed component' => ['evidence-contradiction', 1, 'evidence'];
+        yield 'evidence without the per-component results' => ['evidence-no-components', 1, 'evidence'];
+        yield 'evidence missing one required component' => ['evidence-missing-component', 1, 'evidence'];
     }
 
     #[DataProvider('outcomes')]
@@ -53,13 +62,17 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 ...$files,
                 'scripts/published-artifact.php',
                 'scripts/release-artifact.php',
+                'scripts/release-verification.php',
                 'scripts/integration-support.php',
                 'scripts/Tooling/autoload.php',
                 'scripts/Tooling/IntegrationInterrupted.php',
                 'scripts/Tooling/IntegrationResidueShadow.php',
                 'scripts/Tooling/OrchestrationBudget.php',
+                'scripts/Tooling/ReleaseObligationFailure.php',
             ];
-            $fixtureContents = StableReleasePresentationFixture::DOCUMENTS + ['src/Fixture.php' => "<?php\n"];
+            $fixtureContents = StableReleasePresentationFixture::DOCUMENTS + [
+                'src/Fixture.php' => "<?php\n",
+            ];
             foreach ($tracked as $file) {
                 $destination = $repo . '/' . $file;
                 if (!is_dir(dirname($destination))) {
@@ -76,7 +89,45 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::fixtureGit($repo, $environment, 'add', '--', '.gitattributes', ...$tracked);
             self::fixtureGit($repo, $environment, '-c', 'user.name=PAV Fixture', '-c', 'user.email=pav@example.invalid', 'commit', '-qm', 'Fixture');
             $sha = self::fixtureGit($repo, $environment, 'rev-parse', 'HEAD');
-            self::fixtureGit($repo, $environment, 'update-ref', 'refs/tags/v1.0.0', $sha);
+            self::fixtureGit($repo, $environment, 'update-ref', 'refs/tags/v1.1.0', $sha);
+            $archive = $workspace . '/qualified.tar';
+            self::fixtureGit($repo, $environment, 'archive', '--format=tar', '--output=' . $archive, $sha);
+            $evidence = $workspace . '/evidence.json';
+            $raw = [];
+            foreach ($files as $file) {
+                $raw[$file] = hash_file('sha256', $repo . '/' . $file);
+            }
+            ksort($raw);
+            $gitFiles = $case === 'evidence-git-files' ? [...$raw, 'README.md' => str_repeat('e', 64)] : $raw;
+            $composerFiles = $case === 'evidence-composer-files' ? [...$raw, 'README.md' => str_repeat('f', 64)] : $raw;
+            $components = [];
+            foreach (releaseMechanicalIdentifiers() as $identifier) {
+                $components[$identifier] = ['status' => 'PASS', 'reason' => ''];
+            }
+            if ($case === 'evidence-mechanical' || $case === 'evidence-contradiction') {
+                $components['RP-DIST'] = ['status' => 'FAIL', 'reason' => 'bytes differ'];
+            }
+            if ($case === 'evidence-missing-component') {
+                unset($components['RP-FILES']);
+            }
+            if ($case === 'evidence-no-components') {
+                $components = [];
+            }
+            $document = json_encode([
+                'package' => 'maatify/php-persistence',
+                'target' => '1.1.0',
+                'sha' => $case === 'evidence-binding' ? str_repeat('a', 40) : $sha,
+                'tree' => self::fixtureGit($repo, $environment, 'rev-parse', $sha . '^{tree}'),
+                'archives' => ['git' => $case === 'evidence-archive' ? str_repeat('b', 64) : hash_file('sha256', $archive), 'composer' => str_repeat('c', 64)],
+                'files' => ['git' => $gitFiles, 'composer' => $composerFiles],
+                'mechanical' => $case === 'evidence-mechanical' ? 'FAIL' : 'PASS',
+                'components' => $components,
+            ], JSON_THROW_ON_ERROR);
+            self::assertNotFalse(file_put_contents($evidence, $document));
+            $retainedHash = hash('sha256', $document);
+            if ($case === 'evidence-replaced') {
+                self::assertNotFalse(file_put_contents($evidence, $document . ' '));
+            }
 
             self::createComposer($bin . '/composer', $repo, $sha, $case, $files);
             if ($case === 'cleanup') {
@@ -91,8 +142,10 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 '-d',
                 'sys_temp_dir=' . $temporary,
                 $repo . '/scripts/published-artifact.php',
-                '--target=1.0.0',
+                '--target=1.1.0',
                 '--sha=' . $sha,
+                '--evidence=' . $evidence,
+                '--evidence-sha256=' . $retainedHash,
             ], [], $repo, 20);
 
             self::assertSame($exit, $status, $output . $error);
@@ -111,6 +164,12 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::assertSame($exit === 0, str_contains($output, 'PAV VERIFICATION OK'));
             self::assertSame('dist', $records['EXPECTED']['installationSource']);
 
+            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-mechanical', 'evidence-contradiction', 'evidence-no-components', 'evidence-missing-component'], true)) {
+                self::assertArrayNotHasKey('EVIDENCE', $records, 'Evidence for another SHA is rejected before it is recorded as accepted.');
+                self::assertArrayNotHasKey('COMPOSER', $records, 'No Composer command runs before the evidence is bound.');
+
+                return;
+            }
             if ($case === 'version') {
                 self::assertNull($records['COMPOSER']['version']);
                 self::assertArrayNotHasKey('RESOLVED', $records);
@@ -118,7 +177,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 return;
             }
             self::assertSame('2.10.3', $records['COMPOSER']['version']);
-            self::assertSame(['v1.0.0'], $records['RESOLVED']['versions']);
+            self::assertSame(['v1.1.0'], $records['RESOLVED']['versions']);
             self::assertIsArray($records['RESOLVED']['dist']);
             self::assertSame($sha, $records['RESOLVED']['dist']['reference']);
             if ($case === 'resolution') {
@@ -132,7 +191,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::assertIsArray($records['OBSERVED']['packages']);
             $observed = $records['OBSERVED']['packages'][0] ?? null;
             self::assertIsArray($observed);
-            self::assertSame('1.0.0', $observed['version']);
+            self::assertSame('1.1.0', $observed['version']);
             self::assertSame('../maatify/php-persistence', $observed['installPath']);
             self::assertSame($case === 'fallback' ? 'source' : 'dist', $observed['installationSource']);
             self::assertIsArray($observed['source']);
@@ -141,7 +200,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 self::assertSame(7, $records['OBSERVED']['composerExitCode']);
                 self::assertSame(7, $records['RESULT']['composerExitCode']);
             }
-            if ($case === 'update' || $case === 'fallback') {
+            if ($case === 'update' || $case === 'fallback' || $case === 'evidence-archive' || $case === 'evidence-git-files') {
                 self::assertArrayNotHasKey('CONTENT', $records);
 
                 return;
@@ -200,7 +259,7 @@ if ($operation === 'show') {
     if ($case === 'resolution') {
         $package['dist']['url'] = 'https://user:' . $secret . '@example.invalid/file.zip';
     }
-    echo json_encode($package + ['versions' => ['v1.0.0']], JSON_THROW_ON_ERROR);
+    echo json_encode($package + ['versions' => ['v1.1.0']], JSON_THROW_ON_ERROR);
     exit;
 }
 if ($operation !== 'update') {
@@ -220,7 +279,7 @@ if ($case === 'changed') {
 }
 mkdir('vendor/composer', 0700);
 $package += [
-    'version' => '1.0.0',
+    'version' => '1.1.0',
     'install-path' => '../maatify/php-persistence',
     'installation-source' => $case === 'fallback' ? 'source' : 'dist',
 ];

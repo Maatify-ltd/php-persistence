@@ -5,8 +5,8 @@
 - **Overall Resolution Status:** `VALID`
 - **Adoption Model:** Selective pinned adoption
 - **Upstream Repository:** `https://github.com/Maatify-ltd/php-engineering-standards.git`
-- **Adoption Commit:** `028ae948ee1750d7ecb212991dd70049cd42d079`
-- **Adoption Date:** `2026-12-01`
+- **Adoption Commit:** `14505abd4e3790a02c0e0830aa3bd273ebbc0e70`
+- **Adoption Date:** `2026-12-02`
 - **Additional Standards:** None
 - **Explicit Exceptions/Overrides:** None
 - **Mixed-Commit Adoption:** No
@@ -44,10 +44,10 @@ All files below match the exact Adoption Commit byte for byte.
 | --- | ---: | --- | --- |
 | `std-package-building` | `7.1.1` | [PACKAGE_BUILDING_STANDARD.md](standards/packages/PACKAGE_BUILDING_STANDARD.md) | `composer-package @ /`. Standalone reusable Composer library with direct-PDO persistence behavior. |
 | `std-composer-package` | `10.0.0` | [COMPOSER_PACKAGE_STANDARD.md](standards/packages/COMPOSER_PACKAGE_STANDARD.md) | `composer-package @ /`. Standalone Composer library and root package manifest. |
-| `std-ci-workflow` | `10.0.0` | [CI_WORKFLOW_STANDARD.md](standards/packages/CI_WORKFLOW_STANDARD.md) | `composer-package @ /`. Artifact CI verifies the reusable package. |
+| `std-ci-workflow` | `10.1.0` | [CI_WORKFLOW_STANDARD.md](standards/packages/CI_WORKFLOW_STANDARD.md) | `composer-package @ /`. Artifact CI verifies the reusable package. |
 | `std-php-runtime-security` | `1.0.0` | [PHP_RUNTIME_SECURITY_STANDARD.md](standards/php/PHP_RUNTIME_SECURITY_STANDARD.md) | `composer-package @ /`. The package owns automated CI and release qualification of a standalone reusable Composer library. |
 | `std-library-presentation` | `7.0.1` | [LIBRARY_PRESENTATION_STANDARD.md](standards/packages/LIBRARY_PRESENTATION_STANDARD.md) | `composer-package @ /`. Standalone library presentation and distribution. |
-| `std-testing` | `5.0.0` | [TESTING_STANDARD.md](standards/testing/TESTING_STANDARD.md) | `composer-package @ /`. Package-owned verification, including repository-provisioned database integration. |
+| `std-testing` | `5.1.0` | [TESTING_STANDARD.md](standards/testing/TESTING_STANDARD.md) | `composer-package @ /`. Package-owned verification, including repository-provisioned database integration. |
 | `std-php-source-documentation` | `1.0.0` | [PHP_SOURCE_DOCUMENTATION_STANDARD.md](standards/php/PHP_SOURCE_DOCUMENTATION_STANDARD.md) | `composer-package @ /`. Repository-owned PHP source. |
 | `std-php-coding-style` | `1.0.3` | [PHP_CODING_STYLE_STANDARD.md](standards/php/PHP_CODING_STYLE_STANDARD.md) | `composer-package @ /`. Repository-owned handwritten PHP. |
 | `std-documentation-lifecycle` | `3.1.1` | [DOCUMENTATION_LIFECYCLE_STANDARD_AR.md](standards/governance/DOCUMENTATION_LIFECYCLE_STANDARD_AR.md) | both activations. Durable repository documentation and decision records. |
@@ -64,8 +64,8 @@ The root is the standalone `maatify/php-persistence` library, with its own [Comp
 
 The applicable union contains thirteen Standards. All relative file references from those Standards close within the final Pinned Sets, except the Profile's structural reference to the excluded External Provider Verification candidate. No additional Standards, Operational Assets, or mixed pins are used.
 
-**Upgrade candidate base `18dec6dd08b9dfb46cc51873b70e66a61d6541b5` (unmerged; `main` was pinned at `c1dbb2da062a35c45638abf2bcb2ae210140eb5d`).** The Control Set changed in one file: `composer-package` `5.0.0` became `6.0.0`, which adds the new Standard as a direct candidate. `repository-governance` and the Standards Adoption Standard are byte-identical at both commits. Four pinned files changed and one was added; the other ten pinned files are unchanged. The Owner approved the Composer Package and CI Workflow major versions and the Package Building patch version in the [central transition record](https://github.com/Maatify-ltd/php-engineering-standards/issues/229#issuecomment-7295467573), and the central merge is recorded in the [post-merge reconciliation](https://github.com/Maatify-ltd/php-engineering-standards/issues/229#issuecomment-7298454118).
+**Upgrade from `028ae948ee1750d7ecb212991dd70049cd42d079` (the previous pin on `main`).** The Control Set is byte-identical at both commits: `std-standards-adoption` `5.0.2`, `composer-package` `6.0.0` and `repository-governance` `4.0.0`, with the same activations at `/`. Of the sixteen pinned files, fourteen are byte-identical and two changed: `std-ci-workflow` `10.0.0` became `10.1.0` (blob `52ffc7124f6f0244e0ca7f2e64d7781ac84ab78a` to `10b3cecb01346db9de9a584bd4bf0e0e1b7feb37`) and `std-testing` `5.0.0` became `5.1.0` (blob `f2ab8669841fccbbc2bc05c7eb9a077dee0d2120` to `55f69fa37508d23556b61a046eb6decac6609cd4`). The central merge is [Standards #232](https://github.com/Maatify-ltd/php-engineering-standards/pull/232), reconciled at the Adoption Commit with its exact-main CI and post-merge verification. The earlier `10.0.0` and `5.0.0` blobs are no longer pinned.
 
-**Frozen version checks.** The ten unchanged artifacts are byte-identical at `028ae948ee1750d7ecb212991dd70049cd42d079` to the blobs of the unmerged candidate `18dec6dd08b9dfb46cc51873b70e66a61d6541b5`. That candidate was proposed in this pull request ([DEC-042](../decisions/DEC-042-standards-upgrade-to-18dec6d.md), superseded) and never merged; the pin on `main` before this upgrade is `c1dbb2da062a35c45638abf2bcb2ae210140eb5d`. No completed adoption or Freeze of `18dec6d` is claimed. The central record states that no consumer was migrated and no new Freeze event is claimed for the changed versions, so this adoption records their blobs without asserting a freeze: `std-composer-package` `10.0.0`, `std-ci-workflow` `10.0.0`, `std-package-building` `7.1.1`, `composer-package` `6.0.0` and `std-php-runtime-security` `1.0.0`. The Owner treats the earlier `9.0.0`, `9.0.0`, `7.1.0` and `5.0.0` blobs as used, and none of them is pinned here any longer, so no frozen-content mismatch exists.
+**Frozen version checks.** The fourteen unchanged files match the blobs of the previous pin, so no frozen-content mismatch exists. The previous record's statement stands: the unmerged candidate `18dec6dd08b9dfb46cc51873b70e66a61d6541b5` ([DEC-042](../decisions/DEC-042-standards-upgrade-to-18dec6d.md), superseded) was never adopted, and the changed `10.0.0`, `10.1.0`, `5.0.0` and `5.1.0` blobs are recorded here without asserting a Freeze that the central record does not claim. `std-composer-package` `10.0.0`, `std-package-building` `7.1.1`, `composer-package` `6.0.0` and `std-php-runtime-security` `1.0.0` keep the identities recorded for [DEC-043](../decisions/DEC-043-standards-upgrade-to-028ae94.md).
 
-The full source inventory, the prior pinned baseline and the Owner authorization are recorded in [DEC-043](../decisions/DEC-043-standards-upgrade-to-028ae94.md).
+The full source inventory, the prior pinned baseline and the authorization are recorded in [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md), which supersedes [DEC-043](../decisions/DEC-043-standards-upgrade-to-028ae94.md).

@@ -5,6 +5,10 @@
 
 ## Supported Versions
 
+This security policy accompanies the Stable target `1.1.0`.
+
+At qualification, `1.1.0` was an unpublished release target and `1.0.0` was the published Stable release. Support is established by published Stable releases.
+
 The actively supported line is Stable `1.x`. Security fixes are provided in the latest Stable release in that line. Upgrade to the [latest available Stable `1.x` release](https://packagist.org/packages/maatify/php-persistence) before reporting a vulnerability.
 
 ## Reporting a Vulnerability

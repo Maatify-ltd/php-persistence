@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Transaction attempt against a disposable database. Unreleased: this
- * capability is in the current source candidate, not in the tagged 1.0.0
+ * Transaction attempt against a disposable database. Added in 1.1.0: this
+ * capability is not in the 1.0.0
  * release.
  *
  * It shows simple and explicit-decision writes on the Host's own PDO, both in

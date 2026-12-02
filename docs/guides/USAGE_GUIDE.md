@@ -2,7 +2,7 @@
 
 Consumer-facing integration guidance for `maatify/php-persistence`. This guide explains how to use the three capabilities; it does not define a technical contract of its own — every normative rule here is a presentation of what [PHP_PERSISTENCE_PACKAGE_REFERENCE.md](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md) already defines. Where the two disagree, the Package Reference governs.
 
-This guide covers Stable `1.0.0`. [Install the published release](../../README.md#installation) or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Entries marked **Unreleased** describe the current source candidate only and are not in the `1.0.0` tag; for the tagged release use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
+This guide covers the Stable `1.1.0` release target. [Install the exact version](../../README.md#installation) once it is published or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Entries marked **Added in 1.1.0** are not in `1.0.0`; for `1.0.0` use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
 
 ## Before you start
 
@@ -18,22 +18,22 @@ This guide covers Stable `1.0.0`. [Install the published release](../../README.m
 | Transaction | `PdoTransactionRunner::run()` / `PdoSavepointTransactionRunner::run()` | [§1](#1-transaction) | [examples/transaction_basic_usage.php](../../examples/transaction_basic_usage.php) |
 | Transaction · Optional protected Host write checkout | `PdoProtectedTransactionCheckout::attachExclusive()` then `begin()` and `runRegisteredCommand()` | [Protected Host write checkout](#optional-protected-host-write-checkout) | [Protected checkout in the B1 example](../../examples/ordering_unique_usage.php) |
 | Transaction · Optional verified checkout | `PdoVerifiedTransactionCheckout::attachExclusive()` then `runOwned()` or `beginHost()` and `runInHost()` | [Verified checkout](#optional-verified-checkout-c2) | [examples/verified_transaction_usage.php](../../examples/verified_transaction_usage.php) |
-| Transaction · Optional transaction attempt (**Unreleased**, source only) | `new PdoTransactionAttempt()` then `run()` or `runWithDecision()` | [Transaction attempt](#optional-transaction-attempt) | [examples/transaction_attempt_usage.php](../../examples/transaction_attempt_usage.php) |
+| Transaction · Optional transaction attempt (**Added in 1.1.0**) | `new PdoTransactionAttempt()` then `run()` or `runWithDecision()` | [Transaction attempt](#optional-transaction-attempt) | [examples/transaction_attempt_usage.php](../../examples/transaction_attempt_usage.php) |
 | Transaction · Safe matched mutation | `PdoSafeMatchedMutationAttempt::run()` with explicit ownership | [Safe matched mutation](#safe-matched-mutation) | [examples/safe_matched_mutation_usage.php](../../examples/safe_matched_mutation_usage.php) |
-| Transaction · Matched mutation by identity (**Unreleased**, source only) | `PdoSafeMatchedMutationAttempt::runByIdentity()` with a reusable `SafeMatchedIdentityMutationPlan` | [Matched mutation by identity](#matched-mutation-by-identity) | [examples/safe_matched_identity_usage.php](../../examples/safe_matched_identity_usage.php) |
+| Transaction · Matched mutation by identity (**Added in 1.1.0**) | `PdoSafeMatchedMutationAttempt::runByIdentity()` with a reusable `SafeMatchedIdentityMutationPlan` | [Matched mutation by identity](#matched-mutation-by-identity) | [examples/safe_matched_identity_usage.php](../../examples/safe_matched_identity_usage.php) |
 | Pagination | `PdoPaginator::paginate()` | [§2](#2-pagination) | [examples/pagination_basic_usage.php](../../examples/pagination_basic_usage.php) |
 | Pagination · Optional static composite sort | `PdoPaginator::paginateWithStaticSort()` | [Static composite sorting](#optional-static-composite-sorting) | [examples/pagination_static_sort_usage.php](../../examples/pagination_static_sort_usage.php) |
 | Pagination · Optional dynamic sort | `PdoPaginator::paginateWithDynamicSort()` | [Dynamic sorting](#optional-dynamic-sorting) | [examples/pagination_dynamic_sort_usage.php](../../examples/pagination_dynamic_sort_usage.php) |
-| Pagination · Optional page read attempt (**Unreleased**, source only) | `new PdoPageReadAttempt()` then `run()` | [Page read attempt](#optional-page-read-attempt) | [examples/pagination_page_read_usage.php](../../examples/pagination_page_read_usage.php) |
+| Pagination · Optional page read attempt (**Added in 1.1.0**) | `new PdoPageReadAttempt()` then `run()` | [Page read attempt](#optional-page-read-attempt) | [examples/pagination_page_read_usage.php](../../examples/pagination_page_read_usage.php) |
 | Pagination · Optional delegated snapshot (C1) | `PdoSnapshotPaginator::forExclusiveRead()` then `paginate()` | [C1 snapshot pagination](#optional-c1-snapshot-pagination) | [examples/pagination_snapshot_usage.php](../../examples/pagination_snapshot_usage.php) |
 | Pagination · Optional Host transaction snapshot (B) | `PdoHostSnapshotSource::attachExclusive()` then `PdoHostSnapshotPaginator::paginate()` with an authorized page attempt | [B pagination in a Host transaction](#optional-b-pagination-in-a-host-transaction) | [Host integration example](../../examples/pagination_host_snapshot_usage.php) |
 | Pagination · Optional forward-only Keyset | `PdoKeysetPaginator::paginate()` | [Forward-only Keyset pagination](#optional-forward-only-keyset-pagination) | [examples/pagination_keyset_usage.php](../../examples/pagination_keyset_usage.php) |
 | Ordering | `ScopedOrderingManager::moveWithinScope()` (and the next-position reads) | [§3](#3-ordering) | [examples/ordering_basic_usage.php](../../examples/ordering_basic_usage.php) |
 | Ordering · Optional protected UNIQUE-safe lists (B1) | `ProtectedScopedOrderingManager::getNextUniquePositionForAppend()`, `moveUniqueWithinScope()`, or `deleteUniqueWithinScope()` | [Protected UNIQUE-safe Ordering B1](#protected-unique-safe-ordering-b1) | [examples/ordering_unique_usage.php](../../examples/ordering_unique_usage.php) |
 
-## Run the examples from a 1.0.0 install
+## Run the examples from a 1.1.0 install
 
-After [installing the exact version](../../README.md#installation), choose a standalone example from the capability map. The page read and transaction attempt examples are **Unreleased**: they are not in the `1.0.0` package and run only from a [verified source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Create an `examples/` directory in your Composer project and copy that file and `_bootstrap.php` from `vendor/maatify/php-persistence/examples/`. Run the copied file with PHP from your project root so it loads your Composer autoloader. Use a disposable InnoDB database with the connection variables and privileges in the example setup below. The B1 example also requires `DELETE`.
+After [installing the exact version](../../README.md#installation), choose a standalone example from the capability map. The page read, transaction attempt and matched identity examples are **Added in 1.1.0** and are not in the `1.0.0` package. Create an `examples/` directory in your Composer project and copy that file and `_bootstrap.php` from `vendor/maatify/php-persistence/examples/`. Run the copied file with PHP from your project root so it loads your Composer autoloader. Use a disposable InnoDB database with the connection variables and privileges in the example setup below. The B1 example also requires `DELETE`.
 
 Load the [Host Snapshot B example](../../examples/pagination_host_snapshot_usage.php) within an application that has loaded its production Composer autoloader. Use the [Host B walkthrough](#optional-b-pagination-in-a-host-transaction) to attach an eligible idle `pdo_mysql` connection exclusively to a source with a registered InnoDB page plan. Call `Maatify\PhpPersistence\Examples\readHostSnapshotPage()` with that source, the registered plan ID, its bindings, and a page request. The example depends on those application objects and is outside standalone smoke execution. The Host accesses the delegated connection only through its source and checkout. The example discards the source when a normal commit leaves reuse unconfirmed. On failure it attempts to discard the source and rethrows the original failure. After discard or a thrown failure, drop all retained references to the original PDO and keep it out of circulation even if discard could not complete. A returned page does not authorize direct reuse of that PDO.
 
@@ -177,7 +177,7 @@ Run `php examples/verified_transaction_usage.php` from the project root with the
 
 ### Optional transaction attempt
 
-**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
 
 Use the transaction attempt when the application already holds one Host PDO and wants a write committed, or kept in its own transaction, with a receipt instead of local transaction code. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
 
@@ -201,7 +201,7 @@ An adapter that translates a duplicate-key error should read the recorded failur
 
 ### Matched mutation by identity
 
-**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
 
 Use it when the row to update is identified by a unique key that is not one positive integer: a code or UUID, a binary key, a large integer or a composite such as tenant and code. You register the trusted target once and then pass only the identity and the changed values. No surrogate-key lookup, savepoint or claim code is yours to write.
 
@@ -210,7 +210,7 @@ Use it when the row to update is identified by a unique key that is not one posi
 3. **Result** — `true` means the identity matched and the UPDATE was accepted, including an unchanged value. In Owned it is committed. **In JoinHost it is pending in your transaction until you end it; it is not durable yet.** `false` means the identity was absent at the locked read, with confirmed settlement.
 4. **Boundary** — After every return or throw, read `$attempt->settlement()` before any other SQL on that PDO. `IdleConfirmed`: nothing is pending. `HostActiveConfirmed`: your transaction is active and you decide how to end it. `NoAccess`: this attempt was refused and started nothing. It grants no authority to continue, retry or fall back, and the PDO may already be claimed or retired, so rely on your own independent authority over the connection. `DiscardRequired`, or no receipt: stop every alias of the PDO, reconcile the database outcome and do not run outer cleanup on it; nothing about this receipt permits further SQL on that PDO. The original driver exception is never replaced, and you must not swallow it or run cleanup before you have read the receipt. Build the PDO as an eligible connection at construction (`Pdo\Mysql::ATTR_MULTI_STATEMENTS => false`, non-persistent, default statement class): the library cannot change these afterwards. Do not wrap the call in a runner that sends outer cleanup after a retirement.
 
-The call works on every native or emulated and buffered or unbuffered PDO of the supported kind. A text identity follows your column's own collation, so a case-insensitive column treats `abc` and `ABC` as one identity. The library does not inspect or certify your schema: you guarantee the column types, the complete unique key and the collation. It refuses before any UPDATE only the contradictions the locked read can show, such as a second row, a different integer or different bytes, or a text value that comes back as a number. A declared domain that contradicts the real column without such a symptom (for example a numeric column declared as text while `PDO::ATTR_STRINGIFY_FETCHES` returns strings) is not detected. See the [runnable example](../../examples/safe_matched_identity_usage.php) and the [full contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--unreleased).
+The call works on every native or emulated and buffered or unbuffered PDO of the supported kind. A text identity follows your column's own collation, so a case-insensitive column treats `abc` and `ABC` as one identity. The library does not inspect or certify your schema: you guarantee the column types, the complete unique key and the collation. It refuses before any UPDATE only the contradictions the locked read can show, such as a second row, a different integer or different bytes, or a text value that comes back as a number. A declared domain that contradicts the real column without such a symptom (for example a numeric column declared as text while `PDO::ATTR_STRINGIFY_FETCHES` returns strings) is not detected. See the [runnable example](../../examples/safe_matched_identity_usage.php) and the [full contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity).
 
 ---
 
@@ -285,7 +285,7 @@ See [Package Reference §3.3 and §5.3](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.
 | Numbered pages and counts | `PdoPaginator::paginate()` | Runs total and filtered counts, then the bounded data read when rows match. The Host owns the read view. |
 | A fixed tuple for a named sort | `paginateWithStaticSort()` with `StaticSortPlan` | Same Offset reads. The Host supplies the full stable order and its tie. |
 | Request-selected sort priority | `paginateWithDynamicSort()` | Same Offset reads. The Host allowlists keys, configures a unique tie, and keeps input adaptation. |
-| One consistent page on the Host's own idle PDO, without delegation (**Unreleased**, source only) | `(new PdoPageReadAttempt())->run()` | Owns one read-only snapshot on an eligible idle session with server autocommit. The receipt names any Host action. |
+| One consistent page on the Host's own idle PDO, without delegation (**Added in 1.1.0**) | `(new PdoPageReadAttempt())->run()` | Owns one read-only snapshot on an eligible idle session with server autocommit. The receipt names any Host action. |
 | One consistent page on a delegated idle reader | `PdoSnapshotPaginator::forExclusiveRead()` then `paginate()` | C1 owns one read-only transaction. The Host handles the checkout outcome before reuse. |
 | Pages that include earlier writes in the same Host transaction | [B pagination](#optional-b-pagination-in-a-host-transaction) on an idle, exclusively delegated PDO | The Host starts the transaction through the checkout. Registered writes and page reads share the confirmed transaction. |
 | Forward continuation without counts | [Keyset pagination](#optional-forward-only-keyset-pagination) | Keyset v1 seeks on one immutable, unique positive integer ID. The authenticated cursor binds the query and Host scope. The Host owns the connection and signing keys. |
@@ -312,7 +312,7 @@ Use this Offset path when a grid or other caller selects up to three sort keys i
 
 ### Optional page read attempt
 
-**Unreleased.** This capability is in the current source candidate and is not part of the tagged `1.0.0` release.
+**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
 
 Use the page read attempt when the application already holds one Host PDO and needs total, filtered count and data from one read view. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
 

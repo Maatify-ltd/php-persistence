@@ -15,7 +15,7 @@ set -euo pipefail
 # PhpSecurityGateTest proves these values equal the pinned Standard and Adoption Commit.
 policy_id=std-php-runtime-security
 policy_version=1.0.0
-policy_snapshot=028ae948ee1750d7ecb212991dd70049cd42d079
+policy_snapshot=14505abd4e3790a02c0e0830aa3bd273ebbc0e70
 policy="policy=$policy_id $policy_version snapshot=$policy_snapshot"
 
 if (( $# != 3 )); then

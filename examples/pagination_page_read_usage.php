@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 /**
- * Page read attempt against a disposable database. Unreleased: this capability
- * is in the current source candidate, not in the tagged 1.0.0 release.
+ * Page read attempt against a disposable database. Added in 1.1.0: this capability
+ * is not in the 1.0.0 release.
  *
  * It shows one consistent page on the Host's own PDO, the explicit
  * Host-transaction policy, and failure handling through the receipt. Every

@@ -361,16 +361,17 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringNotContainsString('test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"', $guide, 'a HEAD-only check is not the documented guard');
     }
 
-    public function testPublishedVerificationAcceptsOnlyTheStableTarget(): void
+    public function testPublishedVerificationAcceptsOnlyTheExactTarget(): void
     {
         require_once self::root() . '/scripts/published-artifact.php';
 
-        self::assertTrue(publishedVersion('1.0.0'));
-        self::assertTrue(publishedVersion('v1.0.0'));
-        self::assertFalse(publishedVersion('1.0.0-rc.2'));
-        self::assertFalse(publishedVersion('1.0.0.0'));
-        self::assertFalse(publishedVersion(' 1.0.0'));
-        self::assertFalse(publishedVersion(null));
+        self::assertTrue(publishedVersion('1.1.0', '1.1.0'));
+        self::assertTrue(publishedVersion('v1.1.0', '1.1.0'));
+        self::assertFalse(publishedVersion('1.1.0-rc.2', '1.1.0'));
+        self::assertFalse(publishedVersion('1.0.0', '1.1.0'), 'The previous release is never the target.');
+        self::assertFalse(publishedVersion('1.1.0.0', '1.1.0'));
+        self::assertFalse(publishedVersion(' 1.1.0', '1.1.0'));
+        self::assertFalse(publishedVersion(null, '1.1.0'));
     }
 
     /** @return iterable<string, array{array<string, mixed>}> */
@@ -387,13 +388,13 @@ final class IntegrationInfrastructureTest extends TestCase
     {
         require_once self::root() . '/scripts/published-artifact.php';
         $sha = str_repeat('a', 40);
-        $metadata = self::publishedPackageFixture($sha) + ['versions' => ['v1.0.0']];
+        $metadata = self::publishedPackageFixture($sha) + ['versions' => ['v1.1.0']];
 
-        self::assertSame('v1.0.0', publishedResolvedVersion($metadata, $sha));
+        self::assertSame('v1.1.0', publishedResolvedVersion($metadata, $sha, '1.1.0'));
 
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Packagist must expose GitHub dist and source for the exact qualified SHA');
-        publishedResolvedVersion(array_replace_recursive($metadata, $overrides), $sha);
+        publishedResolvedVersion(array_replace_recursive($metadata, $overrides), $sha, '1.1.0');
     }
 
     public function testPublishedVerificationRejectsObservedSourceFallback(): void
@@ -402,12 +403,12 @@ final class IntegrationInfrastructureTest extends TestCase
         $sha = str_repeat('a', 40);
         $package = self::publishedPackageFixture($sha);
 
-        self::assertSame($package, publishedInstalledPackage(['packages' => [$package]], $sha));
+        self::assertSame($package, publishedInstalledPackage(['packages' => [$package]], $sha, '1.1.0'));
 
         $package['installation-source'] = 'source';
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('Composer did not install the exact release from dist');
-        publishedInstalledPackage(['packages' => [$package]], $sha);
+        publishedInstalledPackage(['packages' => [$package]], $sha, '1.1.0');
     }
 
     /**
@@ -424,7 +425,7 @@ final class IntegrationInfrastructureTest extends TestCase
     {
         return [
             'name' => 'maatify/php-persistence',
-            'version' => 'v1.0.0',
+            'version' => 'v1.1.0',
             'installation-source' => 'dist',
             'install-path' => '../maatify/php-persistence',
             'source' => ['type' => 'git', 'url' => 'https://github.com/Maatify-ltd/php-persistence.git', 'reference' => $sha],
@@ -459,31 +460,31 @@ final class IntegrationInfrastructureTest extends TestCase
         yield 'matching but stale presentation' => [
             ['README.md' => 'Old release identity.'],
             ['README.md' => 'Old release identity.'],
-            'Archived README is missing the exact Stable target or its conditional install command',
+            'RP-ID-TARGET failed: a required line appears 0 times in README.md, not exactly once',
         ];
         $datedChangelog = [
             'CHANGELOG.md' => str_replace(
-                '## [1.0.0]',
-                '## [1.0.0] - 2026-11-28',
+                '## [1.1.0]',
+                '## [1.1.0] - 2026-11-28',
                 StableReleasePresentationFixture::DOCUMENTS['CHANGELOG.md'],
             ),
         ];
         yield 'matching but dated changelog' => [
             $datedChangelog,
             $datedChangelog,
-            'Archived CHANGELOG must allocate the release to one exact, undated target heading',
+            'RP-CL-STRUCT failed: the CHANGELOG carrier line is missing, dated or misplaced',
         ];
         $activeSecuritySupport = [
             'SECURITY.md' => str_replace(
-                'No Stable support line was established during release preparation.',
-                'The actively supported line is Stable `1.x`.',
+                'This security policy accompanies the Stable target `1.1.0`.',
+                'The security policy covers Stable `1.x`.',
                 StableReleasePresentationFixture::DOCUMENTS['SECURITY.md'],
             ),
         ];
-        yield 'matching but active Stable support' => [
+        yield 'matching but missing lifecycle line' => [
             $activeSecuritySupport,
             $activeSecuritySupport,
-            'Archived SECURITY is missing the Stable target or preparation support status',
+            'RP-SEC-LIFECYCLE failed: a required line appears 0 times in SECURITY.md, not exactly once',
         ];
     }
 
@@ -523,7 +524,7 @@ final class IntegrationInfrastructureTest extends TestCase
                 $this->expectException(RuntimeException::class);
                 $this->expectExceptionMessageMatches('/\A' . preg_quote($expectedError, '/') . '\z/');
             }
-            $actual = publishedContents($workspace . '/qualified', $workspace . '/installed', [$runtime]);
+            $actual = publishedContents($workspace . '/qualified', $workspace . '/installed', [$runtime], '1.1.0');
             $expected = array_map(static fn(string $contents): string => hash('sha256', $contents), $files);
             ksort($expected);
             self::assertSame($expected, $actual);

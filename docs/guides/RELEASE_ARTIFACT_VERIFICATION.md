@@ -30,6 +30,24 @@ bash scripts/historical-release-guard.sh --checkout=published-rc2 --ref=refs/tag
   -- composer release:verify -- --target=1.0.0-rc.2 --sha="$QUALIFIED_SHA"
 ```
 
+## Verify a new target on its candidate commit
+
+The two historical checks above run the verifier that was tagged with each published release. A new exact Stable target `X` is verified with the current verifier, from a checkout of the candidate `main` commit, on that same commit:
+
+```sh
+composer release:verify -- --target=X --sha=<candidate SHA>
+```
+
+The target is an exact Stable SemVer such as `1.1.0`: a range, a tag name or a pre-release is refused. The command builds the `git archive` and the `composer archive` of that commit. The release presentation obligations and their minimum proof modes are declared in the verifier itself (`scripts/release-verification.php`). The command applies the mechanical components: the manifest, the required files and runtime source in both archives (`RP-FILES`), byte equality of both archives with the commit and the allowed paths (`RP-DIST`), the required lines derived from the exact target (the identity line, the install command and its conditional-resolution sentence, the SECURITY lifecycle line), and the CHANGELOG carrier line, the first release heading after `## [Unreleased]`, which must be the only exact undated target section. Both CHANGELOG checks read the same lines outside fenced code blocks; a fence closes only with the same character and at least the same length, and no other Markdown is parsed. Lines are compared by bytes and each must appear once; a repeated line fails, while a competing command in other words, and every other claim, is judged by the Lead's review and not by a parser.
+
+- `RAV A <identifier> PASS|FAIL` reports each mechanical obligation. A failed, missing or unevaluated component is `FAIL` and exits with status 1.
+- `RAV EVIDENCE` prints the exact package, target, SHA and tree, the result of each component, both archive hashes and the raw hash of every file of each archive. Retain it outside the candidate tree.
+- `RAV MECHANICAL PASS|FAIL` closes the output. It is a mechanical result only. The command reads no semantic verdict and no acceptance, and it never reports a final RAV result.
+
+The semantic components, and the final RAV result for the exact SHA and target, are the Lead's direct review of the raw release-facing files and of that evidence. The Lead records an actual `RAV PASS` on the release thread (#129) for that exact target and SHA, naming the SHA-256 of the retained evidence. Published Artifact Verification starts only from such a recorded `RAV PASS`; a mechanical pass alone is not enough. CI runs the same command on the candidate commit for the declared target as a mechanical check, next to the historical checks.
+
+The regression suite covers the results with test-owned specimens that do not read live release documentation, the network or a local tag: `tests/Regression/ReleaseVerificationTest.php` for the mechanical components and `tests/Regression/ReleaseArtifactCliTest.php` for the command on a temporary repository.
+
 ## Release evidence handoff
 
 For first-Stable eligibility, follow [Library Presentation Standard §14.1](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate). When using an exception, obtain Owner approval and an indexed `ACTIVE` decision before qualification. Include an immutable reference to that decision alongside the candidate SHA.
@@ -37,6 +55,8 @@ For first-Stable eligibility, follow [Library Presentation Standard §14.1](../p
 Before requesting publication authorization, record `maatify/php-persistence`, the exact target version, and the actual `main` candidate SHA. Attach separate passing results for [Full Applicable CI](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#24-release-sha-qualification), the [Consumer Verification Harness](CONSUMER_VERIFICATION.md), and [Release Artifact Verification](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#25-release-artifact-verification) for that candidate, along with Strict Lead Acceptance. After external publication, attach [Published Artifact Verification](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#26-published-artifact-verification) for the published target and qualified SHA.
 
 ## Published Artifact Verification
+
+For a new target, run the verifier of the candidate commit with the retained RAV evidence: `composer release:verify-published -- --target=X --sha=<qualified SHA> --evidence=<RAV evidence file> --evidence-sha256=<hash named by the Lead acceptance record>`. The hash is the one named by the Lead's recorded `RAV PASS` for that target and SHA. The file must match it, bind the package, target, SHA and tree to a mechanical pass, and carry a passing result for every required mechanical component: a missing, failed or contradictory component is rejected. PAV proves correspondence only and does not re-judge the review. The qualified `git archive` must match the raw file hashes it retains, and the installed distribution must match the retained hashes of the qualified composer archive. The semantic review is not repeated or re-judged and live `main` is not consulted. The historical commands below run the verifier that was tagged with each release.
 
 To verify the published Stable `1.0.0` distribution, run this command inside the separate `published-1.0.0` checkout created above, with the same `QUALIFIED_SHA`.
 
