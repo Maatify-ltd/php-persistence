@@ -62,6 +62,7 @@ final class ReleaseArtifactCliTest extends TestCase
                     self::assertStringContainsString("RAV A $identifier PASS\n", $output);
                 }
                 self::assertStringContainsString('RAV B NOT QUALIFIED', $output);
+                self::assertMatchesRegularExpression('/^RAV EVIDENCE .*"files":\{"git":\{.*"README.md":"[0-9a-f]{64}".*\},"composer":\{.*"README.md":"[0-9a-f]{64}"/m', $output, 'The evidence keeps the raw hash of every file of both archives.');
             } else {
                 self::assertMatchesRegularExpression('/^RAV ' . ($failing === 'PROFILE' ? '' : 'A ') . preg_quote($failing, '/') . ' FAIL.*' . preg_quote($reason, '/') . '/m', $output);
             }

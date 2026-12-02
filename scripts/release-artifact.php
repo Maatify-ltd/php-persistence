@@ -94,7 +94,7 @@ function verifyReleaseManifest(string $directory): void
 /**
  * Loads the version-controlled verification profile of an archive directory.
  *
- * @return array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>, localPolicy: list<array{id: string, file: string, forbid: string, blocking: bool}>}
+ * @return array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>}
  */
 function releaseLoadProfile(string $directory): array
 {
@@ -103,11 +103,11 @@ function releaseLoadProfile(string $directory): array
 
 /**
  * Applies the mechanical `A` components that read the presentation documents of one archive directory: the
- * manifest, the declared literals, the CHANGELOG carrier and the package's local policy. The release claims
+ * manifest, the declared literals and the CHANGELOG carrier. The release claims
  * also require separate semantic review, which this check never replaces.
  *
- * @param array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>, localPolicy: list<array{id: string, file: string, forbid: string, blocking: bool}>} $profile
- * @return array{a: array<string, array{status: string, reason: string}>, local: list<array{id: string, status: string, blocking: bool}>}
+ * @param array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>} $profile
+ * @return array{a: array<string, array{status: string, reason: string}>}
  */
 function verifyReleasePresentation(string $directory, string $target, array $profile): array
 {
@@ -260,8 +260,8 @@ try {
             $mechanical[$identifier] = ['status' => 'FAIL', 'reason' => 'not evaluated'];
         }
     }
-    $local = [];
     $archiveHashes = [];
+    $fileHashes = [];
     $profile = null;
     $blockingFailure = null;
     try {
@@ -269,6 +269,9 @@ try {
             $archive = $workspace . '/' . $label . '.tar';
             $files = verifyReleaseArchive($archive, $workspace, $source, $label, $requiredFiles);
             $archiveHashes[$label] = hash_file('sha256', $archive);
+            foreach ($files as $path) {
+                $fileHashes[$label][$path] = hash('sha256', releaseFile($workspace . '/' . $label . '/' . $path));
+            }
             echo 'RAV INVENTORY ' . json_encode(['archive' => $label, 'sha256' => $archiveHashes[$label], 'files' => $files], JSON_THROW_ON_ERROR) . "\n";
         }
         // Both archives are byte-identical to the tree for every required file; the profile and presentation are read from them.
@@ -284,7 +287,6 @@ try {
             foreach ($assessment['a'] as $identifier => $result) {
                 $perArchive[$identifier][$label] = $result;
             }
-            $local = $assessment['local'];
         }
         // An obligation passes only when it passes on both archives.
         foreach ($perArchive as $identifier => $results) {
@@ -335,12 +337,9 @@ try {
         ? ['status' => 'NOT QUALIFIED', 'reasons' => ['semantic review is not reached while a mechanical component fails'], 'acceptedRecordSha256' => null]
         : releaseVerifySemantic($recordContext, $records, $retainedHash, new ReleaseUndeclaredAuthority());
 
-    $decision = releaseDecide($mechanical, $semantic, $local);
+    $decision = releaseDecide($mechanical, $semantic, []);
     foreach ($mechanical as $identifier => $result) {
         echo 'RAV A ' . $identifier . ' ' . $result['status'] . ($result['reason'] === '' ? '' : ' ' . $result['reason']) . "\n";
-    }
-    foreach ($local as $rule) {
-        echo 'RAV LOCAL-POLICY ' . $rule['id'] . ' ' . $rule['status'] . ($rule['blocking'] ? ' blocking' : ' advisory') . "\n";
     }
     echo 'RAV B ' . $semantic['status'] . ' ' . json_encode($semantic['reasons'], JSON_THROW_ON_ERROR) . "\n";
     echo 'RAV EVIDENCE ' . json_encode([
@@ -349,6 +348,7 @@ try {
         'sha' => $sha,
         'tree' => $tree,
         'archives' => $archiveHashes,
+        'files' => $fileHashes,
         'profileBlob' => $recordContext['profileBlob'] ?? null,
         'acceptedRecordSha256' => $semantic['acceptedRecordSha256'],
         'central' => $decision['central'],

@@ -83,7 +83,8 @@ final class ReleaseVerificationTest extends TestCase
         yield 'a literal carried by a semantic-only obligation' => [self::mutated(['literals', 0, 'obligation'], 'set', 'RP-NO-FALSE-PUB')];
         yield 'a historical literal with a target placeholder' => [self::mutated(['literals'], 'append', ['obligation' => 'RP-INSTALL', 'file' => 'README.md', 'kind' => 'block', 'text' => 'composer require x:{target}', 'historical' => true])];
         yield 'a literal file that review does not read in full' => [self::mutated(['literals', 0, 'file'], 'set', 'docs/other.md')];
-        yield 'a blocking local rule without a Decision Record' => [self::mutated(['localPolicy'], 'append', ['id' => 'x', 'file' => 'README.md', 'forbid' => 'y', 'blocking' => true])];
+        yield 'a raised mode that the verifier does not implement, A to A+B' => [self::mutated(['obligations', 0, 'mode'], 'set', 'A+B')];
+        yield 'a raised mode that the verifier does not implement, B to A+B' => [self::mutated(['obligations', 5, 'mode'], 'set', 'A+B')];
         yield 'an unsupported carrier' => [self::mutated(['changelogCarrier'], 'set', 'anywhere')];
     }
 
@@ -100,7 +101,7 @@ final class ReleaseVerificationTest extends TestCase
     /**
      * @param array<string, string> $documents
      * @param array<string, mixed>|null $profile
-     * @return array{a: array<string, array{status: string, reason: string}>, local: list<array{id: string, status: string, blocking: bool}>}
+     * @return array{a: array<string, array{status: string, reason: string}>}
      */
     private static function assess(array $documents, ?array $profile = null): array
     {
@@ -111,7 +112,7 @@ final class ReleaseVerificationTest extends TestCase
     }
 
     /**
-     * @param array{a: array<string, array{status: string, reason: string}>, local: list<mixed>} $assessment
+     * @param array{a: array<string, array{status: string, reason: string}>} $assessment
      * @return list<string>
      */
     private static function failing(array $assessment): array
@@ -141,6 +142,24 @@ final class ReleaseVerificationTest extends TestCase
         self::assertSame([], self::failing(self::assess(['README.md' => $readme], $profile)));
         self::assertContains('RP-INSTALL', self::failing(self::assess(['README.md' => $readme . "\n" . $historical], $profile)), 'A declared block appearing twice fails.');
         self::assertContains('RP-INSTALL', self::failing(self::assess([], $profile)), 'A declared block that is absent fails.');
+    }
+
+    public function testLiteralsAreComparedByBytesWithoutLineEndingNormalization(): void
+    {
+        $crlf = str_replace("\n", "\r\n", Fixture::DOCUMENTS['README.md']);
+
+        self::assertContains('RP-ID-TARGET', self::failing(self::assess(['README.md' => $crlf])), 'A line ending in CR is not the declared line.');
+        self::assertSame(0, releaseLiteralCount("a\r\nb", 'line', 'a'));
+        self::assertSame(1, releaseLiteralCount("a\nb", 'line', 'a'));
+        self::assertSame(1, releaseLiteralCount("x a\r\nb y", 'block', "a\r\nb"));
+    }
+
+    public function testOnlyTheDeclaredCarrierPositionIsCheckedAndOtherHeadingsAreLeftToReview(): void
+    {
+        self::assertSame('## [1.1.0]', releaseChangelogCarrier(Fixture::DOCUMENTS['CHANGELOG.md']));
+        self::assertSame('## [2.0.0]', releaseChangelogCarrier("# C\n\n## [Unreleased]\n\n## [2.0.0]\n"));
+        self::assertSame('## [1.0.0]', releaseChangelogCarrier("# C\n\n## [1.0.0]\n"), 'Without an Unreleased heading the first release heading is the carrier.');
+        self::assertNull(releaseChangelogCarrier("# C\n\n## [Unreleased]\n\nNo release yet.\n"));
     }
 
     public function testACodeExampleThatResemblesATargetHeadingIsJudgedByMeaningNotByForm(): void

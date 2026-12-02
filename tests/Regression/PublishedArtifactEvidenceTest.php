@@ -28,6 +28,10 @@ final class PublishedArtifactEvidenceTest extends TestCase
         yield 'unknown Composer version' => ['version', 1, 'composer-version'];
         yield 'evidence for another SHA' => ['evidence-binding', 1, 'evidence'];
         yield 'archive differs from the retained evidence' => ['evidence-archive', 1, 'reference-archive'];
+        yield 'evidence file replaced after its hash was retained' => ['evidence-replaced', 1, 'evidence'];
+        yield 'qualified git files differ from the evidence' => ['evidence-git-files', 1, 'binding'];
+        yield 'installed files differ from the qualified composer archive' => ['evidence-composer-files', 1, 'binding'];
+        yield 'evidence for another profile blob' => ['evidence-profile', 1, 'evidence'];
     }
 
     #[DataProvider('outcomes')]
@@ -89,16 +93,30 @@ final class PublishedArtifactEvidenceTest extends TestCase
             $archive = $workspace . '/qualified.tar';
             self::fixtureGit($repo, $environment, 'archive', '--format=tar', '--output=' . $archive, $sha);
             $evidence = $workspace . '/evidence.json';
-            self::assertNotFalse(file_put_contents($evidence, json_encode([
+            $raw = [];
+            foreach ($files as $file) {
+                $raw[$file] = hash_file('sha256', $repo . '/' . $file);
+            }
+            ksort($raw);
+            $gitFiles = $case === 'evidence-git-files' ? [...$raw, 'README.md' => str_repeat('e', 64)] : $raw;
+            $composerFiles = $case === 'evidence-composer-files' ? [...$raw, 'README.md' => str_repeat('f', 64)] : $raw;
+            $document = json_encode([
                 'package' => 'maatify/php-persistence',
                 'target' => '1.1.0',
                 'sha' => $case === 'evidence-binding' ? str_repeat('a', 40) : $sha,
                 'tree' => self::fixtureGit($repo, $environment, 'rev-parse', $sha . '^{tree}'),
+                'profileBlob' => $case === 'evidence-profile' ? str_repeat('9', 40) : self::fixtureGit($repo, $environment, 'rev-parse', $sha . ':docs/release/verification-profile.json'),
                 'archives' => ['git' => $case === 'evidence-archive' ? str_repeat('b', 64) : hash_file('sha256', $archive), 'composer' => str_repeat('c', 64)],
+                'files' => ['git' => $gitFiles, 'composer' => $composerFiles],
                 'acceptedRecordSha256' => str_repeat('d', 64),
                 'central' => 'CONFORMANT',
                 'result' => 'RAV PASS',
-            ], JSON_THROW_ON_ERROR)));
+            ], JSON_THROW_ON_ERROR);
+            self::assertNotFalse(file_put_contents($evidence, $document));
+            $retainedHash = hash('sha256', $document);
+            if ($case === 'evidence-replaced') {
+                self::assertNotFalse(file_put_contents($evidence, $document . ' '));
+            }
 
             self::createComposer($bin . '/composer', $repo, $sha, $case, $files);
             if ($case === 'cleanup') {
@@ -116,6 +134,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 '--target=1.1.0',
                 '--sha=' . $sha,
                 '--evidence=' . $evidence,
+                '--evidence-sha256=' . $retainedHash,
             ], [], $repo, 20);
 
             self::assertSame($exit, $status, $output . $error);
@@ -134,7 +153,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::assertSame($exit === 0, str_contains($output, 'PAV VERIFICATION OK'));
             self::assertSame('dist', $records['EXPECTED']['installationSource']);
 
-            if ($case === 'evidence-binding') {
+            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-profile'], true)) {
                 self::assertArrayNotHasKey('EVIDENCE', $records, 'Evidence for another SHA is rejected before it is recorded as accepted.');
                 self::assertArrayNotHasKey('COMPOSER', $records, 'No Composer command runs before the evidence is bound.');
 
@@ -170,7 +189,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 self::assertSame(7, $records['OBSERVED']['composerExitCode']);
                 self::assertSame(7, $records['RESULT']['composerExitCode']);
             }
-            if ($case === 'update' || $case === 'fallback' || $case === 'evidence-archive') {
+            if ($case === 'update' || $case === 'fallback' || $case === 'evidence-archive' || $case === 'evidence-git-files') {
                 self::assertArrayNotHasKey('CONTENT', $records);
 
                 return;

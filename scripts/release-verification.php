@@ -71,8 +71,7 @@ function releaseSemanticIdentifiers(): array
  * @return array{
  *     obligations: array<string, string>,
  *     literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>,
- *     reviewFiles: list<string>,
- *     localPolicy: list<array{id: string, file: string, forbid: string, blocking: bool}>
+ *     reviewFiles: list<string>
  * }
  *
  * @throws ReleaseObligationFailure When the profile is malformed, incomplete or declares a result or exemption.
@@ -130,8 +129,9 @@ function releaseProfileParse(string $json): array
         if ($components === null) {
             throw $fail('The profile uses an unknown mode for ' . $identifier);
         }
-        if (array_diff(releaseModeComponents(RELEASE_REQUIRED_MODES[$identifier]) ?? [], $components) !== []) {
-            throw $fail('The profile lacks a required proof component for ' . $identifier);
+        if ($components !== releaseModeComponents(RELEASE_REQUIRED_MODES[$identifier])) {
+            // A raised mode would need a mechanism this verifier does not implement: reject it instead of passing it.
+            throw $fail('The profile mode for ' . $identifier . ' is not the Standard\'s minimum mode, which is the only mode this verifier implements');
         }
         $obligations[$identifier] = $mode;
     }
@@ -177,26 +177,7 @@ function releaseProfileParse(string $json): array
         throw $fail('The review file list must name each presentation document, the profile and every literal file exactly once');
     }
 
-    $policy = [];
-    $rules = $profile['localPolicy'] ?? [];
-    if (!is_array($rules) || !array_is_list($rules)) {
-        throw $fail('The local policy must be a list');
-    }
-    foreach ($rules as $rule) {
-        $identifier = is_array($rule) ? ($rule['id'] ?? null) : null;
-        $file = is_array($rule) ? ($rule['file'] ?? null) : null;
-        $forbid = is_array($rule) ? ($rule['forbid'] ?? null) : null;
-        $blocking = is_array($rule) ? ($rule['blocking'] ?? false) : false;
-        $decision = is_array($rule) ? ($rule['decision'] ?? null) : null;
-        if (!is_string($identifier) || !is_string($file) || !is_string($forbid) || $forbid === '' || !is_bool($blocking)
-            || ($blocking && (!is_string($decision) || preg_match('/\ADEC-[0-9]{3}\z/', $decision) !== 1))
-        ) {
-            throw $fail('A local policy rule is malformed, or a blocking rule does not cite its Decision Record');
-        }
-        $policy[] = ['id' => $identifier, 'file' => $file, 'forbid' => $forbid, 'blocking' => $blocking];
-    }
-
-    return ['obligations' => $obligations, 'literals' => $literals, 'reviewFiles' => $reviewList, 'localPolicy' => $policy];
+    return ['obligations' => $obligations, 'literals' => $literals, 'reviewFiles' => $reviewList];
 }
 
 /** Counts a declared literal in a file: a block as an exact substring, a line as an exact whole line. */
@@ -206,33 +187,21 @@ function releaseLiteralCount(string $contents, string $kind, string $text): int
         return substr_count($contents, $text);
     }
 
-    return count(array_keys(explode("\n", str_replace("\r\n", "\n", $contents)), $text, true));
+    return count(array_keys(explode("\n", $contents), $text, true));
 }
 
 /**
  * The carrier line of the CHANGELOG: the first release heading after `## [Unreleased]`, or the first release
- * heading when there is none. Headings inside fenced code are ignored, because a fenced example is judged by
- * its meaning in semantic review and is not a section.
+ * heading when there is none. Only this declared position is checked; every other heading, and whether a heading
+ * is a code example, is left to semantic review.
  */
 function releaseChangelogCarrier(string $changelog): ?string
 {
     $afterUnreleased = !str_contains("\n" . $changelog, "\n## [Unreleased]");
-    $fenced = false;
-    foreach (explode("\n", str_replace("\r\n", "\n", $changelog)) as $line) {
-        if (preg_match('/^[ \t]{0,3}(?:```|~~~)/', $line) === 1) {
-            $fenced = !$fenced;
-
-            continue;
-        }
-        if ($fenced) {
-            continue;
-        }
+    foreach (explode("\n", $changelog) as $line) {
         if ($line === '## [Unreleased]') {
             $afterUnreleased = true;
-
-            continue;
-        }
-        if ($afterUnreleased && str_starts_with($line, '## [')) {
+        } elseif ($afterUnreleased && str_starts_with($line, '## [')) {
             return $line;
         }
     }
@@ -241,12 +210,11 @@ function releaseChangelogCarrier(string $changelog): ?string
 }
 
 /**
- * Applies the mechanical `A` components that read the presentation documents of one archive directory, and the
- * package's local policy. Returns each obligation's status; it never reads or accepts a semantic verdict.
+ * Applies the mechanical `A` components that read the presentation documents of one archive directory. Returns each obligation's status; it never reads or accepts a semantic verdict.
  *
- * @param array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>, localPolicy: list<array{id: string, file: string, forbid: string, blocking: bool}>} $profile
+ * @param array{obligations: array<string, string>, literals: list<array{obligation: string, file: string, kind: string, text: string, historical: bool}>, reviewFiles: list<string>} $profile
  * @param callable(string): string $read Reads a file of the archive directory by its relative path.
- * @return array{a: array<string, array{status: string, reason: string}>, local: list<array{id: string, status: string, blocking: bool}>}
+ * @return array{a: array<string, array{status: string, reason: string}>}
  */
 function releaseAssessPresentation(array $profile, string $target, callable $read): array
 {
@@ -277,12 +245,7 @@ function releaseAssessPresentation(array $profile, string $target, callable $rea
         ? ['status' => 'PASS', 'reason' => '']
         : ['status' => 'FAIL', 'reason' => 'the CHANGELOG carrier line is missing, dated or misplaced'];
 
-    $local = [];
-    foreach ($profile['localPolicy'] as $rule) {
-        $local[] = ['id' => $rule['id'], 'status' => str_contains($read($rule['file']), $rule['forbid']) ? 'FAIL' : 'PASS', 'blocking' => $rule['blocking']];
-    }
-
-    return ['a' => $statuses, 'local' => $local];
+    return ['a' => $statuses];
 }
 
 /**

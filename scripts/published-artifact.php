@@ -227,13 +227,18 @@ function publishedVersion(mixed $version, string $target): bool
 
 /**
  * Validates the retained qualification evidence of a Release Artifact Verification PASS and binds it to the
- * exact package, target and SHA. The semantic review is never repeated here and live main is never consulted:
- * the evidence names the archive bytes that the published distribution must equal.
+ * exact package, target and SHA. The evidence file itself is bound to a hash that was retained separately, so a
+ * replaced or edited file is rejected. The semantic review is never repeated here and live main is never
+ * consulted: the evidence names the raw hash of every file of both qualified archives that the published
+ * distribution must equal.
  *
- * @return array{tree: string, gitArchiveSha256: string, composerArchiveSha256: string, acceptedRecordSha256: string}
+ * @return array{tree: string, profileBlob: string, gitArchiveSha256: string, acceptedRecordSha256: string, gitFiles: array<string, string>, composerFiles: array<string, string>}
  */
-function publishedEvidence(string $json, string $target, string $sha): array
+function publishedEvidence(string $json, string $retainedSha256, string $target, string $sha): array
 {
+    if (!hash_equals($retainedSha256, hash('sha256', $json))) {
+        throw new RuntimeException('The evidence file does not match the hash retained for it');
+    }
     try {
         $evidence = publishedJson($json);
     } catch (RuntimeException|JsonException) {
@@ -243,18 +248,37 @@ function publishedEvidence(string $json, string $target, string $sha): array
     $git = is_array($archives) ? ($archives['git'] ?? null) : null;
     $composer = is_array($archives) ? ($archives['composer'] ?? null) : null;
     $tree = $evidence['tree'] ?? null;
+    $profile = $evidence['profileBlob'] ?? null;
     $record = $evidence['acceptedRecordSha256'] ?? null;
+    $files = is_array($evidence['files'] ?? null) ? $evidence['files'] : [];
     if (($evidence['package'] ?? null) !== RELEASE_PACKAGE || ($evidence['target'] ?? null) !== $target || ($evidence['sha'] ?? null) !== $sha
         || ($evidence['result'] ?? null) !== 'RAV PASS' || ($evidence['central'] ?? null) !== 'CONFORMANT'
         || !is_string($tree) || preg_match('/\A[0-9a-f]{40}\z/D', $tree) !== 1
+        || !is_string($profile) || preg_match('/\A[0-9a-f]{40}\z/D', $profile) !== 1
         || !is_string($git) || preg_match('/\A[0-9a-f]{64}\z/D', $git) !== 1
         || !is_string($composer) || preg_match('/\A[0-9a-f]{64}\z/D', $composer) !== 1
         || !is_string($record) || preg_match('/\A[0-9a-f]{64}\z/D', $record) !== 1
     ) {
         throw new RuntimeException('The retained qualification evidence does not bind this package, target and SHA to a RAV PASS');
     }
+    $maps = [];
+    foreach (['git', 'composer'] as $label) {
+        $map = $files[$label] ?? null;
+        if (!is_array($map) || $map === []) {
+            throw new RuntimeException('The retained qualification evidence lacks the raw file hashes of the ' . $label . ' archive');
+        }
+        $typed = [];
+        foreach ($map as $path => $hash) {
+            if (!is_string($path) || !is_string($hash) || preg_match('/\A[0-9a-f]{64}\z/D', $hash) !== 1) {
+                throw new RuntimeException('The retained qualification evidence has a malformed file hash');
+            }
+            $typed[$path] = $hash;
+        }
+        ksort($typed);
+        $maps[$label] = $typed;
+    }
 
-    return ['tree' => $tree, 'gitArchiveSha256' => $git, 'composerArchiveSha256' => $composer, 'acceptedRecordSha256' => $record];
+    return ['tree' => $tree, 'profileBlob' => $profile, 'gitArchiveSha256' => $git, 'acceptedRecordSha256' => $record, 'gitFiles' => $maps['git'], 'composerFiles' => $maps['composer']];
 }
 
 /**
@@ -420,11 +444,12 @@ if (!is_string($scriptFilename) || realpath($scriptFilename) !== __FILE__) {
     return;
 }
 
-const PUBLISHED_USAGE = 'Usage: composer release:verify-published -- --target=<exact SemVer> --sha=<full qualified SHA> --evidence=<retained qualification evidence file>';
+const PUBLISHED_USAGE = 'Usage: composer release:verify-published -- --target=<exact SemVer> --sha=<full qualified SHA> --evidence=<retained qualification evidence file> --evidence-sha256=<hash retained for that file>';
 
 $target = null;
 $sha = null;
 $evidencePath = null;
+$evidenceHash = null;
 foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [], 1) as $argument) {
     if (is_string($argument) && preg_match('/\A--target=(.+)\z/Ds', $argument, $matches) === 1 && $target === null && releaseTargetIsValid($matches[1])) {
         $target = $matches[1];
@@ -432,12 +457,14 @@ foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [],
         $sha = $matches[1];
     } elseif (is_string($argument) && preg_match('/\A--evidence=(.+)\z/Ds', $argument, $matches) === 1 && $evidencePath === null) {
         $evidencePath = $matches[1];
+    } elseif (is_string($argument) && preg_match('/\A--evidence-sha256=([0-9a-f]{64})\z/D', $argument, $matches) === 1 && $evidenceHash === null) {
+        $evidenceHash = $matches[1];
     } else {
         publishedLog('RESULT', ['integrity' => 'NOT PASS', 'stage' => 'usage', 'exitCode' => EXIT_USAGE, 'cleanup' => 'not-started']);
         fail(EXIT_USAGE, PUBLISHED_USAGE);
     }
 }
-if ($target === null || $sha === null || $evidencePath === null) {
+if ($target === null || $sha === null || $evidencePath === null || $evidenceHash === null) {
     publishedLog('RESULT', ['integrity' => 'NOT PASS', 'stage' => 'usage', 'exitCode' => EXIT_USAGE, 'cleanup' => 'not-started']);
     fail(EXIT_USAGE, PUBLISHED_USAGE);
 }
@@ -467,8 +494,13 @@ try {
         throw new RuntimeException('The release tag must resolve to the exact qualified SHA');
     }
     $stage = 'evidence';
-    $qualified = publishedEvidence(publishedRead($evidencePath), $target, $sha);
-    publishedLog('EVIDENCE', ['target' => $target, 'sha' => $sha, 'tree' => $qualified['tree'], 'acceptedRecordSha256' => $qualified['acceptedRecordSha256']]);
+    $qualified = publishedEvidence(publishedRead($evidencePath), $evidenceHash, $target, $sha);
+    if (publishedCommand(['git', 'rev-parse', $sha . '^{tree}'], $root) !== $qualified['tree']
+        || publishedCommand(['git', 'rev-parse', $sha . ':' . RELEASE_PROFILE_PATH], $root) !== $qualified['profileBlob']
+    ) {
+        throw new RuntimeException('The retained evidence names another tree or profile than the qualified SHA');
+    }
+    publishedLog('EVIDENCE', ['target' => $target, 'sha' => $sha, 'tree' => $qualified['tree'], 'profileBlob' => $qualified['profileBlob'], 'acceptedRecordSha256' => $qualified['acceptedRecordSha256'], 'evidenceSha256' => $evidenceHash]);
 
     $stage = 'manifest';
     $manifest = json_encode([
@@ -530,14 +562,22 @@ try {
     }
     publishedCommand(['tar', '-xf', $archive, '-C', $reference], $workspace);
     $runtime = publishedCommand(['git', 'ls-tree', '-r', '--name-only', $sha, '--', 'src'], $root);
+    $stage = 'binding';
+    if (publishedInventory($reference) !== $qualified['gitFiles']) {
+        throw new RuntimeException('The qualified git archive files differ from the retained evidence');
+    }
     $stage = 'content';
-    publishedContents(
+    $installedFiles = publishedContents(
         $reference,
         $workspace . '/vendor/' . RELEASE_PACKAGE,
         $runtime === '' ? [] : explode("\n", $runtime),
         $target,
         static fn(array $evidence) => publishedLog('CONTENT', $evidence),
     );
+    $stage = 'binding';
+    if ($installedFiles !== $qualified['composerFiles']) {
+        throw new RuntimeException('The installed distribution differs from the qualified composer archive recorded in the evidence');
+    }
     $stage = 'complete';
     $verificationStatus = 0;
 } catch (Throwable) {

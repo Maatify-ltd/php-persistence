@@ -95,7 +95,6 @@ final class StableReleasePresentationFixture
             'obligations' => $obligations,
             'literals' => array_values(array_filter($literals, static fn(array $literal): bool => $literal['obligation'] !== $without)),
             'reviewFiles' => ['README.md', 'CHANGELOG.md', 'SECURITY.md', 'docs/release/verification-profile.json'],
-            'localPolicy' => [],
         ];
     }
 

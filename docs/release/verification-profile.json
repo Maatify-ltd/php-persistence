@@ -31,6 +31,5 @@
         "docs/guides/CONSUMER_VERIFICATION.md",
         "docs/guides/RELEASE_ARTIFACT_VERIFICATION.md",
         "docs/release/verification-profile.json"
-    ],
-    "localPolicy": []
+    ]
 }

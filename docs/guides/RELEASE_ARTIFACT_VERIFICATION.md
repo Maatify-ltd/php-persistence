@@ -39,14 +39,13 @@ composer release:verify -- --target=X --sha=<candidate SHA> \
   [--qualification-state=<file>] [--accepted-record-sha256=<hash>] [--review-record=<file>]...
 ```
 
-The target is an exact SemVer, never a range or a tag name. The command builds the `git archive` and the `composer archive` of that commit, and reads the version-controlled [verification profile](../release/verification-profile.json) from them. The profile declares, for each release presentation obligation of the Library Presentation Standard, its proof mode and evidence, the literal lines and blocks that the mechanical `A` component checks, the files that semantic review reads in full, and any package local policy. It never records a result and never exempts an obligation. The Standard's minimum proof modes apply whatever the profile says. A change to the profile needs its own semantic review.
+The target is an exact SemVer, never a range or a tag name. The command builds the `git archive` and the `composer archive` of that commit, and reads the version-controlled [verification profile](../release/verification-profile.json) from them. The profile declares, for each release presentation obligation of the Library Presentation Standard, its proof mode and evidence, the literal lines and blocks that the mechanical `A` component checks, and the files that semantic review reads in full. It never records a result and never exempts an obligation. The verifier implements only the Standard's minimum proof modes: a profile that raises a mode is rejected instead of passed. Literals are compared by bytes, without line-ending normalization, and only the declared CHANGELOG carrier position is checked; every other heading is judged by semantic review. A change to the profile needs its own semantic review.
 
 The output separates the components:
 
 - `RAV A <identifier> PASS|FAIL` reports each mechanical obligation: the manifest, the required files and runtime source in both archives (`RP-FILES`), byte equality of both archives with the commit and the allowed paths (`RP-DIST`), the declared target literals once and exactly, and the CHANGELOG carrier line. A mechanical `FAIL`, a missing component or an unevaluated one fails the gate, and no semantic review can override it.
 - `RAV B` reports the Semantic Review Record. The record must be bound to the exact package, target and SHA, to the profile blob, to the blob and the raw hash in each archive of every file that review reads in full, and to the qualification state that was established independently (`--qualification-state`). Exactly one valid record must exist, and its retrieved bytes must hash to the value in the retained qualification evidence (`--accepted-record-sha256`).
-- `RAV LOCAL-POLICY` reports package-only rules. It never changes the central result unless a Decision Record makes a rule blocking.
-- `RAV EVIDENCE` prints the target, SHA, tree, both archive hashes, the profile blob and the accepted record hash. Retain it outside the candidate tree.
+- `RAV EVIDENCE` prints the target, SHA, tree, both archive hashes, the raw hash of every file of each archive, the profile blob and the accepted record hash. Retain it outside the candidate tree, together with its own SHA-256.
 
 The result is `FAIL` (exit status 1), `NOT QUALIFIED` (exit status 4) or `RAV PASS` (exit status 0). Authenticity, reviewer authority and independence are answered only by the mechanism that a package Decision Record declares. This repository does not yet declare one, so the command binds none: a record is never accepted and the command cannot reach `RAV PASS`. A conditional or partial pass does not exist.
 
@@ -60,7 +59,7 @@ Before requesting publication authorization, record `maatify/php-persistence`, t
 
 ## Published Artifact Verification
 
-For a new target, run the verifier of the candidate commit with the retained qualification evidence: `composer release:verify-published -- --target=X --sha=<qualified SHA> --evidence=<RAV evidence file>`. The evidence must bind the package, target and SHA to a `RAV PASS`, and the qualified `git archive` must hash to the value it retains. The semantic review is not repeated and live `main` is not consulted. The historical commands below run the verifier that was tagged with each release.
+For a new target, run the verifier of the candidate commit with the retained qualification evidence: `composer release:verify-published -- --target=X --sha=<qualified SHA> --evidence=<RAV evidence file> --evidence-sha256=<hash retained for that file>`. The evidence file must match its retained hash and bind the package, target, SHA, tree and profile blob to a `RAV PASS`. The qualified `git archive` must match the raw file hashes it retains, and the installed distribution must match the retained hashes of the qualified composer archive. The semantic review is not repeated and live `main` is not consulted. The historical commands below run the verifier that was tagged with each release.
 
 To verify the published Stable `1.0.0` distribution, run this command inside the separate `published-1.0.0` checkout created above, with the same `QUALIFIED_SHA`.
 
