@@ -9,9 +9,6 @@ require_once __DIR__ . '/release-verification.php';
 
 const RELEASE_PACKAGE = 'maatify/php-persistence';
 
-/** Exit status of a candidate whose mechanical checks pass but whose semantic evidence is missing or not PASS. */
-const RELEASE_EXIT_NOT_QUALIFIED = 4;
-
 const RELEASE_FILES = [
     'composer.json',
     'LICENSE',
@@ -41,10 +38,10 @@ const RELEASE_FILES = [
     'llms.txt',
 ];
 
-/** Accepts an exact SemVer target such as 1.1.0 or 1.1.0-rc.1, never a range, a tag prefix or a branch. */
+/** Accepts an exact Stable SemVer target such as 1.1.0. A pre-release target is not supported by this verifier. */
 function releaseTargetIsValid(string $target): bool
 {
-    return preg_match('/\A(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:[.][0-9A-Za-z]+)*)?\z/', $target) === 1;
+    return preg_match('/\A(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)\z/', $target) === 1;
 }
 
 /**
@@ -177,14 +174,11 @@ if (!is_string($scriptFilename) || realpath($scriptFilename) !== __FILE__) {
     return;
 }
 
-const RELEASE_USAGE = 'Usage: composer release:verify -- --target=<exact SemVer> --sha=<full commit SHA> [--mechanical-only] [--qualification-state=<file>] [--acceptance=<file>]...';
+const RELEASE_USAGE = 'Usage: composer release:verify -- --target=<exact Stable SemVer> --sha=<full commit SHA>';
 
 $root = dirname(__DIR__);
 $target = null;
 $sha = null;
-$statePath = null;
-$acceptancePaths = [];
-$mechanicalOnly = false;
 foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [], 1) as $argument) {
     if (!is_string($argument)) {
         fail(EXIT_USAGE, RELEASE_USAGE);
@@ -193,12 +187,6 @@ foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [],
         $target = $m[1];
     } elseif (preg_match('/\A--sha=([0-9a-f]{40})\z/D', $argument, $m) === 1 && $sha === null) {
         $sha = $m[1];
-    } elseif (preg_match('/\A--qualification-state=(.+)\z/Ds', $argument, $m) === 1 && $statePath === null) {
-        $statePath = $m[1];
-    } elseif (preg_match('/\A--acceptance=(.+)\z/Ds', $argument, $m) === 1) {
-        $acceptancePaths[] = $m[1];
-    } elseif ($argument === '--mechanical-only' && !$mechanicalOnly) {
-        $mechanicalOnly = true;
     } else {
         fail(EXIT_USAGE, RELEASE_USAGE);
     }
@@ -247,7 +235,6 @@ try {
     }
     $archiveHashes = [];
     $fileHashes = [];
-    $archivesAreSound = false;
     try {
         foreach (['git', 'composer'] as $label) {
             $archive = $workspace . '/' . $label . '.tar';
@@ -258,7 +245,6 @@ try {
             }
             echo 'RAV INVENTORY ' . json_encode(['archive' => $label, 'sha256' => $archiveHashes[$label], 'files' => $files], JSON_THROW_ON_ERROR) . "\n";
         }
-        $archivesAreSound = true;
         $mechanical['RP-FILES'] = ['status' => 'PASS', 'reason' => ''];
         $mechanical['RP-DIST'] = ['status' => 'PASS', 'reason' => ''];
         $perArchive = [];
@@ -281,54 +267,21 @@ try {
         echo 'RAV A ' . $identifier . ' ' . $result['status'] . ($result['reason'] === '' ? '' : ' ' . $result['reason']) . "\n";
     }
 
-    if ($mechanicalOnly) {
-        // Records the mechanical components only. No semantic verdict is read, claimed or implied.
-        $passed = releaseDecide($mechanical, ['status' => 'PASS', 'reasons' => [], 'recordRef' => null, 'recordSha256' => null]) === 'RAV PASS';
-        echo 'RAV MECHANICAL-ONLY ' . ($passed ? 'PASS' : 'FAIL') . " target={$target} sha={$sha} tree={$tree} package=" . RELEASE_PACKAGE . " (no semantic verdict was evaluated)\n";
-        $status = $passed ? 0 : EXIT_TEST_FAILURE;
-    } else {
-        // Independent facts for the acceptance entry: recomputed here, never read from it.
-        $context = null;
-        if ($archivesAreSound) {
-            $reviewed = [];
-            foreach (RELEASE_REVIEW_FILES as $path) {
-                $reviewed[] = [
-                    'path' => $path,
-                    'gitSha256' => hash('sha256', releaseFile($workspace . '/git/' . $path)),
-                    'composerSha256' => hash('sha256', releaseFile($workspace . '/composer/' . $path)),
-                ];
-            }
-            $state = null;
-            if ($statePath !== null) {
-                $decoded = json_decode(releaseFile($statePath), true, 16, JSON_THROW_ON_ERROR);
-                $state = is_array($decoded) && !array_is_list($decoded) ? $decoded : null;
-            }
-            $context = ['package' => RELEASE_PACKAGE, 'target' => $target, 'sha' => $sha, 'tree' => $tree, 'files' => $reviewed, 'state' => $state];
-        }
-        $semantic = $context === null
-            ? ['status' => 'NOT QUALIFIED', 'reasons' => ['the archives could not be verified, so no acceptance can be bound'], 'recordRef' => null, 'recordSha256' => null]
-            : releaseAssessAcceptance($context, array_map(static fn(string $path): string => releaseFile($path), $acceptancePaths));
-        $result = releaseDecide($mechanical, $semantic);
-        echo 'RAV B ' . $semantic['status'] . ' ' . json_encode($semantic['reasons'], JSON_THROW_ON_ERROR) . "\n";
-        echo 'RAV EVIDENCE ' . json_encode([
-            'package' => RELEASE_PACKAGE,
-            'target' => $target,
-            'sha' => $sha,
-            'tree' => $tree,
-            'archives' => $archiveHashes,
-            'files' => $fileHashes,
-            'recordRef' => $semantic['recordRef'],
-            'acceptedRecordSha256' => $semantic['recordSha256'],
-            'central' => $result === 'RAV PASS' ? 'CONFORMANT' : $result,
-            'result' => $result,
-        ], JSON_THROW_ON_ERROR) . "\n";
-        $status = match ($result) {
-            'RAV PASS' => 0,
-            'NOT QUALIFIED' => RELEASE_EXIT_NOT_QUALIFIED,
-            default => EXIT_TEST_FAILURE,
-        };
-        echo 'RAV RESULT ' . $result . " target={$target} sha={$sha} tree={$tree} package=" . RELEASE_PACKAGE . "\n";
-    }
+    // The final RAV result also needs the Lead's recorded acceptance of the semantic components for this exact SHA,
+    // target and this evidence. This command records the mechanical components and the raw facts only.
+    $passed = releaseMechanicalPasses($mechanical);
+    echo 'RAV EVIDENCE ' . json_encode([
+        'package' => RELEASE_PACKAGE,
+        'target' => $target,
+        'sha' => $sha,
+        'tree' => $tree,
+        'mechanical' => $passed ? 'PASS' : 'FAIL',
+        'components' => $mechanical,
+        'archives' => $archiveHashes,
+        'files' => $fileHashes,
+    ], JSON_THROW_ON_ERROR) . "\n";
+    echo 'RAV MECHANICAL ' . ($passed ? 'PASS' : 'FAIL') . " target={$target} sha={$sha} tree={$tree} package=" . RELEASE_PACKAGE . " (the semantic acceptance and the final RAV result are the Lead's record)\n";
+    $status = $passed ? 0 : EXIT_TEST_FAILURE;
 } catch (Throwable $exception) {
     fwrite(STDERR, 'Release artifact verification failed: ' . $exception->getMessage() . "\n");
     $status = EXIT_TEST_FAILURE;

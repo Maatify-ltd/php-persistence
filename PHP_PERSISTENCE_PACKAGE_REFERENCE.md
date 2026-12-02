@@ -356,7 +356,7 @@ public function discardForHost(): void
 
 The unbacked `Enum\VerifiedTransactionOutcomeEnum` has `NotStarted`, `PendingHost`, `LocalUndone`, `Committed`, `RolledBack`, `Unknown`. The unbacked `Enum\VerifiedTransactionReasonEnum` has `QualificationFailed`, `StartUnconfirmed`, `ContinuityUnconfirmed`, `SavepointUnconfirmed`, `CallbackFailed`, `CommandFailed`, `CursorUnconfirmed`, `RollbackToUnconfirmed`, `ReleaseUnconfirmed`, `CommitOutcomeUnknown`, `RollbackUnconfirmed`, `HandoffUnconfirmed`, `TransactionLost`, `HostDiscarded`. The settlement carries data without authority to use PDO. Its JSON field names and codes follow the contract above. See [§5.2.2](#522-optional-verified-apply-and-discard).
 
-#### `Repository\PdoTransactionAttempt` (final, one operation per instance) — Added in 1.1.0
+#### `Repository\PdoTransactionAttempt` (final, one operation per instance)
 
 Added in `1.1.0`; not in `1.0.0`. An opt-in, one-shot write on the Host's own PDO: the callback runs in an owned transaction, or behind an operation savepoint inside an active Host transaction, and the attempt publishes a settlement receipt. Construction performs no I/O. The first call consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
 
@@ -425,7 +425,7 @@ The key is a positive integer representable by PHP and valid for the declared co
 
 `Exception\MatchedMutationExecutionException` implements the package marker. It exposes readonly `failureStage` (`MatchedMutationFailureStageEnum`), `sqlState` (`?string`) and `driverCode` (`?int`). See [§5.2.3](#523-safe-matched-mutation) and [§6.1](#61-transaction).
 
-#### Safe Matched Mutation by complete unique identity — Added in 1.1.0
+#### Safe Matched Mutation by complete unique identity
 
 Added in `1.1.0`; not in `1.0.0`. It generalizes the single positive integer target to a complete unique identity of one or several columns, with the same attempt, receipt, enums and exception. Everything above stays exactly as published.
 
@@ -700,7 +700,7 @@ public function connectionOutcome(): ?SnapshotConnectionOutcomeDTO;
 
 Behavior: see §5.3.1.
 
-#### `Repository\PdoPageReadAttempt` (final, one page per instance) — Added in 1.1.0
+#### `Repository\PdoPageReadAttempt` (final, one page per instance)
 
 Added in `1.1.0`; not in `1.0.0`. An opt-in, one-shot read of one page on the Host's own PDO with an explicit policy and a settlement receipt. It reuses the descriptor, request, configuration, mapper and result types of `PdoPaginator`. Construction performs no I/O. The first `run()` consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
 
@@ -1104,7 +1104,7 @@ The first driver or Host throwable retains its identity. For a driver false retu
 
 Inspect the receipt from `settlement()` after return or exception before any other SQL. Its `disposition` is the PHP enum case and its JSON projection uses the backed code. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
 
-**Identity-based entry point (Added in 1.1.0).** `runByIdentity()` applies the same window, receipt and rules to a complete unique identity of one or several columns, with an optional automatic ownership. Its contract is in [Safe Matched Mutation by complete unique identity](#safe-matched-mutation-by-complete-unique-identity--added-in-110). The published `run()` above is unchanged.
+**Identity-based entry point (Added in 1.1.0).** `runByIdentity()` applies the same window, receipt and rules to a complete unique identity of one or several columns, with an optional automatic ownership. Its contract is in [Safe Matched Mutation by complete unique identity](#safe-matched-mutation-by-complete-unique-identity). The published `run()` above is unchanged.
 
 #### 5.2.4 Optional transaction attempt
 

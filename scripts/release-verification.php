@@ -8,10 +8,9 @@ require_once __DIR__ . '/Tooling/autoload.php';
 
 /**
  * Release Artifact Verification logic that is independent of Git, Composer and the file system layout: the
- * mechanical `A` presentation checks (CI Workflow Standard §2.5), and the checks that bind a recorded Lead
- * acceptance to the exact candidate. The Lead's semantic verdicts live in the GitHub record; this code never
- * performs, authenticates or replaces that review. It only proves the mechanical components and that the
- * evidence it consumes names exactly this package, target, SHA, tree, archives and qualification state.
+ * mechanical `A` presentation checks (CI Workflow Standard §2.5). The semantic review is the Lead's direct work and
+ * is recorded on the release thread together with the final RAV result for the exact SHA and the evidence this code
+ * produces. Nothing here reads, authenticates or replaces that record.
  */
 
 /** The minimum proof mode of every release presentation obligation, taken from the Standard. */
@@ -26,19 +25,6 @@ const RELEASE_REQUIRED_MODES = [
     'RP-NO-FALSE-PUB' => 'B',
     'RP-TIME-SCOPE' => 'B',
     'RP-CL-SEMANTIC' => 'B',
-];
-
-/** The release-facing documents that the Lead reads in full from the raw archive bytes. */
-const RELEASE_REVIEW_FILES = [
-    'README.md',
-    'CHANGELOG.md',
-    'SECURITY.md',
-    'PHP_PERSISTENCE_PACKAGE_REFERENCE.md',
-    'CONTRIBUTING.md',
-    'llms.txt',
-    'docs/guides/USAGE_GUIDE.md',
-    'docs/guides/CONSUMER_VERIFICATION.md',
-    'docs/guides/RELEASE_ARTIFACT_VERIFICATION.md',
 ];
 
 /**
@@ -126,152 +112,19 @@ function releaseAssessPresentation(string $target, callable $read): array
 }
 
 /**
- * Recursively sorts object keys so that two states compare by meaning, not by key order.
- *
- * @param array<array-key, mixed> $value
- * @return array<array-key, mixed>
- */
-function releaseNormalize(array $value): array
-{
-    foreach ($value as $key => $item) {
-        if (is_array($item)) {
-            $value[$key] = releaseNormalize($item);
-        }
-    }
-    if (!array_is_list($value)) {
-        ksort($value);
-    }
-
-    return $value;
-}
-
-/**
- * @param list<string> $reasons
- * @return array{status: 'NOT QUALIFIED', reasons: list<string>, recordRef: null, recordSha256: null}
- */
-function releaseNotQualified(array $reasons): array
-{
-    return ['status' => 'NOT QUALIFIED', 'reasons' => $reasons, 'recordRef' => null, 'recordSha256' => null];
-}
-
-/**
- * Binds the recorded Lead acceptance that the caller supplies to the exact candidate. Exactly one entry must
- * claim this package, target and SHA: none, several, or one that cannot be read is ambiguity and prevents
- * qualification. The claimed entry must name the tree, the raw hash of each review file in both archives, the
- * qualification state that was established independently, a reference to the Lead's record and that record's hash,
- * and every semantic verdict. A FAIL verdict keeps the result NOT QUALIFIED and is never replaced by another
- * entry. This is not a review and not an authentication: the verdicts are the Lead's, and the result only
- * says that the evidence consumed is complete and names this candidate.
- *
- * @param array{package: string, target: string, sha: string, tree: string, files: list<array{path: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} $context
- * @param list<string> $entries The raw JSON of every acceptance entry supplied.
- * @return array{status: 'PASS'|'NOT QUALIFIED', reasons: list<string>, recordRef: ?string, recordSha256: ?string}
- */
-function releaseAssessAcceptance(array $context, array $entries): array
-{
-    $claimed = [];
-    $reasons = [];
-    foreach ($entries as $index => $raw) {
-        try {
-            $entry = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
-        } catch (JsonException) {
-            $entry = null;
-        }
-        if (!is_array($entry) || array_is_list($entry)) {
-            $reasons[] = 'entry ' . ($index + 1) . ' cannot be read, so it is ambiguous';
-
-            continue;
-        }
-        // An entry for another package, target or SHA belongs to another attempt and is not counted.
-        if (($entry['package'] ?? null) === $context['package'] && ($entry['target'] ?? null) === $context['target'] && ($entry['sha'] ?? null) === $context['sha']) {
-            $claimed[] = $entry;
-        }
-    }
-    if (count($claimed) !== 1 || $reasons !== []) {
-        $reasons[] = count($claimed) === 0 ? 'no entry claims this SHA and target' : (count($claimed) > 1 ? 'more than one entry claims this SHA and target' : 'an unreadable entry makes the set ambiguous');
-
-        return releaseNotQualified($reasons);
-    }
-
-    $entry = $claimed[0];
-    if (($entry['tree'] ?? null) !== $context['tree']) {
-        $reasons[] = 'the tree does not match the candidate';
-    }
-    $expected = [];
-    foreach ($context['files'] as $file) {
-        $expected[$file['path']] = $file;
-    }
-    $given = [];
-    foreach (is_array($entry['files'] ?? null) ? $entry['files'] : [] as $file) {
-        if (is_array($file) && is_string($file['path'] ?? null)) {
-            $given[$file['path']] = $file;
-        }
-    }
-    ksort($expected);
-    ksort($given);
-    if (array_keys($given) !== array_keys($expected)) {
-        $reasons[] = 'the entry does not cover exactly the files that review reads in full';
-    } else {
-        foreach ($expected as $path => $file) {
-            if (($given[$path]['gitSha256'] ?? null) !== $file['gitSha256'] || ($given[$path]['composerSha256'] ?? null) !== $file['composerSha256']) {
-                $reasons[] = "an archive hash differs for $path";
-            }
-        }
-    }
-    if ($context['state'] === null) {
-        $reasons[] = 'no independently established qualification state was supplied';
-    } elseif (!is_array($entry['qualificationState'] ?? null) || releaseNormalize($entry['qualificationState']) !== releaseNormalize($context['state'])) {
-        $reasons[] = 'the qualification state differs from the independently established state';
-    }
-    $reference = $entry['recordRef'] ?? null;
-    $hash = $entry['recordSha256'] ?? null;
-    if (!is_string($reference) || trim($reference) === '') {
-        $reasons[] = 'the reference to the Lead acceptance record is missing';
-    }
-    if (!is_string($hash) || preg_match('/\A[0-9a-f]{64}\z/D', $hash) !== 1) {
-        $reasons[] = 'the hash of the Lead acceptance record is missing or malformed';
-    }
-
-    $verdicts = is_array($entry['verdicts'] ?? null) ? $entry['verdicts'] : [];
-    $required = releaseSemanticIdentifiers();
-    sort($required);
-    $names = array_keys($verdicts);
-    sort($names);
-    if ($names !== $required) {
-        $reasons[] = 'the entry does not carry exactly one verdict for each semantic obligation';
-    }
-    foreach ($required as $identifier) {
-        $verdict = is_array($verdicts[$identifier] ?? null) ? $verdicts[$identifier] : [];
-        if (!in_array($verdict['verdict'] ?? null, ['PASS', 'FAIL'], true) || !is_string($verdict['location'] ?? null) || trim($verdict['location']) === ''
-            || !is_string($verdict['reason'] ?? null) || trim($verdict['reason']) === ''
-        ) {
-            $reasons[] = "the verdict for $identifier is missing a verdict, location or reason";
-        } elseif ($verdict['verdict'] === 'FAIL') {
-            $reasons[] = "the semantic verdict for $identifier is FAIL";
-        }
-    }
-    if ($reasons !== [] || !is_string($reference) || !is_string($hash)) {
-        return releaseNotQualified($reasons);
-    }
-
-    return ['status' => 'PASS', 'reasons' => [], 'recordRef' => $reference, 'recordSha256' => $hash];
-}
-
-/**
- * The gate result of §2.5.1. A failed, missing or unevaluated mechanical component is FAIL and cannot be overridden
- * by a semantic verdict. Only with every mechanical component passing does the acceptance decide.
+ * Whether every mechanical component passed. A failed, missing or unevaluated component fails the gate, and no
+ * semantic verdict can change that. A pass is not a statement about meaning: the final RAV result also needs the
+ * Lead's recorded acceptance of the semantic components for this exact SHA and target.
  *
  * @param array<string, array{status: string, reason: string}> $mechanical
- * @param array{status: 'PASS'|'NOT QUALIFIED', reasons: list<string>, recordRef: ?string, recordSha256: ?string} $semantic
- * @return 'FAIL'|'NOT QUALIFIED'|'RAV PASS'
  */
-function releaseDecide(array $mechanical, array $semantic): string
+function releaseMechanicalPasses(array $mechanical): bool
 {
     foreach (releaseMechanicalIdentifiers() as $identifier) {
         if (($mechanical[$identifier]['status'] ?? null) !== 'PASS') {
-            return 'FAIL';
+            return false;
         }
     }
 
-    return $semantic['status'] === 'PASS' ? 'RAV PASS' : 'NOT QUALIFIED';
+    return true;
 }

@@ -8,7 +8,7 @@
 - **Scope / Concern:** An additive generalization of Safe Matched Mutation from one positive integer key to a complete unique identity of one or several columns, with automatic or explicit ownership, inside the Transaction capability.
 - **Supersedes:** —
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Package Reference, Safe Matched Mutation by complete unique identity](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--unreleased). [DEC-037](DEC-037-safe-matched-mutation.md) stays `ACTIVE` for its published contract.
+- **Canonical Contract / Current Owner:** [Package Reference, Safe Matched Mutation by complete unique identity](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity). [DEC-037](DEC-037-safe-matched-mutation.md) stays `ACTIVE` for its published contract.
 
 ## Context
 

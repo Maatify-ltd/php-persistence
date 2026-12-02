@@ -41,7 +41,7 @@ Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB
 
 This release artifact targets Stable `1.1.0`.
 
-Stable `1.1.0` is a release target and is not published yet. At qualification, Stable `1.0.0` was the latest published Stable release, available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0) with its [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0).
+At qualification, Stable `1.1.0` was an unpublished release target and Stable `1.0.0` was the latest published Stable release, available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0) with its [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0).
 
 ## Key Features
 
@@ -117,7 +117,7 @@ The public surface is three independent capability namespaces under `Maatify\Php
 - Optional protected write checkout uses `PdoProtectedTransactionCheckout` and `ProtectedScopedOrderingManager` on an exclusively delegated Host connection. The Host directs transaction completion and uses the settlement to decide handoff or discard. [Protected transaction contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#521-optional-protected-host-write-transaction)
 - **Optional verified checkout (C2).** `PdoVerifiedTransactionCheckout` runs an explicit Apply or Discard decision on an exclusively delegated PDO connection. It verifies the required transaction or savepoint control before returning the payload and reports the database outcome and connection disposition separately. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#522-optional-verified-apply-and-discard) · [Walkthrough](docs/guides/USAGE_GUIDE.md#optional-verified-checkout-c2) · [Runnable example](examples/verified_transaction_usage.php)
 - **Safe matched mutation.** `PdoSafeMatchedMutationAttempt` updates one matching key on eligible PDO with explicit Owned or JoinHost control and a per-attempt receipt. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation) · [Runnable example](examples/safe_matched_mutation_usage.php)
-- **Added in `1.1.0` — matched mutation by complete unique identity.** `PdoSafeMatchedMutationAttempt::runByIdentity()` updates one row identified by a unique key of one or several columns (integer up to the unsigned BIGINT range, text or binary, mixed in one key), with automatic Owned or JoinHost selection from the proven transaction state or an explicit choice. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity--added-in-110) · [Runnable example](examples/safe_matched_identity_usage.php)
+- **Added in `1.1.0` — matched mutation by complete unique identity.** `PdoSafeMatchedMutationAttempt::runByIdentity()` updates one row identified by a unique key of one or several columns (integer up to the unsigned BIGINT range, text or binary, mixed in one key), with automatic Owned or JoinHost selection from the proven transaction state or an explicit choice. [Contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity) · [Runnable example](examples/safe_matched_identity_usage.php)
 - One package-wide exception marker: `Exception\PhpPersistenceExceptionInterface`.
 
 The package uses internal helpers in the capability repositories. The [Package Reference](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#35-internal-types-excluded-from-the-public-contract) identifies them and their contract status.

@@ -31,7 +31,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
         yield 'evidence file replaced after its hash was retained' => ['evidence-replaced', 1, 'evidence'];
         yield 'qualified git files differ from the evidence' => ['evidence-git-files', 1, 'binding'];
         yield 'installed files differ from the qualified composer archive' => ['evidence-composer-files', 1, 'binding'];
-        yield 'evidence without a record reference' => ['evidence-reference', 1, 'evidence'];
+        yield 'evidence of a failed mechanical check' => ['evidence-mechanical', 1, 'evidence'];
     }
 
     #[DataProvider('outcomes')]
@@ -102,12 +102,9 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 'target' => '1.1.0',
                 'sha' => $case === 'evidence-binding' ? str_repeat('a', 40) : $sha,
                 'tree' => self::fixtureGit($repo, $environment, 'rev-parse', $sha . '^{tree}'),
-                'recordRef' => $case === 'evidence-reference' ? ' ' : 'https://github.com/Maatify-ltd/php-persistence/issues/129#issuecomment-1',
                 'archives' => ['git' => $case === 'evidence-archive' ? str_repeat('b', 64) : hash_file('sha256', $archive), 'composer' => str_repeat('c', 64)],
                 'files' => ['git' => $gitFiles, 'composer' => $composerFiles],
-                'acceptedRecordSha256' => str_repeat('d', 64),
-                'central' => 'CONFORMANT',
-                'result' => 'RAV PASS',
+                'mechanical' => $case === 'evidence-mechanical' ? 'FAIL' : 'PASS',
             ], JSON_THROW_ON_ERROR);
             self::assertNotFalse(file_put_contents($evidence, $document));
             $retainedHash = hash('sha256', $document);
@@ -150,7 +147,7 @@ final class PublishedArtifactEvidenceTest extends TestCase
             self::assertSame($exit === 0, str_contains($output, 'PAV VERIFICATION OK'));
             self::assertSame('dist', $records['EXPECTED']['installationSource']);
 
-            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-reference'], true)) {
+            if (in_array($case, ['evidence-binding', 'evidence-replaced', 'evidence-mechanical'], true)) {
                 self::assertArrayNotHasKey('EVIDENCE', $records, 'Evidence for another SHA is rejected before it is recorded as accepted.');
                 self::assertArrayNotHasKey('COMPOSER', $records, 'No Composer command runs before the evidence is bound.');
 

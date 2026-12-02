@@ -13,36 +13,30 @@ require_once dirname(__DIR__, 2) . '/scripts/release-artifact.php';
 /**
  * Runs the Release Artifact Verification command on a temporary, test-owned repository for the target `1.1.0`.
  * Git archives are real; `composer archive` is a stand-in so that the test needs no network, no live release
- * documentation and no local release tag. The command binds no authority, so it can reach FAIL or NOT QUALIFIED
- * and RAV PASS only for a test-owned acceptance entry that is complete and bound to the candidate: that case proves
- * the binding checks, not a real review. No Lead verdict is ever evaluated here.
+ * documentation and no local release tag. The command records the mechanical components and the raw archive facts
+ * only: no semantic verdict is read or simulated, and it never reports a final RAV result.
  */
 final class ReleaseArtifactCliTest extends TestCase
 {
     private const MECHANICAL = ['RP-MANIFEST', 'RP-FILES', 'RP-DIST', 'RP-ID-TARGET', 'RP-INSTALL', 'RP-CL-STRUCT', 'RP-SEC-LIFECYCLE'];
 
-    /** @return iterable<string, array{string, int, string, string, string}> */
+    /** @return iterable<string, array{string, int, string, string}> */
     public static function specimens(): iterable
     {
-        yield 'the qualified presentation without an acceptance is NOT QUALIFIED' => ['qualified', RELEASE_EXIT_NOT_QUALIFIED, 'NOT QUALIFIED', '', 'no entry claims'];
-        yield 'a complete acceptance bound to the candidate passes' => ['accepted', 0, 'RAV PASS', '', ''];
-        yield 'an acceptance that carries a FAIL verdict' => ['accepted-fail', RELEASE_EXIT_NOT_QUALIFIED, 'NOT QUALIFIED', '', 'RP-TIME-SCOPE is FAIL'];
-        yield 'two acceptance entries for the same candidate' => ['accepted-twice', RELEASE_EXIT_NOT_QUALIFIED, 'NOT QUALIFIED', '', 'more than one entry claims'];
-        yield 'an acceptance whose archive hash differs' => ['accepted-hash', RELEASE_EXIT_NOT_QUALIFIED, 'NOT QUALIFIED', '', 'an archive hash differs'];
-        yield 'a wrong exact target in the identity line' => ['wrong-target', 1, 'FAIL', 'RP-ID-TARGET', 'not exactly once'];
-        yield 'a competing install command beside the correct one' => ['competing-install', 1, 'FAIL', 'RP-INSTALL', 'not exactly once'];
-        yield 'a dated target heading' => ['dated-heading', 1, 'FAIL', 'RP-CL-STRUCT', 'carrier'];
-        yield 'a missing lifecycle line' => ['no-lifecycle', 1, 'FAIL', 'RP-SEC-LIFECYCLE', 'not exactly once'];
-        yield 'a required example missing from both archives' => ['missing-example', 1, 'FAIL', 'RP-FILES', 'git omits required files'];
-        yield 'a release-facing file whose git archive bytes differ from the tree' => ['git-archive-differs', 1, 'FAIL', 'RP-DIST', 'git contents do not match the selected commit: README.md'];
-        yield 'a release-facing file whose composer archive bytes differ from the tree' => ['composer-archive-differs', 1, 'FAIL', 'RP-DIST', 'composer contents do not match the selected commit: README.md'];
-        yield 'a prohibited development path in the archive' => ['prohibited-path', 1, 'FAIL', 'RP-DIST', 'unexpected archive path: tests'];
-        yield 'private key material in a shipped file' => ['private-key', 1, 'FAIL', 'RP-DIST', 'private key material: llms.txt'];
-        yield 'a mechanical failure is not overridden by a complete acceptance' => ['accepted-wrong-target', 1, 'FAIL', 'RP-ID-TARGET', 'not exactly once'];
+        yield 'the qualified presentation passes every mechanical component' => ['qualified', 0, '', ''];
+        yield 'a wrong exact target in the identity line' => ['wrong-target', 1, 'RP-ID-TARGET', 'not exactly once'];
+        yield 'the declared install line repeated' => ['repeated-install', 1, 'RP-INSTALL', 'not exactly once'];
+        yield 'a dated target heading' => ['dated-heading', 1, 'RP-CL-STRUCT', 'carrier'];
+        yield 'a missing lifecycle line' => ['no-lifecycle', 1, 'RP-SEC-LIFECYCLE', 'not exactly once'];
+        yield 'a required example missing from both archives' => ['missing-example', 1, 'RP-FILES', 'git omits required files'];
+        yield 'a release-facing file whose git archive bytes differ from the tree' => ['git-archive-differs', 1, 'RP-DIST', 'git contents do not match the selected commit: README.md'];
+        yield 'a release-facing file whose composer archive bytes differ from the tree' => ['composer-archive-differs', 1, 'RP-DIST', 'composer contents do not match the selected commit: README.md'];
+        yield 'a prohibited development path in the archive' => ['prohibited-path', 1, 'RP-DIST', 'unexpected archive path: tests'];
+        yield 'private key material in a shipped file' => ['private-key', 1, 'RP-DIST', 'private key material: llms.txt'];
     }
 
     #[DataProvider('specimens')]
-    public function testTheCommandNeverReachesAPassWithoutSemanticEvidence(string $case, int $exit, string $result, string $failing, string $reason): void
+    public function testTheCommandRecordsTheMechanicalComponentsAndNothingSemantic(string $case, int $exit, string $failing, string $reason): void
     {
         $workspace = sys_get_temp_dir() . '/pp-rav-cli-' . bin2hex(random_bytes(8));
         $repo = $workspace . '/repo';
@@ -55,38 +49,28 @@ final class ReleaseArtifactCliTest extends TestCase
             $sha = self::buildRepository($repo, $environment, $case);
             self::createComposer($bin . '/composer', $case);
 
-            $options = [];
-            if (str_starts_with($case, 'accepted')) {
-                $tree = self::git($repo, $environment, 'rev-parse', $sha . '^{tree}');
-                $entries = [self::acceptance($repo, $sha, $tree, $case)];
-                if ($case === 'accepted-twice') {
-                    $entries[] = self::acceptance($repo, $sha, $tree, 'accepted-other-reference');
-                }
-                foreach ($entries as $index => $entry) {
-                    self::assertNotFalse(file_put_contents($workspace . '/acceptance-' . $index . '.json', $entry));
-                    $options[] = '--acceptance=' . $workspace . '/acceptance-' . $index . '.json';
-                }
-                self::assertNotFalse(file_put_contents($workspace . '/state.json', json_encode(Fixture::STATE, JSON_THROW_ON_ERROR)));
-                $options[] = '--qualification-state=' . $workspace . '/state.json';
-            }
-
-            [$status, $output, $error] = execute(['env', '-i', ...$environment, PHP_BINARY, '-d', 'sys_temp_dir=' . $temporary, $repo . '/scripts/release-artifact.php', '--target=1.1.0', '--sha=' . $sha, ...$options], [], $repo, 60);
+            [$status, $output, $error] = execute(['env', '-i', ...$environment, PHP_BINARY, '-d', 'sys_temp_dir=' . $temporary, $repo . '/scripts/release-artifact.php', '--target=1.1.0', '--sha=' . $sha], [], $repo, 60);
 
             self::assertSame($exit, $status, $output . $error);
-            self::assertStringContainsString('RAV RESULT ' . $result . ' target=1.1.0', $output);
+            self::assertStringContainsString('RAV MECHANICAL ' . ($exit === 0 ? 'PASS' : 'FAIL') . ' target=1.1.0', $output);
+            self::assertStringNotContainsString('RAV RESULT', $output, 'No final RAV result is reported by the command.');
+            self::assertStringNotContainsString('RAV B', $output, 'No semantic verdict is read or reported.');
             self::assertSame([], glob($temporary . '/pp-release-*') ?: [], 'The verification workspace is cleaned up.');
+            $evidence = self::evidence($output);
+            self::assertSame(
+                ['package' => 'maatify/php-persistence', 'target' => '1.1.0', 'sha' => $sha, 'tree' => self::git($repo, $environment, 'rev-parse', $sha . '^{tree}'), 'mechanical' => $exit === 0 ? 'PASS' : 'FAIL'],
+                array_intersect_key($evidence, array_flip(['package', 'target', 'sha', 'tree', 'mechanical'])),
+            );
             if ($failing === '') {
-                if ($reason !== '') {
-                    self::assertStringContainsString($reason, $output);
-                }
-                self::assertStringContainsString('RAV EVIDENCE ', $output);
                 foreach (self::MECHANICAL as $identifier) {
                     self::assertStringContainsString("RAV A $identifier PASS\n", $output);
                 }
-                self::assertStringContainsString($exit === 0 ? 'RAV B PASS' : 'RAV B NOT QUALIFIED', $output);
-                self::assertMatchesRegularExpression('/^RAV EVIDENCE .*"files":\{"git":\{.*"README.md":"[0-9a-f]{64}".*\},"composer":\{.*"README.md":"[0-9a-f]{64}"/m', $output, 'The evidence keeps the raw hash of every file of both archives.');
+                foreach (['git', 'composer'] as $label) {
+                    self::assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', self::nested($evidence, 'archives', $label));
+                    self::assertSame(hash('sha256', (string) file_get_contents($repo . '/README.md')), self::nested($evidence, 'files', $label, 'README.md'), 'The raw hash of each file of both archives is retained.');
+                }
             } else {
-                self::assertMatchesRegularExpression('/^RAV ' . ($failing === 'PROFILE' ? '' : 'A ') . preg_quote($failing, '/') . ' FAIL.*' . preg_quote($reason, '/') . '/m', $output);
+                self::assertMatchesRegularExpression('/^RAV A ' . preg_quote($failing, '/') . ' FAIL.*' . preg_quote($reason, '/') . '/m', $output);
             }
         } finally {
             [$cleanup] = execute(['rm', '-rf', '--', $workspace]);
@@ -94,68 +78,48 @@ final class ReleaseArtifactCliTest extends TestCase
         }
     }
 
-    public function testMechanicalOnlyModeRecordsNoSemanticVerdict(): void
-    {
-        foreach (['qualified' => [0, 'RAV MECHANICAL-ONLY PASS'], 'wrong-target' => [1, 'RAV MECHANICAL-ONLY FAIL']] as $case => [$exit, $line]) {
-            $workspace = sys_get_temp_dir() . '/pp-rav-cli-' . bin2hex(random_bytes(8));
-            $repo = $workspace . '/repo';
-            $bin = $workspace . '/bin';
-            $temporary = $workspace . '/temp';
-            $environment = ['PATH=' . $bin . PATH_SEPARATOR . (getenv('PATH') ?: '/usr/bin:/bin'), 'HOME=' . $workspace, 'TMPDIR=' . $temporary, 'GIT_CONFIG_NOSYSTEM=1', 'GIT_CONFIG_GLOBAL=/dev/null'];
-            self::assertTrue(mkdir($repo, 0700, true));
-            try {
-                self::assertTrue(mkdir($bin, 0700) && mkdir($temporary, 0700));
-                $sha = self::buildRepository($repo, $environment, $case);
-                self::createComposer($bin . '/composer', $case);
-
-                [$status, $output, $error] = execute(['env', '-i', ...$environment, PHP_BINARY, '-d', 'sys_temp_dir=' . $temporary, $repo . '/scripts/release-artifact.php', '--target=1.1.0', '--sha=' . $sha, '--mechanical-only'], [], $repo, 60);
-
-                self::assertSame($exit, $status, $output . $error);
-                self::assertStringContainsString($line . ' target=1.1.0', $output);
-                self::assertStringContainsString('no semantic verdict was evaluated', $output);
-                self::assertStringNotContainsString('RAV RESULT', $output);
-                self::assertStringNotContainsString('RAV B ', $output);
-            } finally {
-                [$cleanup] = execute(['rm', '-rf', '--', $workspace]);
-                self::assertSame(0, $cleanup);
-            }
-        }
-    }
-
-    /** A test-owned acceptance entry, bound to the fixture candidate. It specimens the binding, never a review. */
-    private static function acceptance(string $repo, string $sha, string $tree, string $case): string
-    {
-        $files = [];
-        foreach (RELEASE_REVIEW_FILES as $path) {
-            $hash = hash_file('sha256', $repo . '/' . $path);
-            $files[] = ['path' => $path, 'gitSha256' => $case === 'accepted-hash' && $path === 'README.md' ? str_repeat('0', 64) : $hash, 'composerSha256' => $hash];
-        }
-        $verdicts = [];
-        foreach (releaseSemanticIdentifiers() as $identifier) {
-            $verdicts[$identifier] = ['verdict' => $case === 'accepted-fail' && $identifier === 'RP-TIME-SCOPE' ? 'FAIL' : 'PASS', 'location' => 'README.md', 'reason' => 'Test-owned specimen, not a review.'];
-        }
-
-        return json_encode([
-            'package' => 'maatify/php-persistence',
-            'target' => '1.1.0',
-            'sha' => $sha,
-            'tree' => $tree,
-            'files' => $files,
-            'qualificationState' => Fixture::STATE,
-            'recordRef' => 'test-owned-specimen-' . $case,
-            'recordSha256' => hash('sha256', $case),
-            'verdicts' => $verdicts,
-        ], JSON_THROW_ON_ERROR);
-    }
-
     public function testTheCommandRejectsAnInexactTargetAndAnIncompleteInvocation(): void
     {
         $root = dirname(__DIR__, 2);
+        $sha = '--sha=' . str_repeat('1', 40);
 
-        foreach ([['--target=^1.1.0', '--sha=' . str_repeat('1', 40)], ['--target=1.1.0'], ['--sha=' . str_repeat('1', 40)], ['--target=1.1.0', '--sha=abc'], ['--target=1.1.0', '--sha=' . str_repeat('1', 40), '--unknown']] as $arguments) {
+        foreach ([['--target=^1.1.0', $sha], ['--target=1.1.0-rc.1', $sha], ['--target=1.1.0'], [$sha], ['--target=1.1.0', '--sha=abc'], ['--target=1.1.0', $sha, '--unknown'], ['--target=1.1.0', $sha, '--mechanical-only']] as $arguments) {
             [$status] = execute([PHP_BINARY, $root . '/scripts/release-artifact.php', ...$arguments], [], $root, 20);
             self::assertSame(EXIT_USAGE, $status, implode(' ', $arguments));
         }
+    }
+
+    /** @return array<string, mixed> */
+    private static function evidence(string $output): array
+    {
+        foreach (explode("\n", $output) as $line) {
+            if (str_starts_with($line, 'RAV EVIDENCE ')) {
+                $decoded = json_decode(substr($line, strlen('RAV EVIDENCE ')), true, 16, JSON_THROW_ON_ERROR);
+                self::assertIsArray($decoded);
+                $typed = [];
+                foreach ($decoded as $key => $value) {
+                    self::assertIsString($key);
+                    $typed[$key] = $value;
+                }
+
+                return $typed;
+            }
+        }
+        self::fail('The command printed no evidence line.');
+    }
+
+    /** @param array<string, mixed> $evidence */
+    private static function nested(array $evidence, string ...$path): string
+    {
+        $node = $evidence;
+        foreach ($path as $key) {
+            self::assertIsArray($node);
+            self::assertArrayHasKey($key, $node);
+            $node = $node[$key];
+        }
+        self::assertIsString($node);
+
+        return $node;
     }
 
     /** @param list<string> $environment */
@@ -174,13 +138,10 @@ final class ReleaseArtifactCliTest extends TestCase
         $documents = Fixture::DOCUMENTS;
         $documents['README.md'] = match ($case) {
             'wrong-target' => str_replace('Stable `1.1.0`', 'Stable `1.0.0`', $documents['README.md']),
-            'competing-install' => $documents['README.md'] . "\ncomposer require maatify/php-persistence:1.1.0\n",
+            'repeated-install' => $documents['README.md'] . "\ncomposer require maatify/php-persistence:1.1.0\n",
             'git-archive-differs' => $documents['README.md'] . "\nRevision: \$Format:%H\$\n",
             default => $documents['README.md'],
         };
-        if ($case === 'accepted-wrong-target') {
-            $documents['README.md'] = str_replace('Stable `1.1.0`', 'Stable `1.0.0`', $documents['README.md']);
-        }
         if ($case === 'dated-heading') {
             $documents['CHANGELOG.md'] = str_replace('## [1.1.0]', '## [1.1.0] - 2026-12-01', $documents['CHANGELOG.md']);
         }
