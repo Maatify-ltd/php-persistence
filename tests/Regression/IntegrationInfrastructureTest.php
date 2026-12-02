@@ -327,19 +327,20 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringContainsString('echo "$RESULTS" | jq -e \'all(.[]; .result == "success")\' > /dev/null', $gate);
     }
 
-    public function testReleaseArtifactGateVerifiesBothPublishedTags(): void
+    public function testReleaseArtifactGateVerifiesEveryPublishedTag(): void
     {
         $workflow = self::read('.github/workflows/ci.yml');
         [, $following] = array_pad(explode("\n  release-artifact:\n", $workflow, 2), 2, '');
         [$job] = explode("\n  exploratory:\n", $following, 2);
         $verificationSteps = explode('      - uses: actions/checkout@', $job);
-        self::assertCount(4, $verificationSteps);
-        [, $current, $stable, $historical] = $verificationSteps;
+        self::assertCount(5, $verificationSteps);
+        [, $current, $latest, $stable, $historical] = $verificationSteps;
 
         // The current checkout supplies the floor-enforcing PHP setup and the guard; tags supply only their verifiers.
         self::assertStringNotContainsString('ref:', $current);
         self::assertStringContainsString("      - uses: ./.github/actions/setup-php-composer\n", $current);
         foreach ([
+            [$latest, 'v1.1.0', 'published-1.1.0', '41bf988a10af522168de18a835947309b03b8376', '1.1.0'],
             [$stable, 'v1.0.0', 'published-1.0.0', 'c6aeab8863aa34a43387d0698c42e50841cfa263', '1.0.0'],
             [$historical, 'v1.0.0-rc.2', 'published-rc2', '71dc61548e48fd053376db69149a00bc87069b70', '1.0.0-rc.2'],
         ] as [$step, $tag, $path, $sha, $target]) {
@@ -355,7 +356,7 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringContainsString('"release:verify": "@php scripts/release-artifact.php"', self::read('composer.json'));
 
         $guide = self::read('docs/guides/RELEASE_ARTIFACT_VERIFICATION.md');
-        foreach (['--checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$QUALIFIED_SHA"', '--checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$QUALIFIED_SHA"'] as $localInvocation) {
+        foreach (['--checkout=published-1.1.0 --ref=refs/tags/v1.1.0 --sha="$QUALIFIED_SHA"', '--checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$QUALIFIED_SHA"', '--checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$QUALIFIED_SHA"'] as $localInvocation) {
             self::assertStringContainsString('bash scripts/historical-release-guard.sh ' . $localInvocation, $guide, 'the documented local command uses the same guard');
         }
         self::assertStringNotContainsString('test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"', $guide, 'a HEAD-only check is not the documented guard');

@@ -2,7 +2,7 @@
 
 Consumer-facing integration guidance for `maatify/php-persistence`. This guide explains how to use the three capabilities; it does not define a technical contract of its own — every normative rule here is a presentation of what [PHP_PERSISTENCE_PACKAGE_REFERENCE.md](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md) already defines. Where the two disagree, the Package Reference governs.
 
-This guide covers the Stable `1.1.0` release target. [Install the exact version](../../README.md#installation) once it is published or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Entries marked **Added in 1.1.0** are not in `1.0.0`; for `1.0.0` use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
+This guide covers Stable `1.1.0`. [Install the published release](../../README.md#installation) or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Entries marked **Added in 1.1.0** are not in `1.0.0`; for `1.0.0` use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
 
 ## Before you start
 
@@ -88,7 +88,7 @@ Each command provisions two disposable services for that engine. Look for `CONSU
 
 ### Run examples from the repository checkout
 
-With the checkout's Composer dependencies installed and Docker running, `composer examples:smoke` provisions a disposable database and runs the standalone examples. To run a standalone example manually, use the disposable database variables above and run the script from the repository root. For Host Snapshot B, follow the [application integration instructions](#run-the-examples-from-a-100-install) above.
+With the checkout's Composer dependencies installed and Docker running, `composer examples:smoke` provisions a disposable database and runs the standalone examples. To run a standalone example manually, use the disposable database variables above and run the script from the repository root. For Host Snapshot B, follow the [application integration instructions](#run-the-examples-from-a-110-install) above.
 
 ---
 
@@ -177,7 +177,7 @@ Run `php examples/verified_transaction_usage.php` from the project root with the
 
 ### Optional transaction attempt
 
-**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
+**Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
 
 Use the transaction attempt when the application already holds one Host PDO and wants a write committed, or kept in its own transaction, with a receipt instead of local transaction code. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
 
@@ -201,7 +201,7 @@ An adapter that translates a duplicate-key error should read the recorded failur
 
 ### Matched mutation by identity
 
-**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
+**Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
 
 Use it when the row to update is identified by a unique key that is not one positive integer: a code or UUID, a binary key, a large integer or a composite such as tenant and code. You register the trusted target once and then pass only the identity and the changed values. No surrogate-key lookup, savepoint or claim code is yours to write.
 
@@ -312,7 +312,7 @@ Use this Offset path when a grid or other caller selects up to three sort keys i
 
 ### Optional page read attempt
 
-**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
+**Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
 
 Use the page read attempt when the application already holds one Host PDO and needs total, filtered count and data from one read view. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
 

@@ -1,6 +1,6 @@
 # PHP Persistence Package Reference
 
-This is the public runtime contract for the Stable `1.1.0` release target of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
+This is the public runtime contract for Stable `1.1.0` of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
 **Added in `1.1.0`:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) and the optional transaction attempt (`PdoTransactionAttempt`, `TransactionDecisionCommand`, its receipt and enums, [§5.2.4](#524-optional-transaction-attempt)) are not part of `1.0.0`. For `1.0.0`, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
 
@@ -1108,7 +1108,7 @@ Inspect the receipt from `settlement()` after return or exception before any oth
 
 #### 5.2.4 Optional transaction attempt
 
-**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
+**Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
 
 `PdoTransactionAttempt` runs one Host callback in a transaction on the Host's own PDO and publishes a receipt. `run()` commits, or keeps pending in the Host transaction, and returns the callback result unchanged. `runWithDecision()` settles the returned `TransactionDecisionCommand` and returns its payload unchanged. Both entry points share one execution; the callback runs once and nothing is retried. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-041](docs/decisions/DEC-041-transaction-attempt.md) and the [runnable example](examples/transaction_attempt_usage.php).
 
@@ -1248,7 +1248,7 @@ Existing `paginate()`, static sort, C1, B, and Keyset calls keep their own resul
 
 ### 5.3.6 Optional page read attempt
 
-**Added in `1.1.0`.** This capability is new in this release target and is not part of `1.0.0`.
+**Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
 
 `PdoPageReadAttempt::run()` reads one page on the Host's own PDO. It uses the page engine of [§5.3](#53-pdopaginatorpaginate), so normalization, counts, the empty-result shortcut, page reset, sorting, mapper validation and `PageResultDTO` are the same as `paginate()`. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-040](docs/decisions/DEC-040-page-read-attempt.md) and the [runnable example](examples/pagination_page_read_usage.php).
 

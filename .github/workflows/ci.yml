@@ -252,15 +252,21 @@ jobs:
       - uses: ./.github/actions/setup-php-composer
         with:
           php-version: "8.4"
-      # Mechanical components and the raw archive facts for the exact candidate commit and the declared target. It
-      # reads and records no semantic verdict: the Lead's acceptance is a separate record naming this evidence.
-      - name: Mechanical release check for the declared target
+      # Historical archive checks: each published tag runs its own tagged verifier after the guard.
+      # The 1.1.0 check is mechanical only; the full RAV for that release is the Lead's record on the release thread.
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: refs/tags/v1.1.0
+          path: published-1.1.0
+      - name: Verify the published Stable 1.1.0 archive mechanically with its tagged verifier
         env:
-          RELEASE_TARGET: 1.1.0
+          ARTIFACT_SHA: 41bf988a10af522168de18a835947309b03b8376
         run: |
           set -euo pipefail
-          composer release:verify -- --target="$RELEASE_TARGET" --sha="$(git rev-parse HEAD)"
-      # Historical archive checks: each published tag runs its own tagged verifier after the guard.
+          bash scripts/historical-release-guard.sh --checkout=published-1.1.0 --ref=refs/tags/v1.1.0 --sha="$ARTIFACT_SHA" \
+            -- composer release:verify -- --target=1.1.0 --sha="$ARTIFACT_SHA"
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

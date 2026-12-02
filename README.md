@@ -39,9 +39,7 @@ Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB
 
 ## Release artifact
 
-This release artifact targets Stable `1.1.0`.
-
-At qualification, Stable `1.1.0` was an unpublished release target and Stable `1.0.0` was the latest published Stable release, available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.0.0) with its [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0).
+Stable `1.1.0` is available on [Packagist](https://packagist.org/packages/maatify/php-persistence#v1.1.0). It was published on 2026-12-02. See the [GitHub release](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.1.0) for release notes and the tagged source.
 
 ## Key Features
 
@@ -62,7 +60,7 @@ The Composer constraint permits forward installation within PHP 8. The [CI matri
 
 ## Installation
 
-The following command resolves after this exact version is published on Packagist.
+Install Stable `1.1.0` from Packagist.
 
 ```bash
 composer require maatify/php-persistence:1.1.0
