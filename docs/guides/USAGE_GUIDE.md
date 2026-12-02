@@ -40,7 +40,7 @@ The immutable tag [`v1.1.0`](https://github.com/Maatify-ltd/php-persistence/tree
 
 - adds `examples/ordering_protected_usage.php` (traditional protected Ordering with a registered parent lock). It does not exist in `1.1.0`;
 - extends `ordering_basic_usage.php` (preview and existence reads), `ordering_unique_usage.php` (a Scoped playlist flow beside the Global list), `safe_matched_identity_usage.php` (binary and unsigned identities), `transaction_attempt_usage.php` (explicit Apply and Host-local Discard) and `verified_transaction_usage.php`;
-- changes how every example cleans up its fixtures and disposes of a checkout, so that a secondary failure never replaces the first one, and the shared `_bootstrap.php` with it.
+- changes how the updated standalone examples clean up their fixtures and dispose of a checkout, so that a secondary failure never replaces the first one, and the shared `_bootstrap.php` with it. The Host Snapshot B example file is unchanged and is verified separately, loaded by a Consumer Verification harness scenario.
 
 None of this changes a runtime API or a documented contract. To follow the published bytes, use the files of the installed package or of the `v1.1.0` tag; to follow the current examples, use the source checkout. Copy an example together with the `_bootstrap.php` of the same version, never one from the other.
 

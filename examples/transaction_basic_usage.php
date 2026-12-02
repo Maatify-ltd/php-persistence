@@ -27,6 +27,8 @@ use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionRunner;
 $pdo = php_persistence_example_connect();
 // Fixture setup and cleanup use their own connection, so the example's connection is never used to clean up.
 $fixture = php_persistence_example_connect();
+// Fixture-only: a metadata lock held by an example connection must not hang the cleanup indefinitely.
+$fixture->exec('SET SESSION lock_wait_timeout = 5');
 $table = php_persistence_example_table_name('invoices');
 $quotedTable = '`' . $table . '`';
 
@@ -156,7 +158,8 @@ try {
     throw $caught;
 } finally {
     // No SQL is sent on the example's connection to clean up: it may hold a transaction whose state is not confirmed.
-    // Dropping every alias closes it, the server ends its session, and the fixture connection drops the table.
+    // Dropping the local aliases does not confirm that the server ended that session, so the table is dropped on the
+    // separate fixture connection, whose wait for a metadata lock is bounded.
     // A cleanup failure never replaces the first failure.
     unset($runner, $insert, $countStatement, $pdo);
     php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedTable}"), $exampleFailure);

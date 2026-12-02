@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Closure;
 use LogicException;
 use RuntimeException;
+use Throwable;
 
 require_once dirname(__DIR__, 3) . '/examples/_bootstrap.php';
 
@@ -150,24 +151,40 @@ final class ExampleDisposalSafetyTest extends TestCase
         }
     }
 
-    public function testAFixtureCleanupFailureWithoutAFailureInFlightFailsTheExample(): void
+    /** The Throwable an invocation raised, captured here so every assertion runs outside the catch region. */
+    private static function raised(Closure $invocation): ?Throwable
     {
-        foreach ([static fn(): never => throw new RuntimeException('cleanup'), static fn(): false => false] as $cleanup) {
-            try {
-                php_persistence_example_drop_fixture($cleanup, null);
-                self::fail('A green run must have cleaned up.');
-            } catch (RuntimeException $thrown) {
-                self::assertNotSame('', $thrown->getMessage());
-            }
+        try {
+            $invocation();
+        } catch (Throwable $thrown) {
+            return $thrown;
         }
+
+        return null;
     }
 
-    public function testACleanupThatSucceedsIsSilent(): void
+    public function testAFixtureCleanupThatThrowsWithoutAFailureInFlightFailsWithThatExactThrowable(): void
     {
-        php_persistence_example_drop_fixture(static fn(): int => 0, null);
-        php_persistence_example_drop_fixture(static fn(): int => 0, new RuntimeException('first'));
+        $failure = new RuntimeException('cleanup');
 
-        $this->addToAssertionCount(1);
+        $thrown = self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): never => throw $failure, null));
+
+        self::assertSame($failure, $thrown, 'A normal return would have hidden the cleanup failure.');
+    }
+
+    public function testAFixtureCleanupThatReturnsFalseWithoutAFailureInFlightFailsAsNotAcknowledged(): void
+    {
+        $thrown = self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): false => false, null));
+
+        self::assertInstanceOf(RuntimeException::class, $thrown, 'A normal return would have hidden the unacknowledged cleanup.');
+        self::assertSame('The fixture cleanup was not acknowledged.', $thrown->getMessage());
+    }
+
+    public function testACleanupThatSucceedsNeverThrows(): void
+    {
+        foreach ([null, new RuntimeException('first')] as $inFlight) {
+            self::assertNull(self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): int => 0, $inFlight)));
+        }
     }
 
     /**

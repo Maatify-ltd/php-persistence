@@ -11,7 +11,9 @@ use SensitiveParameter;
 use Throwable;
 
 /**
- * Operation-local savepoint inside a transaction the caller already owns:
+ * Savepoint helper for two uses: an operation-local savepoint inside a transaction the caller already owns, and the
+ * witness savepoint the transaction attempt opens and releases inside the transaction it owns, before its explicit end,
+ * to prove that the transaction it began is still the one it ends (DEC-041 item 3). It issues
  * `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT`, with the
  * best-effort cleanup order and exception precedence that
  * {@see PdoSavepointTransactionRunner} characterizes (DEC-011 item 3).
@@ -40,7 +42,7 @@ use Throwable;
  * The helper never begins, commits, fully rolls back or retries the caller-owned
  * transaction, and never retries the savepoint itself.
  *
- * @internal Shared transaction-control mechanism for operation-local savepoints.
+ * @internal Shared transaction-control mechanism for operation and witness savepoints.
  */
 final readonly class SavepointScope
 {

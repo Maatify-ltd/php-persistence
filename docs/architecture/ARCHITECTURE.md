@@ -133,7 +133,7 @@ Legacy documents (studies, ADRs, harness scripts) are referenced by permanent li
 
 ## 9. Historical requirements for the original work units
 
-This table records the original WU acceptance criteria. The current PHP constraint is in [`composer.json`](../../composer.json). Section 10 records first-Stable preparation under the current pin.
+This table records the original WU acceptance criteria. The current PHP constraint is in [`composer.json`](../../composer.json). Section 10 records the historical first-Stable preparation.
 
 | WU | Original acceptance criteria |
 |---|---|
