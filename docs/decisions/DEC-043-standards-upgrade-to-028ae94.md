@@ -2,12 +2,12 @@
 
 - **Decision ID:** `DEC-043`
 - **Title:** Selective pinned standards upgrade to 028ae94
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-12-01`
 - **Decision Authority:** The Project Owner authorized this local upgrade explicitly on 2026-12-01, [recorded in Issue #126](https://github.com/Maatify-ltd/php-persistence/issues/126#issuecomment-7300435748). The central Owner design approval and version identities are recorded in [Standards #229](https://github.com/Maatify-ltd/php-engineering-standards/issues/229#issuecomment-7295467573), and the central merge in its [post-merge reconciliation](https://github.com/Maatify-ltd/php-engineering-standards/issues/229#issuecomment-7298454118).
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`, and the local CI contract that the newly pinned Standards change.
 - **Supersedes:** [DEC-042](./DEC-042-standards-upgrade-to-18dec6d.md)
-- **Superseded By:** —
+- **Superseded By:** [DEC-046](./DEC-046-standards-upgrade-to-14505ab.md)
 - **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](../php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism. The pinned [PHP Runtime Security Standard](../php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md) owns the PHP security patch floors.
 
 ## Context
