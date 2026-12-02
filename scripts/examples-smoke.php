@@ -42,6 +42,7 @@ $examples = [
     'safe_matched_identity_usage.php',
     'pagination_keyset_usage.php',
     'ordering_basic_usage.php',
+    'ordering_protected_usage.php',
     'ordering_unique_usage.php',
 ];
 

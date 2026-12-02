@@ -209,6 +209,35 @@ try {
     $pdo->commit();
     php_persistence_example_assert($count() === 3, 'the Host committed both writes');
 
+    // An explicit Apply commits the owned transaction and returns its payload unchanged.
+    $apply = new PdoTransactionAttempt();
+    $payload = $apply->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
+        $pdo->exec("INSERT INTO `{$table}` VALUES (6, 60)");
+
+        return TransactionDecisionCommand::apply(['id' => 6]);
+    });
+    php_persistence_example_assert($payload === ['id' => 6] && $count() === 4, 'the applied write is committed and the payload passes through');
+    php_persistence_example_assert($apply->settlement()?->operationOutcome === TransactionAttemptOperationOutcomeEnum::Committed, 'committed by Apply');
+
+    // A Host-local Discard undoes only the attempt's own work: the Host's earlier work and its transaction stay.
+    $inside = static function () use ($pdo, $table): int {
+        $statement = $pdo->query("SELECT COUNT(*) FROM `{$table}` WHERE id IN (7, 8)");
+
+        return $statement === false ? -1 : php_persistence_example_to_int($statement->fetchColumn());
+    };
+    $pdo->beginTransaction();
+    $pdo->exec("INSERT INTO `{$table}` VALUES (7, 70)");
+    $local = new PdoTransactionAttempt();
+    $localReason = $local->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
+        $pdo->exec("INSERT INTO `{$table}` VALUES (8, 80)");
+
+        return TransactionDecisionCommand::discard('rejected by policy');
+    });
+    php_persistence_example_assert($localReason === 'rejected by policy', 'the discard payload passes through');
+    php_persistence_example_assert($pdo->inTransaction() && $inside() === 1 && $count() === 4, 'row 7 is still pending for the Host and row 8 is undone');
+    $pdo->commit();
+    php_persistence_example_assert($count() === 5, 'the Host committed its own row and not the discarded one');
+
     // A failure keeps its identity; a confirmed rollback needs no Host action.
     $duplicate = new PdoTransactionAttempt();
     $duplicateFailure = null;
@@ -245,7 +274,7 @@ try {
     }
     unset($pdo);
     php_persistence_example_assert($host['state'] === 'retired', 'the Host stopped the PDO and confirmed its session ended');
-    php_persistence_example_assert($secondary === [] && $count() === 3, 'no recovery failed and nothing more was written');
+    php_persistence_example_assert($secondary === [] && $count() === 5, 'no recovery failed and nothing more was written');
 } catch (Throwable $caught) {
     $exampleFailure = $caught;
 

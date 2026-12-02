@@ -151,10 +151,12 @@ This table records the original WU acceptance criteria. The current PHP constrai
 
 The original work units also required verification of the legacy source commit ([DEC-007](../decisions/DEC-007-legacy-source-baseline-and-deprecated-retirement.md) item 1) and the pinned standards commit.
 
-## 10. First-Stable preparation
+## 10. First-Stable preparation (historical record)
 
-The standards upgrade in [DEC-029](../decisions/DEC-029-selective-pinned-standards-upgrade.md) is complete. [DEC-030](../decisions/DEC-030-successor-transition-before-first-stable.md) records the ownership boundary before Stable publication and retains separate authorization for consumer migration and the legacy package lifecycle.
+This section records how the first Stable `1.0.0` was prepared. It is history: `1.0.0` and `1.1.0` are published. The current pin and its adoption are in [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) and [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md), and the release verification of an exact target is in [Release Artifact Verification](../guides/RELEASE_ARTIFACT_VERIFICATION.md).
 
-[DEC-031](../decisions/DEC-031-first-stable-real-host-exception.md) covers the Real Host Validation requirement only for the first Stable `1.0.0` of `maatify/php-persistence` at Artifact Scope `/`. The published RC and its same-version Consumer Verification Harness remain required. The decision records the published RC.1 and Harness evidence. Qualification on the actual `main` candidate SHA requires Full Applicable CI, the candidate Consumer Verification Harness, Release Artifact Verification, and Strict Lead Acceptance under [Library Presentation Standard §14.1](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate). See the [release evidence handoff](../guides/RELEASE_ARTIFACT_VERIFICATION.md#release-evidence-handoff).
+The standards upgrade in [DEC-029](../decisions/DEC-029-selective-pinned-standards-upgrade.md) was completed before `1.0.0`. [DEC-030](../decisions/DEC-030-successor-transition-before-first-stable.md) recorded the ownership boundary before Stable publication and retained separate authorization for consumer migration and the legacy package lifecycle.
 
-Qualification is tracked in [#88](https://github.com/Maatify-ltd/php-persistence/issues/88) and requires separate Owner authorization to start. Publication has its own authorization.
+[DEC-031](../decisions/DEC-031-first-stable-real-host-exception.md) covered the Real Host Validation requirement only for the first Stable `1.0.0` of `maatify/php-persistence` at Artifact Scope `/`. The published RC and its same-version Consumer Verification Harness were required, and the decision records the published RC.1 and Harness evidence. The qualification of the `main` candidate SHA required Full Applicable CI, the candidate Consumer Verification Harness, Release Artifact Verification, and Strict Lead Acceptance under [Library Presentation Standard §14.1](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate).
+
+That qualification was tracked in [#88](https://github.com/Maatify-ltd/php-persistence/issues/88) under separate Owner authorizations for its start and for publication.

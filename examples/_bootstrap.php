@@ -124,3 +124,39 @@ function php_persistence_example_require_statement(PDOStatement|false $statement
 
     return $statement;
 }
+
+/**
+ * Chooses how the Host disposes of a protected checkout once its work is over, from the checkout's own receipt.
+ * A checkout without a receipt after a failure never had its transaction confirmed ended, and a receipt that
+ * requires discard forbids reuse: both are discarded, never returned and never given more SQL. Only a confirmed
+ * end of the transaction lets the Host take the PDO back.
+ *
+ * @param bool $failed Whether the Host's work threw before it reached its own commit or rollback.
+ * @return 'return'|'discard'
+ */
+function php_persistence_example_checkout_action(?Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum $disposition, bool $failed): string
+{
+    if ($disposition === Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum::DiscardRequired) {
+        return 'discard';
+    }
+
+    return $disposition === null && $failed ? 'discard' : 'return';
+}
+
+/**
+ * Runs one fixture cleanup step. A cleanup failure never replaces a failure that is already in flight, and
+ * without one it fails the example: a green run must have cleaned up.
+ *
+ * @param Closure(): mixed $cleanup
+ */
+function php_persistence_example_drop_fixture(Closure $cleanup, ?Throwable $inFlight): void
+{
+    try {
+        $cleanup();
+    } catch (Throwable $failure) {
+        if ($inFlight === null) {
+            throw $failure;
+        }
+        fwrite(STDERR, 'Fixture cleanup failed: ' . $failure->getMessage() . "\n");
+    }
+}

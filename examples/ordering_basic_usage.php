@@ -5,8 +5,8 @@ declare(strict_types=1);
 /**
  * Ordering capability: ScopedOrderingManager.
  *
- * Demonstrates appending to an existing scope, including its first row, and
- * a locked, clamped move. The host uses a shipping-method row to serialize
+ * Demonstrates a plain preview read, appending to an existing scope (including its
+ * first row) under a lock, an existence check, and a locked, clamped move. The host uses a shipping-method row to serialize
  * appends even when that method has no shipping rates yet.
  *
  * Run standalone: php examples/ordering_basic_usage.php
@@ -114,11 +114,26 @@ try {
         );
     };
 
+    // Preview: getNextPosition() is a plain, non-locking read. Use it to show a likely position or to size a form.
+    // It reserves nothing, so a concurrent writer can take the same position; never insert at a previewed value.
+    echo "Input -> getNextPosition(scopeValue: 7) as a preview with no lock\n";
+    $preview = $manager->getNextPosition($pdo, $config, scopeValue: 7);
+    php_persistence_example_assert($preview === 4, 'unexpected previewed position for three existing rows');
+    echo "Result   -> preview {$preview}; nothing was locked or reserved, the allocation below takes its own lock\n";
+
+    // Existence: rowExistsInScope() answers whether this id is in this scope. A row of another scope is not found.
+    echo "Input -> rowExistsInScope(scopeValue: 7, id: 3) and rowExistsInScope(scopeValue: 8, id: 3)\n";
+    php_persistence_example_assert($manager->rowExistsInScope($pdo, $config, scopeValue: 7, id: 3) === true, 'expected row 3 in scope 7');
+    php_persistence_example_assert($manager->rowExistsInScope($pdo, $config, scopeValue: 8, id: 3) === false, 'row 3 must not exist in scope 8');
+    php_persistence_example_assert($manager->rowExistsInScope($pdo, $config, scopeValue: 7, id: 999) === false, 'row 999 must not exist');
+    echo "Result   -> true for the row in its own scope, false for another scope and for a missing id\n";
+
     // Input: append a shipping rate to method_id 7 (three existing rows).
     echo "Input -> append a shipping rate to method_id = 7 (three existing rows)\n";
     $nextPosition = $append(7, 4);
     php_persistence_example_assert($nextPosition === 4, 'unexpected next position for three existing rows');
-    echo "Result   -> appended row 4 at position {$nextPosition}\n";
+    php_persistence_example_assert($manager->rowExistsInScope($pdo, $config, scopeValue: 7, id: 4) === true, 'expected the appended row to exist');
+    echo "Result   -> appended row 4 at position {$nextPosition} under the lock (the preview only matched because no writer competed)\n";
 
     // Move row 3 to the front. This fixture has no competing writer. When
     // moves share a scope with concurrent appends, use the same parent lock.

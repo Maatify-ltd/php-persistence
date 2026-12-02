@@ -54,12 +54,23 @@ $work = static fn(int $id, int $limit): Closure
         return php_persistence_example_to_int($rows[0]['v']) <= $limit ? Decision::apply(false) : Decision::discard();
     };
 
-$dispose = static function (Checkout $checkout): void {
-    if ($checkout->settlement()->disposition === Disposition::Reusable) {
-        $pdo = $checkout->returnForHost();
-        php_persistence_example_assert(!$pdo->inTransaction(), 'Expected a finished connection.');
-    } else {
-        $checkout->discardForHost();
+/**
+ * Takes the checkout back or discards it from its own receipt. A failure here never replaces the first failure:
+ * with one in flight it is reported to STDERR, and without one it is the failure.
+ */
+$dispose = static function (Checkout $checkout, ?Throwable $primary): void {
+    try {
+        if ($checkout->settlement()->disposition === Disposition::Reusable) {
+            $pdo = $checkout->returnForHost();
+            php_persistence_example_assert(!$pdo->inTransaction(), 'Expected a finished connection.');
+        } else {
+            $checkout->discardForHost();
+        }
+    } catch (Throwable $disposalFailure) {
+        if ($primary === null) {
+            throw $disposalFailure;
+        }
+        fwrite(STDERR, 'Secondary failure (disposal): ' . $disposalFailure->getMessage() . "\n");
     }
 };
 
@@ -72,9 +83,12 @@ try {
             php_persistence_example_assert($payload === ($apply ? false : null), 'Unexpected Owned payload.');
             $expected = $apply ? Outcome::Committed : Outcome::RolledBack;
             php_persistence_example_assert($checkout->settlement()->transactionOutcome === $expected, 'Unexpected Owned end.');
-        } finally {
-            $dispose($checkout);
+        } catch (Throwable $primary) {
+            $dispose($checkout, $primary);
+
+            throw $primary;
         }
+        $dispose($checkout, null);
     }
 
     $checkout = $open();
@@ -87,9 +101,12 @@ try {
         php_persistence_example_assert($local->operationOutcome === Outcome::LocalUndone && $local->transactionOutcome === null, 'Expected only local undo.');
         $checkout->commit();
         php_persistence_example_assert($checkout->settlement()->operationOutcome === Outcome::LocalUndone, 'Local evidence changed.');
-    } finally {
-        $dispose($checkout);
+    } catch (Throwable $primary) {
+        $dispose($checkout, $primary);
+
+        throw $primary;
     }
+    $dispose($checkout, null);
 
     $checkout = $open();
     $domain = new DomainException('Application denied the provisional write.');
@@ -106,9 +123,12 @@ try {
             php_persistence_example_assert($snapshot->operationReason === Reason::CallbackFailed
                 && $snapshot->transactionOutcome === Outcome::RolledBack, 'Expected verified cleanup.');
         }
-    } finally {
-        $dispose($checkout);
+    } catch (Throwable $primary) {
+        $dispose($checkout, $primary);
+
+        throw $primary;
     }
+    $dispose($checkout, null);
 
     $rows = php_persistence_example_require_statement($observer->query("SELECT v FROM $table ORDER BY id"), 'Expected committed rows.');
     $values = array_map(php_persistence_example_to_int(...), $rows->fetchAll(PDO::FETCH_COLUMN));
@@ -119,11 +139,5 @@ try {
     $failure = $caught;
     throw $caught;
 } finally {
-    try {
-        $observer->exec("DROP TABLE IF EXISTS $table");
-    } catch (Throwable $cleanup) {
-        if ($failure === null) {
-            throw $cleanup;
-        }
-    }
+    php_persistence_example_drop_fixture(static fn(): int|false => $observer->exec("DROP TABLE IF EXISTS $table"), $failure);
 }
