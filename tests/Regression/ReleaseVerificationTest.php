@@ -105,6 +105,25 @@ final class ReleaseVerificationTest extends TestCase
         self::assertSame(2, releaseChangelogTargetCount(Fixture::DOCUMENTS['CHANGELOG.md'] . "\n## [1.1.0]\n", '1.1.0'));
     }
 
+    /** @return iterable<string, array{string, string, bool}> */
+    public static function changelogExamples(): iterable
+    {
+        yield 'a fenced example before the first real section' => ["# C\n\n```md\n## [2.0.0]\n```\n\n## [1.1.0]\n\n- Change.\n", '1.1.0', true];
+        yield 'a fenced example of the target before a misplaced real section' => ["# C\n\n## [Unreleased]\n\n```md\n## [1.1.0]\n```\n\n## [1.0.0] - 2026-07-01\n\n## [1.1.0]\n", '1.1.0', false];
+        yield 'a tilde fence holding backticks and the target heading' => ["# C\n\n## [Unreleased]\n\n## [1.1.0]\n\n~~~~md\n```\n## [1.1.0]\n```\n~~~~\n\n## [1.0.0] - 2026-07-01\n", '1.1.0', true];
+        yield 'a longer backtick fence that a shorter one does not close' => ["# C\n\n## [Unreleased]\n\n## [1.1.0]\n\n````md\n```\n## [1.1.0]\n````\n", '1.1.0', true];
+        yield 'an unclosed fence hides the rest of the document' => ["# C\n\n## [Unreleased]\n\n```md\n## [1.1.0]\n", '1.1.0', false];
+        yield 'the exact section repeated outside any fence' => ["# C\n\n## [Unreleased]\n\n## [1.1.0]\n\n## [1.1.0]\n", '1.1.0', false];
+    }
+
+    #[DataProvider('changelogExamples')]
+    public function testPositionAndUniquenessReadTheSameLinesOutsideFencedExamples(string $changelog, string $target, bool $passes): void
+    {
+        $status = releaseAssessPresentation($target, static fn(string $path): string => $path === 'CHANGELOG.md' ? $changelog : '')['RP-CL-STRUCT']['status'];
+
+        self::assertSame($passes ? 'PASS' : 'FAIL', $status);
+    }
+
     public function testADatedDuplicateOutsideTheCarrierIsLeftToTheSemanticReview(): void
     {
         $assessment = self::assess(['CHANGELOG.md' => Fixture::DOCUMENTS['CHANGELOG.md'] . "\n## [1.1.0] - 2026-12-01\n"]);

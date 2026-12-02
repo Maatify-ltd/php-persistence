@@ -68,13 +68,42 @@ function releaseCarriers(string $target): array
 }
 
 /**
+ * The lines of the CHANGELOG that are outside fenced code blocks. A fence opens with three or more backticks or
+ * tildes and closes with at least as many of the same character on a line of its own; anything else inside it,
+ * including the other fence character, is part of the example. Both structural checks read these lines, so an
+ * example is never counted as a section. This is the only structure the checks understand.
+ *
+ * @return list<string>
+ */
+function releaseChangelogLines(string $changelog): array
+{
+    $lines = [];
+    $fence = null;
+    foreach (explode("\n", $changelog) as $line) {
+        if ($fence === null) {
+            if (preg_match('/^[ \t]{0,3}(`{3,}|~{3,})/', $line, $open) === 1) {
+                $fence = $open[1];
+
+                continue;
+            }
+            $lines[] = $line;
+        } elseif (preg_match('/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/', $line, $close) === 1 && $close[1][0] === $fence[0] && strlen($close[1]) >= strlen($fence)) {
+            $fence = null;
+        }
+    }
+
+    return $lines;
+}
+
+/**
  * The carrier line of the CHANGELOG: the first release heading after `## [Unreleased]`, or the first release
- * heading when there is none. Uniqueness of the exact section is checked separately.
+ * heading when there is none, among the lines outside fenced code. Uniqueness is checked separately on the same lines.
  */
 function releaseChangelogCarrier(string $changelog): ?string
 {
-    $afterUnreleased = !str_contains("\n" . $changelog, "\n## [Unreleased]");
-    foreach (explode("\n", $changelog) as $line) {
+    $lines = releaseChangelogLines($changelog);
+    $afterUnreleased = !in_array('## [Unreleased]', $lines, true);
+    foreach ($lines as $line) {
         if ($line === '## [Unreleased]') {
             $afterUnreleased = true;
         } elseif ($afterUnreleased && str_starts_with($line, '## [')) {
@@ -85,23 +114,10 @@ function releaseChangelogCarrier(string $changelog): ?string
     return null;
 }
 
-/**
- * How many times the exact undated heading of the target appears as a whole line. Lines inside a fenced code block
- * are examples, not sections, and are not counted; this is the only structure the check understands.
- */
+/** How many times the exact undated heading of the target appears as a whole line outside fenced code. */
 function releaseChangelogTargetCount(string $changelog, string $target): int
 {
-    $count = 0;
-    $fenced = false;
-    foreach (explode("\n", $changelog) as $line) {
-        if (preg_match('/^[ \t]{0,3}(?:```|~~~)/', $line) === 1) {
-            $fenced = !$fenced;
-        } elseif (!$fenced && $line === '## [' . $target . ']') {
-            ++$count;
-        }
-    }
-
-    return $count;
+    return count(array_keys(releaseChangelogLines($changelog), '## [' . $target . ']', true));
 }
 
 /**
