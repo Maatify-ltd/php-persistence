@@ -24,6 +24,7 @@ final class ReleaseArtifactCliTest extends TestCase
     public static function specimens(): iterable
     {
         yield 'the qualified presentation reaches NOT QUALIFIED without a record' => ['qualified', RELEASE_EXIT_NOT_QUALIFIED, 'NOT QUALIFIED', '', ''];
+        yield 'a record source that holds only another attempt\'s record' => ['qualified-source', RELEASE_EXIT_NOT_QUALIFIED, 'NOT QUALIFIED', '', 'no record claims'];
         yield 'a wrong exact target in the identity line' => ['wrong-target', 1, 'FAIL', 'RP-ID-TARGET', 'not exactly once'];
         yield 'a competing install command beside the correct one' => ['competing-install', 1, 'FAIL', 'RP-INSTALL', 'not exactly once'];
         yield 'a dated target heading' => ['dated-heading', 1, 'FAIL', 'RP-CL-STRUCT', 'carrier'];
@@ -51,13 +52,23 @@ final class ReleaseArtifactCliTest extends TestCase
             $sha = self::buildRepository($repo, $environment, $case);
             self::createComposer($bin . '/composer', $case);
 
-            [$status, $output, $error] = execute(['env', '-i', ...$environment, PHP_BINARY, '-d', 'sys_temp_dir=' . $temporary, $repo . '/scripts/release-artifact.php', '--target=1.1.0', '--sha=' . $sha], [], $repo, 60);
+            $options = [];
+            if ($case === 'qualified-source') {
+                self::assertTrue(mkdir($workspace . '/records', 0700));
+                self::assertNotFalse(file_put_contents($workspace . '/records/other.json', json_encode(['package' => 'maatify/php-persistence', 'target' => '1.1.0', 'sha' => str_repeat('2', 40)], JSON_THROW_ON_ERROR)));
+                $options[] = '--record-source=' . $workspace . '/records';
+            }
+
+            [$status, $output, $error] = execute(['env', '-i', ...$environment, PHP_BINARY, '-d', 'sys_temp_dir=' . $temporary, $repo . '/scripts/release-artifact.php', '--target=1.1.0', '--sha=' . $sha, ...$options], [], $repo, 60);
 
             self::assertSame($exit, $status, $output . $error);
             self::assertStringContainsString('RAV RESULT ' . $result . ' target=1.1.0', $output);
             self::assertStringNotContainsString('RAV RESULT RAV PASS', $output, 'No production adapter exists that can accept a record.');
             self::assertSame([], glob($temporary . '/pp-release-*') ?: [], 'The verification workspace is cleaned up.');
             if ($failing === '') {
+                if ($reason !== '') {
+                    self::assertStringContainsString($reason, $output);
+                }
                 foreach (self::MECHANICAL as $identifier) {
                     self::assertStringContainsString("RAV A $identifier PASS\n", $output);
                 }
@@ -129,7 +140,7 @@ final class ReleaseArtifactCliTest extends TestCase
         if ($case === 'private-key') {
             $contents['llms.txt'] = "-----BEGIN PRIVATE KEY-----\nfixture\n";
         }
-        $tracked = [...$files, 'scripts/release-artifact.php', 'scripts/release-verification.php', 'scripts/integration-support.php', 'scripts/Tooling/autoload.php', 'scripts/Tooling/IntegrationInterrupted.php', 'scripts/Tooling/IntegrationResidueShadow.php', 'scripts/Tooling/OrchestrationBudget.php', 'scripts/Tooling/ReleaseObligationFailure.php', 'scripts/Tooling/ReleaseReviewAuthority.php', 'scripts/Tooling/ReleaseUndeclaredAuthority.php'];
+        $tracked = [...$files, 'scripts/release-artifact.php', 'scripts/release-verification.php', 'scripts/integration-support.php', 'scripts/Tooling/autoload.php', 'scripts/Tooling/IntegrationInterrupted.php', 'scripts/Tooling/IntegrationResidueShadow.php', 'scripts/Tooling/OrchestrationBudget.php', 'scripts/Tooling/ReleaseObligationFailure.php'];
         foreach ($tracked as $file) {
             $destination = $repo . '/' . $file;
             if (!is_dir(dirname($destination))) {

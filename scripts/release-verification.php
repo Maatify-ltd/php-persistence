@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Maatify\PhpPersistence\Tooling\ReleaseObligationFailure;
-use Maatify\PhpPersistence\Tooling\ReleaseReviewAuthority;
 
 require_once __DIR__ . '/Tooling/autoload.php';
 
@@ -12,9 +11,8 @@ require_once __DIR__ . '/Tooling/autoload.php';
  * the package verification profile (CI Workflow Standard §2.5.2), the mechanical `A` presentation checks,
  * the Semantic Review Record binding checks (§2.5.5) and the gate decision (§2.5.1).
  *
- * Nothing here authenticates a reviewer. The authenticity, authority and independence of a record are
- * answered only by a {@see ReleaseReviewAuthority}. The production command supplies none, so a record can
- * never be accepted until a declared mechanism is bound; tests supply isolated fixtures.
+ * Nothing here authenticates a reviewer: authenticity, authority and independence are not established by any
+ * declared mechanism, so a Semantic Review Record is never accepted and the gate cannot reach RAV PASS.
  */
 
 /** The minimum proof mode of every release presentation obligation, taken from the Standard and never from a profile. */
@@ -269,24 +267,17 @@ function releaseNormalize(array $value): array
 }
 
 /**
- * Checks one raw Semantic Review Record against independently computed facts and an authority. Returns every
- * problem found; a record with none is valid. The record's own claims are never trusted: every hash, blob and the
- * qualification state are compared with values the caller recomputed from the candidate and independent evidence.
+ * Checks the binding of one raw Semantic Review Record against independently computed facts. Returns every
+ * problem found; it never reads the verdict values, so a bound record that carries a FAIL is still a valid,
+ * counted record. The record's own claims are never trusted: every hash, blob and the qualification state are
+ * compared with values recomputed from the candidate and independent evidence.
  *
- * @param array{package: string, target: string, sha: string, profileBlob: string, files: list<array{path: string, blob: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} $context
+ * @param array<array-key, mixed> $record
+ * @param array{package: string, target: string, sha: string, tree: string, profileBlob: string, files: list<array{path: string, blob: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} $context
  * @return list<string>
  */
-function releaseRecordProblems(string $bytes, array $context, ReleaseReviewAuthority $authority): array
+function releaseRecordBindingProblems(array $record, array $context): array
 {
-    try {
-        $record = json_decode($bytes, true, 16, JSON_THROW_ON_ERROR);
-    } catch (JsonException) {
-        return ['the record is not valid JSON'];
-    }
-    if (!is_array($record) || array_is_list($record)) {
-        return ['the record is not a JSON object'];
-    }
-
     $problems = [];
     $reviewer = is_array($record['reviewer'] ?? null) ? ($record['reviewer']['identity'] ?? null) : null;
     $reviewedAt = $record['reviewedAt'] ?? null;
@@ -296,13 +287,11 @@ function releaseRecordProblems(string $bytes, array $context, ReleaseReviewAutho
     if (!is_string($reviewedAt) || preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}:[0-9]{2})\z/', $reviewedAt) !== 1) {
         $problems[] = 'the time of review is missing or malformed';
     }
-    foreach (['package', 'target', 'sha'] as $field) {
-        if (($record[$field] ?? null) !== $context[$field]) {
-            $problems[] = "the record's $field does not match the candidate";
-        }
-    }
     if (($record['method'] ?? null) !== RELEASE_REVIEW_METHOD) {
         $problems[] = 'the review method is not the reading of raw archive bytes';
+    }
+    if (($record['tree'] ?? null) !== $context['tree']) {
+        $problems[] = 'the tree does not match the candidate';
     }
     if (!is_array($record['profile'] ?? null) || ($record['profile']['path'] ?? null) !== RELEASE_PROFILE_PATH || ($record['profile']['blob'] ?? null) !== $context['profileBlob']) {
         $problems[] = 'the profile path or blob does not match the candidate';
@@ -353,20 +342,6 @@ function releaseRecordProblems(string $bytes, array $context, ReleaseReviewAutho
             || !is_string($verdict['reason'] ?? null) || trim($verdict['reason']) === ''
         ) {
             $problems[] = "the verdict for $identifier is missing a verdict, location or reason";
-        } elseif ($verdict['verdict'] !== 'PASS') {
-            $problems[] = "the semantic verdict for $identifier is not PASS";
-        }
-    }
-
-    if (!$authority->authenticates($bytes)) {
-        $problems[] = 'the authentication mechanism does not prove these exact record bytes';
-    }
-    if (is_string($reviewer) && $reviewer !== '') {
-        if (!$authority->holdsAuthority($reviewer, $context['package'], $context['target'])) {
-            $problems[] = 'the reviewer does not hold acceptance authority for this package and target';
-        }
-        if (!$authority->isIndependent($reviewer, $context['sha'], $context['target'])) {
-            $problems[] = 'the reviewer is not shown to be independent of the reviewed change';
         }
     }
 
@@ -374,39 +349,60 @@ function releaseRecordProblems(string $bytes, array $context, ReleaseReviewAutho
 }
 
 /**
- * Applies the five properties of §2.5.5 across the supplied records: exactly one valid record for the SHA and
- * target, whose retrieved bytes hash to the value in the retained qualification evidence.
+ * Judges the Semantic Review Records offered by the one declared source for this attempt. Exactly one record
+ * must claim this package, target and SHA: none, several, or one that cannot be read is ambiguity and prevents
+ * qualification, and a FAIL verdict is never replaced by another record's PASS. The hash is computed here from
+ * the actual bytes of the record. Authenticity, reviewer authority and independence are properties that no
+ * mechanism is declared for yet, so they are never established: this result is never PASS.
  *
- * @param array{package: string, target: string, sha: string, profileBlob: string, files: list<array{path: string, blob: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} $context
- * @param list<string> $records Raw bytes of every record offered for this attempt.
- * @return array{status: 'PASS'|'NOT QUALIFIED', reasons: list<string>, acceptedRecordSha256: ?string}
+ * @param array{package: string, target: string, sha: string, tree: string, profileBlob: string, files: list<array{path: string, blob: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} $context
+ * @param list<string> $records The raw bytes of every record that the source holds.
+ * @return array{status: 'PASS'|'NOT QUALIFIED', reasons: list<string>, recordSha256: ?string, acceptedRecordSha256: ?string}
  */
-function releaseVerifySemantic(array $context, array $records, ?string $retainedRecordSha256, ReleaseReviewAuthority $authority): array
+function releaseAssessRecords(array $context, array $records): array
 {
-    if ($records === []) {
-        return ['status' => 'NOT QUALIFIED', 'reasons' => ['no Semantic Review Record was supplied'], 'acceptedRecordSha256' => null];
-    }
-    $valid = [];
     $reasons = [];
+    $claimed = [];
     foreach ($records as $index => $bytes) {
-        $problems = releaseRecordProblems($bytes, $context, $authority);
-        if ($problems === []) {
-            $valid[] = $bytes;
-        } else {
-            $reasons[] = 'record ' . ($index + 1) . ': ' . implode('; ', $problems);
+        try {
+            $record = json_decode($bytes, true, 16, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            $reasons[] = 'record ' . ($index + 1) . ' cannot be read, so it is ambiguous';
+
+            continue;
+        }
+        if (!is_array($record) || array_is_list($record)) {
+            $reasons[] = 'record ' . ($index + 1) . ' is not a JSON object, so it is ambiguous';
+
+            continue;
+        }
+        // A record for another package, target or SHA is history of another attempt and is not counted.
+        if (($record['package'] ?? null) === $context['package'] && ($record['target'] ?? null) === $context['target'] && ($record['sha'] ?? null) === $context['sha']) {
+            $claimed[] = [$bytes, $record];
         }
     }
-    if (count($valid) !== 1) {
-        $reasons[] = count($valid) === 0 ? 'no valid record exists for this SHA and target' : 'more than one valid record exists for this SHA and target';
+    $count = count($claimed);
+    if ($count !== 1 || $reasons !== []) {
+        $reasons[] = $count === 0 ? 'no record claims this SHA and target' : ($count > 1 ? 'more than one record claims this SHA and target' : 'an unreadable record makes the set ambiguous');
 
-        return ['status' => 'NOT QUALIFIED', 'reasons' => $reasons, 'acceptedRecordSha256' => null];
-    }
-    $hash = hash('sha256', $valid[0]);
-    if ($retainedRecordSha256 === null || !hash_equals($retainedRecordSha256, $hash)) {
-        return ['status' => 'NOT QUALIFIED', 'reasons' => [...$reasons, 'the retained qualification evidence does not carry the hash of the retrieved record bytes'], 'acceptedRecordSha256' => null];
+        return ['status' => 'NOT QUALIFIED', 'reasons' => $reasons, 'recordSha256' => null, 'acceptedRecordSha256' => null];
     }
 
-    return ['status' => 'PASS', 'reasons' => [], 'acceptedRecordSha256' => $hash];
+    [$bytes, $record] = $claimed[0];
+    $hash = hash('sha256', $bytes);
+    foreach (releaseRecordBindingProblems($record, $context) as $problem) {
+        $reasons[] = $problem;
+    }
+    $verdicts = is_array($record['verdicts'] ?? null) ? $record['verdicts'] : [];
+    foreach (releaseSemanticIdentifiers() as $identifier) {
+        $verdict = is_array($verdicts[$identifier] ?? null) ? ($verdicts[$identifier]['verdict'] ?? null) : null;
+        if ($verdict === 'FAIL') {
+            $reasons[] = "the semantic verdict for $identifier is FAIL";
+        }
+    }
+    $reasons[] = 'authenticity, reviewer authority and independence are not established: no mechanism is declared for them';
+
+    return ['status' => 'NOT QUALIFIED', 'reasons' => $reasons, 'recordSha256' => $hash, 'acceptedRecordSha256' => null];
 }
 
 /**
@@ -414,7 +410,7 @@ function releaseVerifySemantic(array $context, array $records, ?string $retained
  * semantic review. Only with every mechanical component passing does the semantic record decide.
  *
  * @param array<string, array{status: string, reason: string}> $mechanical Every obligation with an `A` component.
- * @param array{status: 'PASS'|'NOT QUALIFIED', reasons: list<string>, acceptedRecordSha256: ?string} $semantic
+ * @param array{status: 'PASS'|'NOT QUALIFIED', reasons: list<string>, acceptedRecordSha256: ?string, recordSha256?: ?string} $semantic
  * @param list<array{id: string, status: string, blocking: bool}> $local
  * @return array{result: 'FAIL'|'NOT QUALIFIED'|'RAV PASS', central: string, local: string}
  */

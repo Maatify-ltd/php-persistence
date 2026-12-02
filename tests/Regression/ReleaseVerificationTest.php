@@ -6,8 +6,6 @@ namespace Maatify\PhpPersistence\Tests\Regression;
 
 use Maatify\PhpPersistence\Tests\Support\Release\StableReleasePresentationFixture as Fixture;
 use Maatify\PhpPersistence\Tooling\ReleaseObligationFailure;
-use Maatify\PhpPersistence\Tooling\ReleaseReviewAuthority;
-use Maatify\PhpPersistence\Tooling\ReleaseUndeclaredAuthority;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -214,7 +212,7 @@ final class ReleaseVerificationTest extends TestCase
 
     // -- the Semantic Review Record --------------------------------------------------------------------------------
 
-    /** @return array{package: string, target: string, sha: string, profileBlob: string, files: list<array{path: string, blob: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} */
+    /** @return array{package: string, target: string, sha: string, tree: string, profileBlob: string, files: list<array{path: string, blob: string, gitSha256: string, composerSha256: string}>, state: array<array-key, mixed>|null} */
     private static function context(): array
     {
         $files = [];
@@ -222,24 +220,25 @@ final class ReleaseVerificationTest extends TestCase
             $files[] = ['path' => $path, 'blob' => sha1($path), 'gitSha256' => hash('sha256', 'g' . $path), 'composerSha256' => hash('sha256', 'c' . $path)];
         }
 
-        return ['package' => 'maatify/php-persistence', 'target' => Fixture::TARGET, 'sha' => self::SHA, 'profileBlob' => sha1('docs/release/verification-profile.json'), 'files' => $files, 'state' => Fixture::STATE];
+        return ['package' => 'maatify/php-persistence', 'target' => Fixture::TARGET, 'sha' => self::SHA, 'tree' => sha1('tree'), 'profileBlob' => sha1('docs/release/verification-profile.json'), 'files' => $files, 'state' => Fixture::STATE];
     }
 
     /**
      * @param array<string, mixed> $overrides
      * @return string Raw record bytes.
      */
-    private static function record(array $overrides = []): string
+    private static function record(array $overrides = [], string $verdict = 'PASS'): string
     {
         $context = self::context();
         $verdicts = [];
         foreach (releaseSemanticIdentifiers() as $identifier) {
-            $verdicts[$identifier] = ['verdict' => 'PASS', 'location' => 'README.md', 'reason' => 'Reviewed in full from the raw archive bytes.'];
+            $verdicts[$identifier] = ['verdict' => $verdict, 'location' => 'README.md', 'reason' => 'Reviewed in full from the raw archive bytes.'];
         }
         $record = [
             'package' => $context['package'],
             'target' => $context['target'],
             'sha' => $context['sha'],
+            'tree' => $context['tree'],
             'qualificationState' => Fixture::STATE,
             'profile' => ['path' => 'docs/release/verification-profile.json', 'blob' => $context['profileBlob']],
             'files' => $context['files'],
@@ -252,130 +251,122 @@ final class ReleaseVerificationTest extends TestCase
         return json_encode(array_replace($record, $overrides), JSON_THROW_ON_ERROR);
     }
 
-    private static function authority(bool $authenticates = true, bool $authority = true, bool $independent = true): ReleaseReviewAuthority
+    private const NOT_ESTABLISHED = 'authenticity, reviewer authority and independence are not established';
+
+    /** @param list<string> $reasons */
+    private static function mentions(array $reasons, string $fragment): bool
     {
-        return new class ($authenticates, $authority, $independent) implements ReleaseReviewAuthority {
-            public function __construct(private readonly bool $authenticates, private readonly bool $authority, private readonly bool $independent) {}
-
-            public function authenticates(string $recordBytes): bool
-            {
-                return $this->authenticates;
-            }
-
-            public function holdsAuthority(string $reviewer, string $package, string $target): bool
-            {
-                return $this->authority;
-            }
-
-            public function isIndependent(string $reviewer, string $sha, string $target): bool
-            {
-                return $this->independent;
-            }
-        };
+        return str_contains(implode(' | ', $reasons), $fragment);
     }
 
-    public function testExactlyOneValidAuthenticatedRecordWithTheRetainedHashPasses(): void
+    public function testAFullyBoundPassRecordIsStillNotQualifiedBecauseNoAuthorityMechanismIsDeclared(): void
     {
         $record = self::record();
 
-        $result = releaseVerifySemantic(self::context(), [$record], hash('sha256', $record), self::authority());
+        $result = releaseAssessRecords(self::context(), [$record]);
 
-        self::assertSame('PASS', $result['status'], implode(' | ', $result['reasons']));
-        self::assertSame(hash('sha256', $record), $result['acceptedRecordSha256']);
+        self::assertSame('NOT QUALIFIED', $result['status']);
+        self::assertCount(1, $result['reasons'], 'No binding problem: only the missing mechanism remains.');
+        self::assertTrue(self::mentions($result['reasons'], self::NOT_ESTABLISHED));
+        self::assertNull($result['acceptedRecordSha256'], 'Nothing is accepted.');
     }
 
-    /** @return iterable<string, array{string, array<string, mixed>}> */
-    public static function invalidRecords(): iterable
+    public function testTheRecordHashIsComputedFromTheActualBytesThatWereRetrieved(): void
+    {
+        $record = self::record();
+
+        self::assertSame(hash('sha256', $record), releaseAssessRecords(self::context(), [$record])['recordSha256']);
+        self::assertNotSame(hash('sha256', $record), releaseAssessRecords(self::context(), [$record . "\n"])['recordSha256'], 'A whitespace change is a different record.');
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function bindingFailures(): iterable
     {
         $wrongFiles = self::context()['files'];
         $wrongFiles[0]['composerSha256'] = str_repeat('0', 64);
-        $partialFiles = array_slice(self::context()['files'], 0, 1);
-        $failVerdicts = [];
+        $unlocated = [];
+        $partial = [];
         foreach (releaseSemanticIdentifiers() as $identifier) {
-            $failVerdicts[$identifier] = ['verdict' => 'PASS', 'location' => 'README.md', 'reason' => 'ok'];
+            $unlocated[$identifier] = ['verdict' => 'PASS', 'location' => '', 'reason' => 'ok'];
+            $partial[$identifier] = ['verdict' => 'PASS', 'location' => 'README.md', 'reason' => 'ok'];
         }
-        $failVerdicts['RP-TIME-SCOPE']['verdict'] = 'FAIL';
-        $missingVerdict = $failVerdicts;
-        $missingVerdict['RP-TIME-SCOPE']['verdict'] = 'PASS';
-        unset($missingVerdict['RP-NO-FALSE-PUB']);
-        $unlocated = $failVerdicts;
-        $unlocated['RP-TIME-SCOPE'] = ['verdict' => 'PASS', 'location' => '', 'reason' => 'ok'];
+        unset($partial['RP-NO-FALSE-PUB']);
 
-        yield 'a record for another SHA' => ['sha', ['sha' => str_repeat('2', 40)]];
-        yield 'a record for another target' => ['target', ['target' => '1.1.1']];
-        yield 'a mismatched archive hash' => ['hash', ['files' => $wrongFiles]];
-        yield 'a record covering only a part of the review files' => ['partial', ['files' => $partialFiles]];
-        yield 'a profile blob that differs' => ['profile', ['profile' => ['path' => 'docs/release/verification-profile.json', 'blob' => sha1('other')]]];
-        yield 'published versions that differ from the independent state' => ['state', ['qualificationState' => ['lifecycle' => 'release-target', 'publishedVersions' => [], 'supportedLines' => [['line' => '1.x', 'evidence' => 'published-support-policy']]]]];
-        yield 'supported lines that differ from the independent state' => ['lines', ['qualificationState' => ['lifecycle' => 'release-target', 'publishedVersions' => [['version' => '1.0.0', 'evidence' => 'packagist-and-github-release']], 'supportedLines' => []]]];
-        yield 'a FAIL verdict' => ['verdict', ['verdicts' => $failVerdicts]];
-        yield 'a missing verdict' => ['missing-verdict', ['verdicts' => $missingVerdict]];
-        yield 'a verdict without a location' => ['location', ['verdicts' => $unlocated]];
-        yield 'a method other than raw archive bytes' => ['method', ['method' => 'rendered']];
-        yield 'a missing reviewer identity' => ['reviewer', ['reviewer' => []]];
-        yield 'a missing time of review' => ['time', ['reviewedAt' => 'yesterday']];
+        yield 'another tree' => [['tree' => sha1('other')], 'the tree does not match'];
+        yield 'a mismatched archive hash' => [['files' => $wrongFiles], 'a blob or an archive hash differs'];
+        yield 'files covering only a part of the review set' => [['files' => array_slice(self::context()['files'], 0, 1)], 'does not cover exactly the files'];
+        yield 'a profile blob that differs' => [['profile' => ['path' => 'docs/release/verification-profile.json', 'blob' => sha1('other')]], 'the profile path or blob'];
+        yield 'published versions that differ from the independent state' => [['qualificationState' => ['lifecycle' => 'release-target', 'publishedVersions' => [], 'supportedLines' => [['line' => '1.x', 'evidence' => 'published-support-policy']]]], 'qualification state differs'];
+        yield 'supported lines that differ from the independent state' => [['qualificationState' => ['lifecycle' => 'release-target', 'publishedVersions' => [['version' => '1.0.0', 'evidence' => 'packagist-and-github-release']], 'supportedLines' => []]], 'qualification state differs'];
+        yield 'a missing verdict' => [['verdicts' => $partial], 'exactly one verdict'];
+        yield 'a verdict without a location' => [['verdicts' => $unlocated], 'missing a verdict, location or reason'];
+        yield 'a method other than raw archive bytes' => [['method' => 'rendered'], 'review method'];
+        yield 'a missing reviewer identity' => [['reviewer' => []], 'reviewer identity'];
+        yield 'a missing time of review' => [['reviewedAt' => 'yesterday'], 'time of review'];
     }
 
     /** @param array<string, mixed> $overrides */
-    #[DataProvider('invalidRecords')]
-    public function testAnInvalidRecordIsNotQualified(string $why, array $overrides): void
+    #[DataProvider('bindingFailures')]
+    public function testARecordThatIsNotBoundToTheCandidateIsNotQualified(array $overrides, string $problem): void
     {
-        $record = self::record($overrides);
+        $result = releaseAssessRecords(self::context(), [self::record($overrides)]);
 
-        $result = releaseVerifySemantic(self::context(), [$record], hash('sha256', $record), self::authority());
-
-        self::assertSame('NOT QUALIFIED', $result['status'], $why);
-        self::assertNull($result['acceptedRecordSha256']);
-    }
-
-    public function testAnUnauthenticatedUnauthorizedOrDependentRecordIsNotQualified(): void
-    {
-        $record = self::record();
-        foreach ([self::authority(authenticates: false), self::authority(authority: false), self::authority(independent: false), new ReleaseUndeclaredAuthority()] as $authority) {
-            self::assertSame('NOT QUALIFIED', releaseVerifySemantic(self::context(), [$record], hash('sha256', $record), $authority)['status']);
-        }
-    }
-
-    public function testAMissingInvalidOrUnboundRecordSetIsNotQualified(): void
-    {
-        $record = self::record();
-
-        self::assertSame('NOT QUALIFIED', releaseVerifySemantic(self::context(), [], null, self::authority())['status'], 'No record.');
-        self::assertSame('NOT QUALIFIED', releaseVerifySemantic(self::context(), ['{'], hash('sha256', '{'), self::authority())['status'], 'A record that is not JSON.');
-        self::assertSame('NOT QUALIFIED', releaseVerifySemantic(self::context(), [$record], null, self::authority())['status'], 'No retained hash.');
-        self::assertSame('NOT QUALIFIED', releaseVerifySemantic(self::context(), [$record], hash('sha256', 'other bytes'), self::authority())['status'], 'Retrieved bytes differ from the retained hash.');
-    }
-
-    public function testMoreThanOneValidRecordIsNotQualifiedButAnInvalidatedOneIsOnlyHistory(): void
-    {
-        $first = self::record();
-        $second = self::record(['reviewedAt' => '2026-12-02T11:00:00Z']);
-        $invalid = self::record(['sha' => str_repeat('2', 40)]);
-
-        $two = releaseVerifySemantic(self::context(), [$first, $second], hash('sha256', $first), self::authority());
-        $withHistory = releaseVerifySemantic(self::context(), [$invalid, $first], hash('sha256', $first), self::authority());
-
-        self::assertSame('NOT QUALIFIED', $two['status'], 'Non-substitution: exactly one valid record.');
-        self::assertSame('PASS', $withHistory['status'], 'A record for another SHA is kept as history and is not counted.');
+        self::assertSame('NOT QUALIFIED', $result['status']);
+        self::assertTrue(self::mentions($result['reasons'], $problem), implode(' | ', $result['reasons']));
     }
 
     public function testNoIndependentQualificationStateMeansNotQualified(): void
     {
         $context = self::context();
         $context['state'] = null;
-        $record = self::record();
 
-        self::assertSame('NOT QUALIFIED', releaseVerifySemantic($context, [$record], hash('sha256', $record), self::authority())['status']);
+        $result = releaseAssessRecords($context, [self::record()]);
+
+        self::assertTrue(self::mentions($result['reasons'], 'no independently established qualification state'));
     }
 
-    public function testTheProductionCommandBindsNoAuthorityAndCannotAcceptARecord(): void
+    public function testAValidlyBoundRecordThatCarriesFailKeepsItsFailVerdict(): void
     {
-        $record = self::record();
-
-        $result = releaseVerifySemantic(self::context(), [$record], hash('sha256', $record), new ReleaseUndeclaredAuthority());
+        $result = releaseAssessRecords(self::context(), [self::record([], 'FAIL')]);
 
         self::assertSame('NOT QUALIFIED', $result['status']);
-        self::assertStringContainsString('authentication', implode(' ', $result['reasons']));
+        self::assertTrue(self::mentions($result['reasons'], 'RP-TIME-SCOPE is FAIL'));
+        self::assertFalse(self::mentions($result['reasons'], 'does not match'), 'The record is bound correctly; only its verdict fails.');
+    }
+
+    public function testAFailRecordIsNeverReplacedByAnotherRecordsPass(): void
+    {
+        $fail = self::record([], 'FAIL');
+        $pass = self::record(['reviewedAt' => '2026-12-02T11:00:00Z']);
+
+        foreach ([[$fail, $pass], [$pass, $fail]] as $records) {
+            $result = releaseAssessRecords(self::context(), $records);
+
+            self::assertSame('NOT QUALIFIED', $result['status']);
+            self::assertTrue(self::mentions($result['reasons'], 'more than one record claims'));
+            self::assertNull($result['recordSha256'], 'No record is chosen among several.');
+        }
+    }
+
+    public function testNoRecordAnUnreadableRecordOrAnotherAttemptsRecordNeverMakesQualification(): void
+    {
+        $pass = self::record();
+        $other = self::record(['sha' => str_repeat('2', 40)]);
+        $another = self::record(['target' => '1.1.1']);
+
+        self::assertTrue(self::mentions(releaseAssessRecords(self::context(), [])['reasons'], 'no record claims'));
+        self::assertTrue(self::mentions(releaseAssessRecords(self::context(), [$other, $another])['reasons'], 'no record claims'), 'Records for another SHA or target are history.');
+        self::assertTrue(self::mentions(releaseAssessRecords(self::context(), [$pass, '{'])['reasons'], 'ambiguous'), 'An unreadable record beside a valid one is ambiguity.');
+        self::assertTrue(self::mentions(releaseAssessRecords(self::context(), ['[1]'])['reasons'], 'ambiguous'));
+        $withHistory = releaseAssessRecords(self::context(), [$other, $pass]);
+        self::assertSame(hash('sha256', $pass), $withHistory['recordSha256'], 'History of another attempt is ignored, not counted.');
+    }
+
+    public function testRecordAssessmentNeverReturnsPass(): void
+    {
+        foreach ([[], [self::record()], [self::record(), self::record()], [self::record([], 'FAIL')]] as $records) {
+            self::assertSame('NOT QUALIFIED', releaseAssessRecords(self::context(), $records)['status']);
+        }
     }
 
     // -- the gate decision -----------------------------------------------------------------------------------------

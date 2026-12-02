@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Maatify\PhpPersistence\Tooling\ReleaseObligationFailure;
-use Maatify\PhpPersistence\Tooling\ReleaseUndeclaredAuthority;
 
 require_once __DIR__ . '/integration-support.php';
 require_once __DIR__ . '/release-verification.php';
@@ -190,14 +189,13 @@ if (!is_string($scriptFilename) || realpath($scriptFilename) !== __FILE__) {
     return;
 }
 
-const RELEASE_USAGE = 'Usage: composer release:verify -- --target=<exact SemVer> --sha=<full commit SHA> [--qualification-state=<file>] [--accepted-record-sha256=<hash>] [--review-record=<file>]...';
+const RELEASE_USAGE = 'Usage: composer release:verify -- --target=<exact SemVer> --sha=<full commit SHA> [--qualification-state=<file>] [--record-source=<directory of records>]';
 
 $root = dirname(__DIR__);
 $target = null;
 $sha = null;
 $statePath = null;
-$retainedHash = null;
-$recordPaths = [];
+$recordSource = null;
 foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [], 1) as $argument) {
     if (!is_string($argument)) {
         fail(EXIT_USAGE, RELEASE_USAGE);
@@ -208,10 +206,8 @@ foreach (array_slice(is_array($_SERVER['argv'] ?? null) ? $_SERVER['argv'] : [],
         $sha = $m[1];
     } elseif (preg_match('/\A--qualification-state=(.+)\z/Ds', $argument, $m) === 1 && $statePath === null) {
         $statePath = $m[1];
-    } elseif (preg_match('/\A--accepted-record-sha256=([0-9a-f]{64})\z/D', $argument, $m) === 1 && $retainedHash === null) {
-        $retainedHash = $m[1];
-    } elseif (preg_match('/\A--review-record=(.+)\z/Ds', $argument, $m) === 1) {
-        $recordPaths[] = $m[1];
+    } elseif (preg_match('/\A--record-source=(.+)\z/Ds', $argument, $m) === 1 && $recordSource === null) {
+        $recordSource = $m[1];
     } else {
         fail(EXIT_USAGE, RELEASE_USAGE);
     }
@@ -327,15 +323,28 @@ try {
             'package' => RELEASE_PACKAGE,
             'target' => $target,
             'sha' => $sha,
+            'tree' => $tree,
             'profileBlob' => releaseCommand(['git', 'rev-parse', $sha . ':' . RELEASE_PROFILE_PATH], $source),
             'files' => $reviewed,
             'state' => $state,
         ];
     }
-    $records = array_map(static fn(string $path): string => releaseFile($path), $recordPaths);
+    // Every file of the declared source is a record: the caller does not select which ones count.
+    $records = [];
+    if ($recordSource !== null) {
+        $names = scandir($recordSource);
+        if ($names === false) {
+            throw new RuntimeException('Cannot read the record source');
+        }
+        foreach ($names as $name) {
+            if ($name !== '.' && $name !== '..') {
+                $records[] = releaseFile($recordSource . '/' . $name);
+            }
+        }
+    }
     $semantic = $recordContext === null
-        ? ['status' => 'NOT QUALIFIED', 'reasons' => ['semantic review is not reached while a mechanical component fails'], 'acceptedRecordSha256' => null]
-        : releaseVerifySemantic($recordContext, $records, $retainedHash, new ReleaseUndeclaredAuthority());
+        ? ['status' => 'NOT QUALIFIED', 'reasons' => ['semantic review is not reached while a mechanical component fails'], 'recordSha256' => null, 'acceptedRecordSha256' => null]
+        : releaseAssessRecords($recordContext, $records);
 
     $decision = releaseDecide($mechanical, $semantic, []);
     foreach ($mechanical as $identifier => $result) {
@@ -350,6 +359,7 @@ try {
         'archives' => $archiveHashes,
         'files' => $fileHashes,
         'profileBlob' => $recordContext['profileBlob'] ?? null,
+        'recordSha256' => $semantic['recordSha256'],
         'acceptedRecordSha256' => $semantic['acceptedRecordSha256'],
         'central' => $decision['central'],
         'localPolicy' => $decision['local'],

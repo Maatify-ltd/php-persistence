@@ -66,8 +66,6 @@ final class PublishedArtifactEvidenceTest extends TestCase
                 'scripts/Tooling/IntegrationResidueShadow.php',
                 'scripts/Tooling/OrchestrationBudget.php',
                 'scripts/Tooling/ReleaseObligationFailure.php',
-                'scripts/Tooling/ReleaseReviewAuthority.php',
-                'scripts/Tooling/ReleaseUndeclaredAuthority.php',
             ];
             $fixtureContents = StableReleasePresentationFixture::DOCUMENTS + [
                 'src/Fixture.php' => "<?php\n",
