@@ -139,7 +139,7 @@ Table and column identifiers passed to `ScopedOrderingConfig` and sort-key ident
 
 ## Examples
 
-Runnable [examples](examples/) cover Transaction, Pagination and Ordering on a real MySQL/MariaDB connection. The [opt-in Snapshot example](examples/pagination_snapshot_usage.php) shows a single page with Host-owned connection settlement. See the [C1 contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#531-optional-c1-snapshot-pagination) for eligibility and usage. The [Host Snapshot B example](examples/pagination_host_snapshot_usage.php) requires an application-owned PDO and page-plan catalog.
+Runnable [examples](examples/) cover Transaction, Pagination and Ordering on a real MySQL/MariaDB connection. The [opt-in Snapshot example](examples/pagination_snapshot_usage.php) shows a single page with Host-owned connection settlement. See the [C1 contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#531-optional-c1-snapshot-pagination) for eligibility and usage. The [Host Snapshot B example](examples/pagination_host_snapshot_usage.php) requires an application-owned PDO and page-plan catalog. The links point to the current source checkout. The installed `1.1.0` package and the `v1.1.0` tag hold the examples as released, without `ordering_protected_usage.php` and with older versions of several others; see the [Usage Guide](docs/guides/USAGE_GUIDE.md#published-110-examples-and-the-source-checkout).
 
 ## Documentation
 

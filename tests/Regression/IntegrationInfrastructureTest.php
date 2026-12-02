@@ -356,9 +356,16 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringContainsString('"release:verify": "@php scripts/release-artifact.php"', self::read('composer.json'));
 
         $guide = self::read('docs/guides/RELEASE_ARTIFACT_VERIFICATION.md');
-        foreach (['--checkout=published-1.1.0 --ref=refs/tags/v1.1.0 --sha="$QUALIFIED_SHA"', '--checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$QUALIFIED_SHA"', '--checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$QUALIFIED_SHA"'] as $localInvocation) {
-            self::assertStringContainsString('bash scripts/historical-release-guard.sh ' . $localInvocation, $guide, 'the documented local command uses the same guard');
+        $documented = [
+            ['published-1.1.0', 'v1.1.0', '1.1.0', '41bf988a10af522168de18a835947309b03b8376'],
+            ['published-1.0.0', 'v1.0.0', '1.0.0', 'c6aeab8863aa34a43387d0698c42e50841cfa263'],
+            ['published-rc2', 'v1.0.0-rc.2', '1.0.0-rc.2', '71dc61548e48fd053376db69149a00bc87069b70'],
+        ];
+        foreach ($documented as [$path, $tag, $target, $sha]) {
+            $localInvocation = "--checkout=$path --ref=refs/tags/$tag --sha=$sha \\\n  -- composer release:verify -- --target=$target --sha=$sha\n";
+            self::assertStringContainsString('bash scripts/historical-release-guard.sh ' . $localInvocation, $guide, 'the documented local command uses the same guard with a pinned SHA');
         }
+        self::assertStringNotContainsString('QUALIFIED_SHA', $guide, 'a documented command must not depend on a variable that another example reassigns');
         self::assertStringNotContainsString('test "$(git rev-parse HEAD)" = "$QUALIFIED_SHA"', $guide, 'a HEAD-only check is not the documented guard');
     }
 

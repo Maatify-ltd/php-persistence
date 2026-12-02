@@ -48,12 +48,14 @@ function php_persistence_example_read_orders(PDO $pdo, string $quotedTable, int 
 }
 
 $pdo = php_persistence_example_connect();
+// Fixture setup and cleanup use their own connection, so the example's connection is never used to clean up.
+$fixture = php_persistence_example_connect();
 $table = php_persistence_example_table_name('shipping_rates');
 $quotedTable = '`' . $table . '`';
 $quotedMethods = '`' . php_persistence_example_table_name('shipping_methods') . '`';
 
 php_persistence_example_assert(
-    $pdo->exec(
+    $fixture->exec(
         "CREATE TABLE {$quotedTable} ("
             . 'id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, '
             . 'method_id INT UNSIGNED NOT NULL, '
@@ -64,6 +66,7 @@ php_persistence_example_assert(
 );
 
 $methodsCreated = false;
+$exampleFailure = null;
 try {
     php_persistence_example_assert(
         $pdo->exec("CREATE TABLE {$quotedMethods} (id INT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB") !== false,
@@ -156,14 +159,17 @@ try {
     // connection. When a caller transaction is active, the move participates
     // in it and the caller alone decides its final outcome.
     php_persistence_example_assert($pdo->beginTransaction(), 'failed to begin the caller-owned transaction');
+    $primary = null;
     try {
         $participatingMove = $manager->moveWithinScope($pdo, $config, scopeValue: 7, id: 1, newOrder: 1);
         php_persistence_example_assert($participatingMove === true, 'expected the participating move to succeed');
         php_persistence_example_assert($pdo->inTransaction(), 'the participating move ended the caller transaction');
+    } catch (Throwable $failure) {
+        $primary = $failure;
+
+        throw $failure;
     } finally {
-        if ($pdo->inTransaction()) {
-            php_persistence_example_assert($pdo->rollBack(), 'failed to roll back the caller-owned transaction');
-        }
+        php_persistence_example_end_host_transaction($pdo, $primary);
     }
 
     $ordersAfterCallerRollback = php_persistence_example_read_orders($pdo, $quotedTable, 7);
@@ -178,25 +184,35 @@ try {
     php_persistence_example_assert($firstPosition === 1, 'expected position 1 for the first shipping rate');
 
     php_persistence_example_assert($pdo->beginTransaction(), 'failed to begin the caller-owned append transaction');
+    $primary = null;
     try {
         $secondPosition = $append(8, 6);
         php_persistence_example_assert($secondPosition === 2, 'expected position 2 for the second shipping rate');
         php_persistence_example_assert($pdo->inTransaction(), 'the append ended the caller transaction');
         php_persistence_example_assert($pdo->commit(), 'failed to commit the second shipping rate');
+    } catch (Throwable $failure) {
+        $primary = $failure;
+
+        throw $failure;
     } finally {
-        if ($pdo->inTransaction()) {
-            php_persistence_example_assert($pdo->rollBack(), 'failed to roll back the caller-owned append transaction');
-        }
+        php_persistence_example_end_host_transaction($pdo, $primary);
     }
 
     $newScopeOrders = array_values(php_persistence_example_read_orders($pdo, $quotedTable, 8));
     php_persistence_example_assert($newScopeOrders === [1, 2], 'expected both committed positions in the new scope');
     echo "Result   -> appended method_id = 8's first two rates at positions 1 and 2\n";
+} catch (Throwable $caught) {
+    $exampleFailure = $caught;
+
+    throw $caught;
 } finally {
-    if (!$pdo->inTransaction()) {
-        php_persistence_example_assert($pdo->exec("DROP TABLE IF EXISTS {$quotedTable}") !== false, 'failed to drop the ordering fixture table');
+    // A failure never replaces the first one. The Host ends its own open transaction before the fixture connection drops the tables.
+    try {
+        php_persistence_example_end_host_transaction($pdo, $exampleFailure);
+    } finally {
+        php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedTable}"), $exampleFailure);
         if ($methodsCreated) {
-            php_persistence_example_assert($pdo->exec("DROP TABLE IF EXISTS {$quotedMethods}") !== false, 'failed to drop the shipping-method fixture table');
+            php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedMethods}"), $exampleFailure);
         }
     }
 }

@@ -54,24 +54,19 @@ $work = static fn(int $id, int $limit): Closure
         return php_persistence_example_to_int($rows[0]['v']) <= $limit ? Decision::apply(false) : Decision::discard();
     };
 
-/**
- * Takes the checkout back or discards it from its own receipt. A failure here never replaces the first failure:
- * with one in flight it is reported to STDERR, and without one it is the failure.
- */
+/** Takes the checkout back or discards it from its own receipt; see php_persistence_example_dispose(). */
 $dispose = static function (Checkout $checkout, ?Throwable $primary): void {
-    try {
-        if ($checkout->settlement()->disposition === Disposition::Reusable) {
+    php_persistence_example_dispose(
+        $checkout->settlement()->disposition,
+        $primary,
+        static function () use ($checkout): void {
             $pdo = $checkout->returnForHost();
             php_persistence_example_assert(!$pdo->inTransaction(), 'Expected a finished connection.');
-        } else {
+        },
+        static function () use ($checkout): void {
             $checkout->discardForHost();
-        }
-    } catch (Throwable $disposalFailure) {
-        if ($primary === null) {
-            throw $disposalFailure;
-        }
-        fwrite(STDERR, 'Secondary failure (disposal): ' . $disposalFailure->getMessage() . "\n");
-    }
+        },
+    );
 };
 
 $failure = null;

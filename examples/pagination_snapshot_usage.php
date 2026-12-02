@@ -90,13 +90,7 @@ try {
 
     throw $caught;
 } finally {
-    try {
-        $writer->exec("DROP TABLE IF EXISTS `{$table}`");
-    } catch (Throwable $cleanupFailure) {
-        if ($exampleFailure === null) {
-            throw $cleanupFailure;
-        }
-    }
+    php_persistence_example_drop_fixture(static fn(): int|false => $writer->exec("DROP TABLE IF EXISTS `{$table}`"), $exampleFailure);
 }
 
 echo "C1 SNAPSHOT PAGINATION OK\n";

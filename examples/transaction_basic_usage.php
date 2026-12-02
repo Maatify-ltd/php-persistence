@@ -25,14 +25,17 @@ use Maatify\PhpPersistence\Transaction\Repository\PdoSavepointTransactionRunner;
 use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionRunner;
 
 $pdo = php_persistence_example_connect();
+// Fixture setup and cleanup use their own connection, so the example's connection is never used to clean up.
+$fixture = php_persistence_example_connect();
 $table = php_persistence_example_table_name('invoices');
 $quotedTable = '`' . $table . '`';
 
 php_persistence_example_assert(
-    $pdo->exec("CREATE TABLE {$quotedTable} (id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, total_cents INT NOT NULL) ENGINE=InnoDB") !== false,
+    $fixture->exec("CREATE TABLE {$quotedTable} (id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, total_cents INT NOT NULL) ENGINE=InnoDB") !== false,
     'failed to create the invoice fixture table',
 );
 
+$exampleFailure = null;
 try {
     // Input: no active transaction on $pdo yet, so the runner will own one.
     $runner = new PdoTransactionRunner($pdo);
@@ -147,11 +150,16 @@ try {
 
     php_persistence_example_assert($rejected, 'an out-of-range deadlock retry limit was accepted');
     echo "Boundary -> maxDeadlockRetries: 4 was rejected with InvalidTransactionConfigurationException\n";
+} catch (Throwable $caught) {
+    $exampleFailure = $caught;
+
+    throw $caught;
 } finally {
-    if ($pdo->inTransaction() && !$pdo->rollBack()) {
-        throw new RuntimeException('Could not roll back the fixture transaction before dropping its table');
-    }
-    php_persistence_example_assert($pdo->exec("DROP TABLE IF EXISTS {$quotedTable}") !== false, 'failed to drop the invoice fixture table');
+    // No SQL is sent on the example's connection to clean up: it may hold a transaction whose state is not confirmed.
+    // Dropping every alias closes it, the server ends its session, and the fixture connection drops the table.
+    // A cleanup failure never replaces the first failure.
+    unset($runner, $insert, $countStatement, $pdo);
+    php_persistence_example_drop_fixture(static fn(): int|false => $fixture->exec("DROP TABLE IF EXISTS {$quotedTable}"), $exampleFailure);
 }
 
 echo "OK\n";

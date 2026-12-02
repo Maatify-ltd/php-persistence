@@ -106,7 +106,9 @@ function php_persistence_example_identity_expected_failure(?Settlement $receipt,
 function php_persistence_example_identity_cleanup(Closure $drop, ?Throwable $inFlight): void
 {
     try {
-        $drop();
+        if ($drop() === false) {
+            throw new RuntimeException('The fixture cleanup was not acknowledged.');
+        }
     } catch (Throwable $cleanup) {
         if ($inFlight === null) {
             throw $cleanup;
@@ -237,7 +239,8 @@ try {
     echo "Professional -> a composite identity with explicit Owned and JoinHost proven on the full key, and a mismatch refused with no fallback\n";
 
     // ---- Edge identities: binary bytes and an unsigned BIGINT above PHP_INT_MAX -------------------------------------
-    $binaryTokens = ["\x00\x01A", "\x00\x01A\x00", "\xff\xfe"];
+    // The mutated identity holds a NUL byte and bytes that are not valid text. Its neighbour differs only by a trailing NUL.
+    $binaryTokens = ["\x00\xff\x01A", "\x00\xff\x01A\x00", "\xff\xfe"];
     $insertBinary = php_persistence_example_require_statement($observer->prepare("INSERT INTO $binaries (token, label) VALUES (?, 'new')"), 'Cannot prepare the binary fixture');
     foreach ($binaryTokens as $token) {
         $insertBinary->bindValue(1, $token, PDO::PARAM_LOB);
@@ -257,12 +260,20 @@ try {
     $binaryAttempt = new Attempt();
     php_persistence_example_assert($binaryAttempt->runByIdentity($pdo, $binaryPlan, $binaryTokens[0], ['label' => 'matched']), 'The binary identity must match');
     php_persistence_example_assert(
+        php_persistence_example_identity_next($binaryAttempt) === 'idle-confirmed' && $binaryAttempt->settlement()?->operationOutcome === Effect::Committed,
+        'The receipt must confirm an idle session and a committed change before any other SQL on this PDO',
+    );
+    php_persistence_example_assert(
         $binaryLabel($binaryTokens[0]) === 'matched' && $binaryLabel($binaryTokens[1]) === 'new' && $binaryLabel($binaryTokens[2]) === 'new',
-        'Only the exact bytes changed: the same bytes plus a trailing NUL and an unrelated key are untouched',
+        'Only the exact bytes changed: the same bytes plus a trailing NUL and an unrelated non-text key are untouched',
     );
     $widePlan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $wide, keyColumns: ['id' => Domain::integer(0, '18446744073709551615')], writableColumns: ['label']);
     $wideAttempt = new Attempt();
     php_persistence_example_assert($wideAttempt->runByIdentity($pdo, $widePlan, '18446744073709551615', ['label' => 'changed']), 'The unsigned identity must match');
+    php_persistence_example_assert(
+        php_persistence_example_identity_next($wideAttempt) === 'idle-confirmed' && $wideAttempt->settlement()?->operationOutcome === Effect::Committed,
+        'The receipt must confirm an idle session and a committed change before any other SQL on this PDO',
+    );
     $wideRead = php_persistence_example_require_statement($observer->query("SELECT id, label FROM $wide ORDER BY id"), 'Missing wide rows');
     $wideRows = $wideRead->fetchAll(PDO::FETCH_NUM);
     $wideRead->closeCursor();

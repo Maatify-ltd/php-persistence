@@ -6,8 +6,8 @@ declare(strict_types=1);
  * Protected UNIQUE-safe ordering (B1) on the Host's own protected checkout.
  *
  * Basic: a global list. Professional: a scoped list (playlists and their items) with an authorization read on the
- * locked parent, an exact affected-row DELETE, a second scope that stays untouched, and the Host's own disposal of the
- * checkout. The library never retires a connection for you: the Host reads the receipt and either takes the PDO back
+ * locked parent, an exact affected-row DELETE, a second scope that belongs to another owner and stays untouched, and the
+ * Host's own disposal of the checkout. The library never retires a connection for you: the Host reads the receipt and either takes the PDO back
  * or discards it, and a failure in that disposal never replaces the first failure.
  *
  * Run standalone: php examples/ordering_unique_usage.php
@@ -19,6 +19,9 @@ use Maatify\PhpPersistence\Ordering\Config\UniqueOrderingConfig;
 use Maatify\PhpPersistence\Ordering\Repository\ProtectedScopedOrderingManager;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandCatalog;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandPlan;
+use Maatify\PhpPersistence\Transaction\DTO\ProtectedTransactionSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum;
+use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionReasonEnum;
 use Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout;
 
 require __DIR__ . '/../vendor/autoload.php';
@@ -39,48 +42,6 @@ function b1_example_fingerprint(PDO $pdo, string $table): string
     }
 
     return hash('sha256', $structural);
-}
-
-/**
- * Runs the Host's work in one protected transaction and disposes of the checkout from its own receipt.
- * The first failure is rethrown unchanged. A failed rollback or a failed handoff while it is in flight is reported
- * as a separate secondary failure; without a first failure a failed handoff is the failure. A checkout with no
- * confirmed end, or whose receipt requires discard, is discarded: it is never returned and never given more SQL.
- *
- * @param Closure(PdoProtectedTransactionCheckout): void $work
- */
-function b1_example_in_checkout(PdoProtectedTransactionCheckout $checkout, Closure $work): void
-{
-    $primary = null;
-    try {
-        $checkout->begin();
-        $work($checkout);
-        $checkout->commit();
-    } catch (Throwable $failure) {
-        $primary = $failure;
-        if ($checkout->settlement() === null) {
-            try {
-                $checkout->rollBack();
-            } catch (Throwable $rollbackFailure) {
-                fwrite(STDERR, 'Secondary failure (rollback): ' . $rollbackFailure->getMessage() . "\n");
-            }
-        }
-
-        throw $failure;
-    } finally {
-        try {
-            if (php_persistence_example_checkout_action($checkout->settlement()?->disposition, $primary !== null) === 'discard') {
-                $checkout->discardForHost();
-            } else {
-                $checkout->returnForHost();
-            }
-        } catch (Throwable $disposalFailure) {
-            if ($primary === null) {
-                throw $disposalFailure;
-            }
-            fwrite(STDERR, 'Secondary failure (disposal): ' . $disposalFailure->getMessage() . "\n");
-        }
-    }
 }
 
 /** @return array<int, int> id => pos, ordered by position. */
@@ -145,9 +106,9 @@ try {
         ),
     ]);
     echo "Input -> a global UNIQUE list; append items 1 to 3, move item 3 to the front and delete item 1\n";
-    b1_example_in_checkout(
+    php_persistence_example_in_checkout(
         PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog),
-        static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $config): void {
+        static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $config): bool {
             foreach ([1, 2, 3] as $id) {
                 $position = $manager->getNextUniquePositionForAppend($checkout, $config, scopeId: null);
                 php_persistence_example_assert($position === $id, 'Unexpected dense append position.');
@@ -155,6 +116,8 @@ try {
             }
             php_persistence_example_assert($manager->moveUniqueWithinScope($checkout, $config, null, 3, 1), 'Expected row 3.');
             php_persistence_example_assert($manager->deleteUniqueWithinScope($checkout, $config, null, 1, 'delete'), 'Expected row 1.');
+
+            return true;
         },
     );
     php_persistence_example_assert(b1_example_positions($setup, $itemsSql, null) === [3 => 1, 2 => 2], 'Unexpected order after compaction.');
@@ -203,50 +166,77 @@ try {
             ['id', 'scope_id', 'position'],
         ),
     ]);
+    // Fixture setup, not actor work: the Host provisioned playlist 2 for its owner (6) with one item at position 1.
+    $setup->exec("INSERT INTO $playlistItemsSql (id, scope_id, pos) VALUES (21, 2, 1)");
     $actorId = 5;
-    echo "Input -> playlist 1 (owner 5) gets items 11 to 13, item 13 moves first and item 11 is removed; playlist 2 gets item 21\n";
-    b1_example_in_checkout(
+    $committed = null;
+    $refused = null;
+    // The authorization locks the parent that is also the ordering anchor; the Host decides on what it reads.
+    $authorize = static function (PdoProtectedTransactionCheckout $checkout, int $playlistId) use ($actorId): void {
+        $rows = $checkout->runRegisteredCommand('playlist.authorize', ['scope_id' => $playlistId]);
+        if (!is_array($rows) || count($rows) !== 1 || php_persistence_example_to_string($rows[0]['owner_id']) !== (string) $actorId) {
+            throw new RuntimeException('Playlist unavailable to this actor.');
+        }
+    };
+    echo "Input -> actor 5 owns playlist 1: items 11 to 13 are appended, item 13 moves first and item 11 is removed\n";
+    php_persistence_example_in_checkout(
         PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $scopedCatalog),
-        static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $scopedConfig, $actorId): void {
-            // The authorization locks the parent that is also the ordering anchor; the Host decides on what it reads.
-            $rows = $checkout->runRegisteredCommand('playlist.authorize', ['scope_id' => 1]);
-            php_persistence_example_assert(is_array($rows) && count($rows) === 1 && php_persistence_example_to_string($rows[0]['owner_id']) === (string) $actorId, 'Playlist unavailable to this actor.');
+        static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $scopedConfig, $authorize): bool {
+            $authorize($checkout, 1);
             foreach ([11, 12, 13] as $itemId) {
                 $position = $manager->getNextUniquePositionForAppend($checkout, $scopedConfig, scopeId: 1);
                 php_persistence_example_assert($checkout->runRegisteredCommand('playlist.insert', ['id' => $itemId, 'scope_id' => 1, 'position' => $position]) === 1, 'Expected a single row insert.');
             }
             php_persistence_example_assert($manager->moveUniqueWithinScope($checkout, $scopedConfig, 1, 13, newOrder: 1), 'Expected item 13 in playlist 1.');
             php_persistence_example_assert($manager->deleteUniqueWithinScope($checkout, $scopedConfig, 1, 11, 'playlist.delete'), 'Expected item 11 in playlist 1.');
-            // Another scope is its own list with its own anchor lock.
-            $position = $manager->getNextUniquePositionForAppend($checkout, $scopedConfig, scopeId: 2);
-            php_persistence_example_assert($checkout->runRegisteredCommand('playlist.insert', ['id' => 21, 'scope_id' => 2, 'position' => $position]) === 1, 'Expected a single row insert.');
+
+            return true;
+        },
+        static function (?ProtectedTransactionSettlementDTO $settled) use (&$committed): void {
+            $committed = $settled;
         },
     );
+    php_persistence_example_assert(
+        $committed?->reason === ProtectedTransactionReasonEnum::Committed && $committed->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        'The commit must be confirmed and the connection reusable.',
+    );
     php_persistence_example_assert(b1_example_positions($setup, $playlistItemsSql, 1) === [13 => 1, 12 => 2], 'Unexpected order of playlist 1.');
-    php_persistence_example_assert(b1_example_positions($setup, $playlistItemsSql, 2) === [21 => 1], 'Playlist 2 must hold only its own item.');
-    echo "Result -> playlist 1 is [13 => 1, 12 => 2] after the move and the compaction, playlist 2 is [21 => 1], both durable after the Host commit\n";
+    php_persistence_example_assert(b1_example_positions($setup, $playlistItemsSql, 2) === [21 => 1], 'Playlist 2 belongs to another owner and must be unchanged.');
+    echo "Result -> playlist 1 is [13 => 1, 12 => 2], durable after the Host commit; playlist 2 is still [21 => 1]\n";
 
-    // Boundary: the Host's authorization decides. An actor that does not own the playlist is refused before any write, the checkout ends
-    // by the Host's own rollback, and the first failure is the one that is thrown.
-    echo "Boundary -> an actor that does not own playlist 1 is refused before any write\n";
-    $refused = null;
+    // Boundary: the same actor is refused on playlist 2 before any mutation. The refusal is the exact exception the Host
+    // raised, the Host rolled back its own transaction, and the receipt confirms it before the connection is reused.
+    echo "Boundary -> actor 5 tries to append to playlist 2, which belongs to owner 6\n";
+    $refusal = null;
     try {
-        b1_example_in_checkout(
+        php_persistence_example_in_checkout(
             PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $scopedCatalog),
-            static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $scopedConfig): void {
-                $rows = $checkout->runRegisteredCommand('playlist.authorize', ['scope_id' => 1]);
-                if (!is_array($rows) || count($rows) !== 1 || php_persistence_example_to_string($rows[0]['owner_id']) !== '99') {
-                    throw new RuntimeException('Playlist unavailable to this actor.');
-                }
-                $manager->getNextUniquePositionForAppend($checkout, $scopedConfig, scopeId: 1);
+            static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $scopedConfig, $authorize): bool {
+                $authorize($checkout, 2);
+                $manager->getNextUniquePositionForAppend($checkout, $scopedConfig, scopeId: 2);
+
+                return true;
+            },
+            static function (?ProtectedTransactionSettlementDTO $settled) use (&$refused): void {
+                $refused = $settled;
             },
         );
-    } catch (RuntimeException $refusal) {
-        $refused = $refusal;
+    } catch (RuntimeException $refusalCaught) {
+        $refusal = $refusalCaught;
     }
-    php_persistence_example_assert($refused instanceof RuntimeException && $refused->getMessage() === 'Playlist unavailable to this actor.', 'The first failure must be the authorization refusal.');
-    php_persistence_example_assert(b1_example_positions($setup, $playlistItemsSql, 1) === [13 => 1, 12 => 2], 'A refused actor must change nothing.');
-    echo "Boundary -> the refusal was thrown unchanged, the Host rolled back its own transaction, and playlist 1 is untouched\n";
+    php_persistence_example_assert(
+        $refusal instanceof RuntimeException && $refusal->getMessage() === 'Playlist unavailable to this actor.' && $refusal->getPrevious() === null,
+        'The first failure must be the Host authorization refusal, unchanged.',
+    );
+    php_persistence_example_assert(
+        $refused?->reason === ProtectedTransactionReasonEnum::RolledBack && $refused->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        'The Host rollback must be confirmed by the receipt.',
+    );
+    php_persistence_example_assert(
+        b1_example_positions($setup, $playlistItemsSql, 1) === [13 => 1, 12 => 2] && b1_example_positions($setup, $playlistItemsSql, 2) === [21 => 1],
+        'A refused actor must change nothing in either playlist.',
+    );
+    echo "Boundary -> the refusal was thrown unchanged, the receipt shows the Host rollback, and both playlists are untouched\n";
 } catch (Throwable $caught) {
     $failure = $caught;
 

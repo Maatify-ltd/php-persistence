@@ -33,7 +33,7 @@ Unit and Regression need no Docker. `composer test` runs Unit, Regression, and I
 
 Run the dependency policy audit after `composer update` generates a current root lock. The same command in Compat checks applicable environment overrides, effective project and global Composer policy, and the secure default Packagist source. It accepts no arguments and audits all packages in that lock, including development dependencies. The legacy abandonment exception in [DEC-016](../decisions/DEC-016-legacy-coexistence-abandonment-audit.md) applies only to the separate coexistence fixture.
 
-On pull requests, Workflow lint, Static checks, Compat, Integration, and Examples smoke use [the default merge checkout](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow). Consumer verification uses the PR head. On pushes to `main`, it verifies the pushed commit, and a manual dispatch uses the dispatched SHA. The historical archive checks for Stable `1.0.0` and RC.2 always use their published tags and independently recorded qualified SHAs, whatever triggered the run. [Release evidence](../guides/RELEASE_ARTIFACT_VERIFICATION.md#release-evidence-handoff) must identify the actual candidate commit in `main`.
+On pull requests, Workflow lint, Static checks, Compat, Integration, and Examples smoke use [the default merge checkout](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#how-the-merge-branch-affects-your-workflow). Consumer verification uses the PR head. On pushes to `main`, it verifies the pushed commit, and a manual dispatch uses the dispatched SHA. The historical archive checks for Stable `1.1.0`, Stable `1.0.0` and RC.2 always use their published tags and independently recorded qualified SHAs, whatever triggered the run; they never use the integration or head checkout. [Release evidence](../guides/RELEASE_ARTIFACT_VERIFICATION.md#release-evidence-handoff) must identify the actual candidate commit in `main`.
 
 ## 2. Integration lifecycle
 
@@ -108,7 +108,7 @@ composer examples:smoke
 PP_DB_CELL=mariadb-11.8.9 composer examples:smoke
 ```
 
-CI requires both `mysql-8.4.13` and `mariadb-11.8.9` smoke jobs on PHP 8.4 and on PHP 8.6. This smoke matrix is separate from the capability Integration matrix below. The [Host Snapshot B example](../../examples/pagination_host_snapshot_usage.php) requires an application-owned source and registered page plan. It runs under the PHP syntax and static-analysis gates, with Host B behavior exercised independently in the installed Consumer Verification Harness.
+CI requires both `mysql-8.4.13` and `mariadb-11.8.9` smoke jobs on PHP 8.4 and on PHP 8.6. This smoke matrix is separate from the capability Integration matrix below. The [Host Snapshot B example](../../examples/pagination_host_snapshot_usage.php) requires an application-owned source and registered page plan, so it is outside the standalone smoke. It runs under the PHP syntax and static-analysis gates, and the Consumer Verification Harness executes that exact file inside a Composer consumer against a real database (`harness/host-snapshot-example.php`), in addition to the Host B behavior in `harness/host-snapshot-api.php`.
 
 On each of PHP 8.4 and 8.6, [Consumer verification](../guides/CONSUMER_VERIFICATION.md) runs two fresh lifecycles per engine on MySQL 8.4.13 and MariaDB 11.8.9, with separate production Composer roots.
 

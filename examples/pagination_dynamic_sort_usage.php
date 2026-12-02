@@ -16,6 +16,7 @@ $pdo = php_persistence_example_connect();
 $table = '`' . php_persistence_example_table_name('dynamic_sort') . '`';
 $pdo->exec("CREATE TABLE {$table} (id INT PRIMARY KEY, status VARCHAR(16) NOT NULL, priority INT NOT NULL) ENGINE=InnoDB");
 
+$exampleFailure = null;
 try {
     $pdo->exec("INSERT INTO {$table} (id, status, priority) VALUES (1, 'open', 20), (2, 'closed', 10), (3, 'open', 20), (4, 'open', 10), (5, 'closed', 20)");
     $config = new PaginationConfig(
@@ -51,6 +52,10 @@ try {
 
     php_persistence_example_assert($observed === [5, 2, 1, 3, 4], 'unexpected dynamic order');
     echo "DYNAMIC SORT OK: status ASC, priority DESC, hidden tie ASC, ids 5,2,1,3,4\n";
+} catch (Throwable $caught) {
+    $exampleFailure = $caught;
+
+    throw $caught;
 } finally {
-    $pdo->exec("DROP TABLE IF EXISTS {$table}");
+    php_persistence_example_drop_fixture(static fn(): int|false => $pdo->exec("DROP TABLE IF EXISTS {$table}"), $exampleFailure);
 }

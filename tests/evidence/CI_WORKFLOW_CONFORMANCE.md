@@ -4,9 +4,11 @@ This review maps the published workflow, its local entry points and the actual
 GitHub execution to the pinned CI Workflow Standard. It gives reviewers the
 inputs needed to independently verify the gate, archive identities and findings.
 
+> **Point-in-time record.** The standard links below point to the reviewed commit, not to the current pin. The current pin is recorded in [STANDARDS_MANIFEST.md](../../docs/php-engineering-standards/STANDARDS_MANIFEST.md). The audit results, counts, findings and verdicts below are unchanged.
+
 - Reviewed implementation: [`cf07db569a43b6afe19d93b25694bb3a5487b183`](https://github.com/Maatify-ltd/php-persistence/commit/cf07db569a43b6afe19d93b25694bb3a5487b183)
   on [#108](https://github.com/Maatify-ltd/php-persistence/pull/108).
-- Pinned standard: [CI Workflow 7.0.0](../../docs/php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md)
+- Pinned standard: [CI Workflow 7.0.0](https://github.com/Maatify-ltd/php-persistence/blob/cf07db569a43b6afe19d93b25694bb3a5487b183/docs/php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md)
   from `c1dbb2da062a35c45638abf2bcb2ae210140eb5d`.
 - [Roadmap and release gates](https://github.com/Maatify-ltd/php-persistence/issues/65)
   and [Batch 6 handoff](https://github.com/Maatify-ltd/php-persistence/issues/65#issuecomment-7234977176).

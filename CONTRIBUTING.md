@@ -24,7 +24,7 @@ A change that would alter the public API, add a new capability, change a documen
 The commands below cover local setup and verification; see [docs/architecture/CI_AND_INTEGRATION.md](docs/architecture/CI_AND_INTEGRATION.md) for the full local/CI parity table.
 
 ```bash
-composer update --prefer-stable --no-progress
+composer update --prefer-stable --no-progress   # ordinary development setup, under the declared platform emulation (config.platform.php 8.4.0)
 composer validate --strict
 composer verify:php-constraint  # Composer solver checks for the declared PHP boundaries
 composer check-platform-reqs
@@ -41,6 +41,15 @@ composer examples:smoke        # needs Docker; runs standalone examples against 
 composer test:consumer         # needs Docker; two fresh external Composer verification runs
 actionlint .github/workflows/*.yml
 ```
+
+The ordinary `composer update` above resolves under `config.platform.php` `8.4.0`, so it is not the CI latest-compatible resolution. To reproduce the CI resolutions, use the repository script in a **disposable checkout or workspace**, because the `latest` mode edits `composer.json` (it unsets `config.platform.php` so that the emulation cannot mask a newer compatible dependency) and must never be committed:
+
+```bash
+bash scripts/resolve-dependencies.sh latest   # effective actual platform
+bash scripts/resolve-dependencies.sh lowest   # declared technical minimum
+```
+
+The committed manifest stays as it is, and no `composer.lock` is tracked. Run the dependency audit after either resolution.
 
 On PHP 8.6, run `php scripts/check-per-cs-3-1.php` for the independent PER-CS 3.1 check. PHP CS Fixer runs on PHP 8.4 and 8.5 under [DEC-028](docs/decisions/DEC-028-php-cs-fixer-host-separation-for-php-86.md).
 

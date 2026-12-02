@@ -20,7 +20,10 @@ declare(strict_types=1);
  */
 use Maatify\PhpPersistence\Transaction\Command\TransactionDecisionCommand;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptConnectionObservationEnum;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOperationOutcomeEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum;
 use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt;
 
 require_once __DIR__ . '/../vendor/autoload.php';
@@ -209,6 +212,18 @@ try {
     $pdo->commit();
     php_persistence_example_assert($count() === 3, 'the Host committed both writes');
 
+    // The ids a connection sees, in order, with the cursor closed. The admin connection sees only what is committed.
+    $ids = static function (PDO $connection) use ($table): array {
+        $rows = $connection->query("SELECT id FROM `{$table}` ORDER BY id");
+        if ($rows === false) {
+            throw new RuntimeException('Could not read the fixture ids.');
+        }
+        $found = array_map(php_persistence_example_to_int(...), $rows->fetchAll(PDO::FETCH_COLUMN));
+        php_persistence_example_assert($rows->closeCursor(), 'the id read must release its cursor');
+
+        return $found;
+    };
+
     // An explicit Apply commits the owned transaction and returns its payload unchanged.
     $apply = new PdoTransactionAttempt();
     $payload = $apply->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
@@ -216,15 +231,18 @@ try {
 
         return TransactionDecisionCommand::apply(['id' => 6]);
     });
-    php_persistence_example_assert($payload === ['id' => 6] && $count() === 4, 'the applied write is committed and the payload passes through');
-    php_persistence_example_assert($apply->settlement()?->operationOutcome === TransactionAttemptOperationOutcomeEnum::Committed, 'committed by Apply');
+    $receipt = $apply->settlement();
+    php_persistence_example_assert(
+        $receipt?->ownership === TransactionAttemptOwnershipEnum::Owned
+            && $receipt->operationOutcome === TransactionAttemptOperationOutcomeEnum::Committed
+            && $receipt->transactionOutcome === TransactionAttemptTransactionOutcomeEnum::Committed
+            && $receipt->connectionObservation === TransactionAttemptConnectionObservationEnum::IdleObserved
+            && $receipt->hostAction === TransactionAttemptHostActionEnum::None,
+        'the receipt confirms an owned commit and an idle session before any further SQL',
+    );
+    php_persistence_example_assert($payload === ['id' => 6] && $ids($admin) === [1, 3, 4, 6], 'the applied row is committed and the payload passes through');
 
-    // A Host-local Discard undoes only the attempt's own work: the Host's earlier work and its transaction stay.
-    $inside = static function () use ($pdo, $table): int {
-        $statement = $pdo->query("SELECT COUNT(*) FROM `{$table}` WHERE id IN (7, 8)");
-
-        return $statement === false ? -1 : php_persistence_example_to_int($statement->fetchColumn());
-    };
+    // A Host-local Discard undoes only the attempt's own work: the Host's earlier row and its transaction stay.
     $pdo->beginTransaction();
     $pdo->exec("INSERT INTO `{$table}` VALUES (7, 70)");
     $local = new PdoTransactionAttempt();
@@ -233,10 +251,20 @@ try {
 
         return TransactionDecisionCommand::discard('rejected by policy');
     });
-    php_persistence_example_assert($localReason === 'rejected by policy', 'the discard payload passes through');
-    php_persistence_example_assert($pdo->inTransaction() && $inside() === 1 && $count() === 4, 'row 7 is still pending for the Host and row 8 is undone');
+    $receipt = $local->settlement();
+    php_persistence_example_assert(
+        $receipt?->ownership === TransactionAttemptOwnershipEnum::HostSavepoint
+            && $receipt->operationOutcome === TransactionAttemptOperationOutcomeEnum::LocalUndone
+            && $receipt->transactionOutcome === TransactionAttemptTransactionOutcomeEnum::NotOwnedPending
+            && $receipt->connectionObservation === TransactionAttemptConnectionObservationEnum::ActiveObserved
+            && $receipt->hostAction === TransactionAttemptHostActionEnum::None,
+        'the receipt confirms a local undo and that the Host transaction continues, before the Host commits',
+    );
+    php_persistence_example_assert($localReason === 'rejected by policy' && $pdo->inTransaction(), 'the discard payload passes through and the Host transaction stays active');
+    php_persistence_example_assert($ids($pdo) === [1, 3, 4, 6, 7], 'inside the Host transaction row 7 survives and row 8 is undone');
+    php_persistence_example_assert($ids($admin) === [1, 3, 4, 6], 'another connection sees neither row before the Host commits');
     $pdo->commit();
-    php_persistence_example_assert($count() === 5, 'the Host committed its own row and not the discarded one');
+    php_persistence_example_assert($ids($admin) === [1, 3, 4, 6, 7], 'the Host committed its own row 7 and not the discarded row 8');
 
     // A failure keeps its identity; a confirmed rollback needs no Host action.
     $duplicate = new PdoTransactionAttempt();
@@ -290,13 +318,7 @@ try {
     if ($host['state'] === 'unresolved') {
         fwrite(STDERR, "The fixture table {$table} is left for the disposable database's lifecycle cleanup.\n");
     } else {
-        try {
-            $admin->exec("DROP TABLE IF EXISTS `{$table}`");
-        } catch (Throwable $dropFailure) {
-            if ($exampleFailure === null) {
-                throw $dropFailure;
-            }
-        }
+        php_persistence_example_drop_fixture(static fn(): int|false => $admin->exec("DROP TABLE IF EXISTS `{$table}`"), $exampleFailure);
     }
 }
 

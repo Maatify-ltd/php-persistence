@@ -4,14 +4,16 @@ This point-in-time audit covers the Testing batch in the standards conformance
 review. It links the audited parent evidence and the focused F108-18 follow-up.
 The package reference owns the public contracts.
 
+> **Point-in-time record.** The standard links below point to the reviewed commit, not to the current pin. The current pin is recorded in [STANDARDS_MANIFEST.md](../../docs/php-engineering-standards/STANDARDS_MANIFEST.md). The audit results, counts, findings and verdicts below are unchanged.
+
 ## Reviewed baseline
 
 - Parent review: [PR #108](https://github.com/Maatify-ltd/php-persistence/pull/108)
   at [`e27c5b472b96a1f1bbe6f3bc33643073c309e13c`](https://github.com/Maatify-ltd/php-persistence/commit/e27c5b472b96a1f1bbe6f3bc33643073c309e13c).
 - Reviewed tree: `39a8e723cdb6bdeeeffc6ca9dffb3a17aefd299f`. The parent PR's
   synthetic merge `9d1a74d4bf2804179ef4ec999fa0fab18cf3b546` has the same tree.
-- Applicable standard: [Testing 3.0.0](../../docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md)
-  at the [adopted pin](../../docs/php-engineering-standards/STANDARDS_MANIFEST.md)
+- Applicable standard: [Testing 3.0.0](https://github.com/Maatify-ltd/php-persistence/blob/e27c5b472b96a1f1bbe6f3bc33643073c309e13c/docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md)
+  at the [adopted pin](https://github.com/Maatify-ltd/php-persistence/blob/e27c5b472b96a1f1bbe6f3bc33643073c309e13c/docs/php-engineering-standards/STANDARDS_MANIFEST.md)
   `c1dbb2da062a35c45638abf2bcb2ae210140eb5d`.
 - Audit verdict: **REQUEST CHANGES** for the system-level coverage in
   [F108-18](#f108-18--raw-ordering-settlement-after-a-zero-row-update).
@@ -28,7 +30,7 @@ The package reference owns the public contracts.
 | §3.2 — Integration | Pass for the observed runs | [Integration entry point](../../scripts/integration.php) provisions the database and executes the Integration suite. The recorded parent CI ran it on 15 real-service jobs. |
 | §3.3 — System/E2E | Partial | The coverage map below identifies public entry points, real boundaries and final observations. F108-18 concerns a missing outcome in this layer. |
 | §3.4 — Consumer Verification Harness | Pass | The [harness](../../scripts/consumer-verification.php) creates separate temporary Composer roots with isolated Composer home, cache and vendor directories. It installs the candidate archive and legacy fixture as dependencies with `--no-dev`, checks installation identity and runs the scenarios through production Composer autoloading. Actual runs and observable outcomes are below. |
-| §3.5 — External-provider boundary | Not applicable to this package | The [Manifest](../../docs/php-engineering-standards/STANDARDS_MANIFEST.md#resolution-summary) explains applicability. Test databases are provisioned and controlled by this repository. |
+| §3.5 — External-provider boundary | Not applicable to this package | The [Manifest](https://github.com/Maatify-ltd/php-persistence/blob/e27c5b472b96a1f1bbe6f3bc33643073c309e13c/docs/php-engineering-standards/STANDARDS_MANIFEST.md#resolution-summary) explains applicability. Test databases are provisioned and controlled by this repository. |
 | §3.6 — Final classes and doubles | Pass | The reviewed doubles target PDO or PDOStatement boundaries. Public final classes are instantiated directly. The [development dependencies](../../composer.json) and [PHPStan configuration](../../phpstan.neon) identify the package's testing and analysis tools. |
 | §4.1 — Existing behavior | Pass for reviewed workflows | The differential consumer runs, public API regression tests and real-PDO assertions protect the established contracts listed below. Compatibility with the five external consumers is tracked in [#43](https://github.com/Maatify-ltd/php-persistence/issues/43). |
 | §4.2 — New observable behavior | Partial | Public workflow tests cover the changed Pagination and Transaction boundaries. F108-18 concerns the new raw Ordering exception outcome. |

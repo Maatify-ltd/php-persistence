@@ -29,12 +29,24 @@ This guide covers Stable `1.1.0`. [Install the published release](../../README.m
 | Pagination · Optional Host transaction snapshot (B) | `PdoHostSnapshotSource::attachExclusive()` then `PdoHostSnapshotPaginator::paginate()` with an authorized page attempt | [B pagination in a Host transaction](#optional-b-pagination-in-a-host-transaction) | [Host integration example](../../examples/pagination_host_snapshot_usage.php) |
 | Pagination · Optional forward-only Keyset | `PdoKeysetPaginator::paginate()` | [Forward-only Keyset pagination](#optional-forward-only-keyset-pagination) | [examples/pagination_keyset_usage.php](../../examples/pagination_keyset_usage.php) |
 | Ordering | `ScopedOrderingManager::moveWithinScope()` (and the next-position reads) | [§3](#3-ordering) | [examples/ordering_basic_usage.php](../../examples/ordering_basic_usage.php) |
-| Ordering · Protected scope lock and next position | `ProtectedScopedOrderingManager::getNextPositionForUpdate()` and `moveWithinScope()` on a protected checkout | [Protected Ordering and domain constraints](#protected-ordering-and-domain-constraints) | [examples/ordering_protected_usage.php](../../examples/ordering_protected_usage.php) |
+| Ordering · Protected scope lock and next position | `ProtectedScopedOrderingManager::getNextPositionForUpdate()` and `moveWithinScope()` on a protected checkout | [Protected Ordering and domain constraints](#protected-ordering-and-domain-constraints) | [examples/ordering_protected_usage.php](../../examples/ordering_protected_usage.php) (source checkout only, not in `1.1.0`) |
 | Ordering · Optional protected UNIQUE-safe lists (B1) | `ProtectedScopedOrderingManager::getNextUniquePositionForAppend()`, `moveUniqueWithinScope()`, or `deleteUniqueWithinScope()` | [Protected UNIQUE-safe Ordering B1](#protected-unique-safe-ordering-b1) | [examples/ordering_unique_usage.php](../../examples/ordering_unique_usage.php) |
+
+The example links in this map are to the **current source checkout**. They are not all the bytes of the published `1.1.0` package: the runtime APIs they use exist in `1.1.0`, but the example files were improved after the tag. See [Published `1.1.0` examples and the source checkout](#published-110-examples-and-the-source-checkout).
+
+## Published 1.1.0 examples and the source checkout
+
+The immutable tag [`v1.1.0`](https://github.com/Maatify-ltd/php-persistence/tree/v1.1.0/examples) and the installed `1.1.0` package contain the examples as they were released. Compared with that tag, the current source checkout:
+
+- adds `examples/ordering_protected_usage.php` (traditional protected Ordering with a registered parent lock). It does not exist in `1.1.0`;
+- extends `ordering_basic_usage.php` (preview and existence reads), `ordering_unique_usage.php` (a Scoped playlist flow beside the Global list), `safe_matched_identity_usage.php` (binary and unsigned identities), `transaction_attempt_usage.php` (explicit Apply and Host-local Discard) and `verified_transaction_usage.php`;
+- changes how every example cleans up its fixtures and disposes of a checkout, so that a secondary failure never replaces the first one, and the shared `_bootstrap.php` with it.
+
+None of this changes a runtime API or a documented contract. To follow the published bytes, use the files of the installed package or of the `v1.1.0` tag; to follow the current examples, use the source checkout. Copy an example together with the `_bootstrap.php` of the same version, never one from the other.
 
 ## Run the examples from a 1.1.0 install
 
-After [installing the exact version](../../README.md#installation), choose a standalone example from the capability map. The page read, transaction attempt and matched identity examples are **Added in 1.1.0** and are not in the `1.0.0` package. Create an `examples/` directory in your Composer project and copy that file and `_bootstrap.php` from `vendor/maatify/php-persistence/examples/`. Run the copied file with PHP from your project root so it loads your Composer autoloader. Use a disposable InnoDB database with the connection variables and privileges in the example setup below. The B1 example also requires `DELETE`.
+After [installing the exact version](../../README.md#installation), choose a standalone example that exists in the installed package: every example of the capability map except `ordering_protected_usage.php`. The installed files are the `1.1.0` bytes described [above](#published-110-examples-and-the-source-checkout). The page read, transaction attempt and matched identity examples are **Added in 1.1.0** and are not in the `1.0.0` package. Create an `examples/` directory in your Composer project and copy that file and `_bootstrap.php` from `vendor/maatify/php-persistence/examples/`. Run the copied file with PHP from your project root so it loads your Composer autoloader. Use a disposable InnoDB database with the connection variables and privileges in the example setup below. The B1 example also requires `DELETE`.
 
 Load the [Host Snapshot B example](../../examples/pagination_host_snapshot_usage.php) within an application that has loaded its production Composer autoloader. Use the [Host B walkthrough](#optional-b-pagination-in-a-host-transaction) to attach an eligible idle `pdo_mysql` connection exclusively to a source with a registered InnoDB page plan. Call `Maatify\PhpPersistence\Examples\readHostSnapshotPage()` with that source, the registered plan ID, its bindings, and a page request. The example depends on those application objects and is outside standalone smoke execution; the Consumer Verification Harness loads this exact file inside a Composer consumer and runs it against a real database. The Host accesses the delegated connection only through its source and checkout. The example discards the source when a normal commit leaves reuse unconfirmed. On failure it attempts to discard the source and rethrows the original failure. After discard or a thrown failure, drop all retained references to the original PDO and keep it out of circulation even if discard could not complete. A returned page does not authorize direct reuse of that PDO.
 
@@ -183,7 +195,7 @@ Run `php examples/verified_transaction_usage.php` from the project root with the
 Use the transaction attempt when the application already holds one Host PDO and wants a write committed, or kept in its own transaction, with a receipt instead of local transaction code. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
 
 1. **Input** — A callback with transactional work only: no DDL or other implicit commit, never ending the transaction or touching the attempt's own savepoints, and no open cursor when it returns.
-2. **Public Call** — `(new PdoTransactionAttempt())->run($pdo, $callback)` commits and returns the callback result unchanged, even `false`, `null` or an object. To choose, return `TransactionDecisionCommand::apply($payload)` or `TransactionDecisionCommand::discard($payload)` from a callback passed to `runWithDecision()`; any other value fails and nothing is committed.
+2. **Public Call** — Keep the attempt in a variable so its receipt survives a throw: `$attempt = new PdoTransactionAttempt(); $result = $attempt->run($pdo, $callback);` commits and returns the callback result unchanged, even `false`, `null` or an object. After a return or a throw, read `$attempt->settlement()` before any further SQL on that PDO. To choose, return `TransactionDecisionCommand::apply($payload)` or `TransactionDecisionCommand::discard($payload)` from a callback passed to `runWithDecision()`; any other value fails and nothing is committed.
 3. **Result** — On an idle session with server autocommit the attempt owns the transaction and ends it explicitly without chain or release. Inside your own transaction it works behind an operation savepoint: apply leaves the work pending for your commit, and discard undoes only this operation once the undo and the savepoint release are acknowledged and the session is confirmed to continue. After a failure that the receipt does not confirm, or when the receipt shows the transaction `Lost` or `Unknown` (a deadlock can end the whole Host transaction), do not assume your earlier writes survived or were rolled back: follow `hostAction` and the receipt.
 4. **Boundary** — On an exception the original throwable escapes. Keep every attempt so you can read `settlement()`, and apply `hostAction` before any further SQL on that PDO, then rethrow the original failure. `None` needs nothing more. `ResolveHostScope` means the attempt observed the same session, so resolve your own transaction scope first. `StopAndReconcileConnection` means send no further SQL, including cleanup or DDL, on that PDO; reconcile or retire it and do any cleanup on another connection. Never replay the work automatically. An idle session with server autocommit off is refused.
 
@@ -286,7 +298,7 @@ See [Package Reference §3.3 and §5.3](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.
 | Numbered pages and counts | `PdoPaginator::paginate()` | Runs total and filtered counts, then the bounded data read when rows match. The Host owns the read view. |
 | A fixed tuple for a named sort | `paginateWithStaticSort()` with `StaticSortPlan` | Same Offset reads. The Host supplies the full stable order and its tie. |
 | Request-selected sort priority | `paginateWithDynamicSort()` | Same Offset reads. The Host allowlists keys, configures a unique tie, and keeps input adaptation. |
-| One consistent page on the Host's own idle PDO, without delegation (**Added in 1.1.0**) | `(new PdoPageReadAttempt())->run()` | Owns one read-only snapshot on an eligible idle session with server autocommit. The receipt names any Host action. |
+| One consistent page on the Host's own idle PDO, without delegation (**Added in 1.1.0**) | `new PdoPageReadAttempt()` kept in a variable, then `run()` | Owns one read-only snapshot on an eligible idle session with server autocommit. The receipt names any Host action. |
 | One consistent page on a delegated idle reader | `PdoSnapshotPaginator::forExclusiveRead()` then `paginate()` | C1 owns one read-only transaction. The Host handles the checkout outcome before reuse. |
 | Pages that include earlier writes in the same Host transaction | [B pagination](#optional-b-pagination-in-a-host-transaction) on an idle, exclusively delegated PDO | The Host starts the transaction through the checkout. Registered writes and page reads share the confirmed transaction. |
 | Forward continuation without counts | [Keyset pagination](#optional-forward-only-keyset-pagination) | Keyset v1 seeks on one immutable, unique positive integer ID. The authenticated cursor binds the query and Host scope. The Host owns the connection and signing keys. |
@@ -318,7 +330,7 @@ Use this Offset path when a grid or other caller selects up to three sort keys i
 Use the page read attempt when the application already holds one Host PDO and needs total, filtered count and data from one read view. It needs no checkout or factory change. The PDO must be exactly `PDO` or `Pdo\Mysql`, non-persistent, in exception mode, with the default statement class.
 
 1. Build the same descriptor, request and configuration used for standard pagination. The queries are trusted, non-locking reads, and the mapper does not use the same PDO.
-2. Call `(new PdoPageReadAttempt())->run($pdo, $query, $request, $config, $mapper)`. On an idle session with server autocommit, the call owns one read-only `REPEATABLE READ` snapshot, ends it explicitly and returns the page. It writes no transaction SQL into your application.
+2. Keep the attempt in a variable (`$attempt = new PdoPageReadAttempt();`) so its receipt survives a throw, and call `$attempt->run($pdo, $query, $request, $config, $mapper)`. On an idle session with server autocommit, the call owns one read-only `REPEATABLE READ` snapshot, ends it explicitly and returns the page. It writes no transaction SQL into your application.
 3. Inside your own transaction, choose `new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction)`. The page then runs in your transaction without any control statement, and your transaction defines its consistency. The default policy refuses that case instead.
 4. On an exception, the original throwable escapes. Keep every attempt so you can read `settlement()`, and apply `hostAction` before any further SQL on that PDO, then rethrow the original failure. `None` needs nothing more. `ResolveHostScope` means the attempt observed the same session after its cursor was released, so resolve your own transaction scope first. `StopAndReconcileConnection` means send no further SQL, including cleanup or DDL, on that PDO; reconcile or retire it and do any cleanup on another connection. Never retry the attempt. The package never closes or replaces the connection, and an observed idle state does not certify pool reuse.
 
@@ -500,12 +512,14 @@ try {
     throw $failure;
 } finally {
     try {
-        // Discard when the receipt requires it, or when a failure left no confirmed end of the transaction.
-        if ($checkout->settlement()?->disposition === ProtectedTransactionDispositionEnum::DiscardRequired
-            || ($primary !== null && $checkout->settlement() === null)) {
-            $checkout->discardForHost();
-        } else {
+        // Take the connection back only from a confirmed end. A receipt that requires discard, or no receipt at all,
+        // is never returned: the checkout is discarded and gets no more SQL.
+        $disposition = $checkout->settlement()?->disposition;
+        if ($disposition === ProtectedTransactionDispositionEnum::Reusable
+            || $disposition === ProtectedTransactionDispositionEnum::Unchanged) {
             $hostPdo = $checkout->returnForHost();
+        } else {
+            $checkout->discardForHost();
         }
     } catch (Throwable $handoffFailure) {
         if ($primary === null) {
@@ -516,7 +530,7 @@ try {
 }
 ```
 
-A failure while ending the transaction, or while handing the connection back or discarding it, never replaces the first failure and never hides itself when there is none. The runnable example applies this pattern to the Global and the Scoped list.
+A failure while ending the transaction, or while handing the connection back or discarding it, never replaces the first failure and never hides itself when there is none. A checkout with no receipt after a success is not a confirmed end: discard it and treat that as a failure of its own. The runnable example applies this pattern to the Global and the Scoped list.
 
 Run the [complete example](../../examples/ordering_unique_usage.php) with `composer examples:smoke` to verify append, move and delete on a disposable database; it covers this Global list and the Professional Scoped list below.
 
@@ -541,7 +555,8 @@ $catalog = new ProtectedTransactionCommandCatalog([
     ),
 ]);
 
-// After attaching this catalog and beginning the protected transaction:
+// After attaching this catalog and beginning the protected transaction. Authorize every scope the actor touches,
+// before any mutation of that scope; an actor that does not own a playlist never reaches its anchor or its rows:
 $rows = $checkout->runRegisteredCommand('playlist.authorize', ['scope_id' => $playlistId]);
 if (!is_array($rows) || count($rows) !== 1 || (string) $rows[0]['owner_id'] !== (string) $actorId) {
     throw new RuntimeException('Playlist unavailable to this actor.');

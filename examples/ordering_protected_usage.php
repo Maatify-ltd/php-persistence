@@ -18,6 +18,8 @@ use Maatify\PhpPersistence\Ordering\Config\ScopedOrderingConfig;
 use Maatify\PhpPersistence\Ordering\Repository\ProtectedScopedOrderingManager;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandCatalog;
 use Maatify\PhpPersistence\Transaction\Criteria\ProtectedTransactionCommandPlan;
+use Maatify\PhpPersistence\Transaction\DTO\ProtectedTransactionSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionReasonEnum;
 use Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout;
 
@@ -63,81 +65,61 @@ try {
     ]);
     $manager = new ProtectedScopedOrderingManager();
 
-    // ---- Commit path ---------------------------------------------------------------------------------------------
-    echo "Input -> lock method 7, append rate 3 under the lock and move it to the front, then commit\n";
-    $checkout = PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog);
-    $primary = null;
-    try {
-        $checkout->begin();
+    $committed = null;
+    $rolledBack = null;
+    // The Host's work: prove the parent lock, take the next position under it and insert. A missing parent row or a
+    // wrong affected-row count is a failure; the example never goes on without a proved lock.
+    $append = static function (PdoProtectedTransactionCheckout $checkout, int $rateId) use ($manager, $ordering): int {
         $locked = $checkout->runRegisteredCommand('method.lock', ['method_id' => 7]);
         php_persistence_example_assert(is_array($locked) && count($locked) === 1, 'The parent row must exist and be locked.');
         $position = $manager->getNextPositionForUpdate($checkout, $ordering, scopeValue: 7);
-        php_persistence_example_assert($position === 3, 'Unexpected next position.');
-        php_persistence_example_assert($checkout->runRegisteredCommand('rate.insert', ['id' => 3, 'method_id' => 7, 'position' => $position]) === 1, 'Expected a single row insert.');
-        php_persistence_example_assert($manager->moveWithinScope($checkout, $ordering, 7, 3, newOrder: 1), 'Expected row 3 in scope 7.');
-        // Another connection sees nothing of this until the Host commits.
-        php_persistence_example_assert(protected_example_order($observer, $itemTable, 7) === [1, 2], 'The change must stay invisible before the commit.');
-        $checkout->commit();
-        php_persistence_example_assert($checkout->settlement()?->reason === ProtectedTransactionReasonEnum::Committed, 'The commit must be confirmed.');
-    } catch (Throwable $caught) {
-        $primary = $caught;
-        if ($checkout->settlement() === null) {
-            try {
-                $checkout->rollBack();
-            } catch (Throwable $rollbackFailure) {
-                fwrite(STDERR, 'Secondary failure (rollback): ' . $rollbackFailure->getMessage() . "\n");
-            }
-        }
+        php_persistence_example_assert($checkout->runRegisteredCommand('rate.insert', ['id' => $rateId, 'method_id' => 7, 'position' => $position]) === 1, 'Expected a single row insert.');
 
-        throw $caught;
-    } finally {
-        try {
-            if (php_persistence_example_checkout_action($checkout->settlement()?->disposition, $primary !== null) === 'discard') {
-                $checkout->discardForHost();
-            } else {
-                $checkout->returnForHost();
-            }
-        } catch (Throwable $disposalFailure) {
-            if ($primary === null) {
-                throw $disposalFailure;
-            }
-            fwrite(STDERR, 'Secondary failure (disposal): ' . $disposalFailure->getMessage() . "\n");
-        }
-    }
+        return $position;
+    };
+
+    // ---- Commit path ---------------------------------------------------------------------------------------------
+    echo "Input -> lock method 7, append rate 3 under the lock and move it to the front, then commit\n";
+    php_persistence_example_in_checkout(
+        PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog),
+        static function (PdoProtectedTransactionCheckout $checkout) use ($manager, $ordering, $append, $observer, $itemTable): bool {
+            php_persistence_example_assert($append($checkout, 3) === 3, 'Unexpected next position.');
+            php_persistence_example_assert($manager->moveWithinScope($checkout, $ordering, 7, 3, newOrder: 1), 'Expected row 3 in scope 7.');
+            // Another connection sees nothing of this until the Host commits.
+            php_persistence_example_assert(protected_example_order($observer, $itemTable, 7) === [1, 2], 'The change must stay invisible before the commit.');
+
+            return true;
+        },
+        static function (?ProtectedTransactionSettlementDTO $settled) use (&$committed): void {
+            $committed = $settled;
+        },
+    );
+    php_persistence_example_assert(
+        $committed?->reason === ProtectedTransactionReasonEnum::Committed && $committed->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        'The commit must be confirmed and the connection reusable.',
+    );
     php_persistence_example_assert(protected_example_order($observer, $itemTable, 7) === [3, 1, 2], 'Unexpected durable order.');
     echo "Result -> the order is [3, 1, 2] and visible to other connections only after the Host commit\n";
 
     // ---- Rollback path -------------------------------------------------------------------------------------------
-    echo "Input -> the same work, then the Host decides to roll back\n";
-    $checkout = PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog);
-    $primary = null;
-    try {
-        $checkout->begin();
-        $checkout->runRegisteredCommand('method.lock', ['method_id' => 7]);
-        $position = $manager->getNextPositionForUpdate($checkout, $ordering, scopeValue: 7);
-        $checkout->runRegisteredCommand('rate.insert', ['id' => 4, 'method_id' => 7, 'position' => $position]);
-        $checkout->rollBack();
-        php_persistence_example_assert($checkout->settlement()?->reason === ProtectedTransactionReasonEnum::RolledBack, 'The rollback must be confirmed.');
-    } catch (Throwable $caught) {
-        $primary = $caught;
+    echo "Input -> the same locked append, then the Host decides to roll back\n";
+    php_persistence_example_in_checkout(
+        PdoProtectedTransactionCheckout::attachExclusive(php_persistence_example_connect(), $catalog),
+        static function (PdoProtectedTransactionCheckout $checkout) use ($append): bool {
+            php_persistence_example_assert($append($checkout, 4) === 4, 'Unexpected next position.');
 
-        throw $caught;
-    } finally {
-        try {
-            if (php_persistence_example_checkout_action($checkout->settlement()?->disposition, $primary !== null) === 'discard') {
-                $checkout->discardForHost();
-            } else {
-                $checkout->returnForHost();
-            }
-        } catch (Throwable $disposalFailure) {
-            if ($primary === null) {
-                throw $disposalFailure;
-            }
-            fwrite(STDERR, 'Secondary failure (disposal): ' . $disposalFailure->getMessage() . "\n");
-        }
-    }
+            return false;
+        },
+        static function (?ProtectedTransactionSettlementDTO $settled) use (&$rolledBack): void {
+            $rolledBack = $settled;
+        },
+    );
+    php_persistence_example_assert(
+        $rolledBack?->reason === ProtectedTransactionReasonEnum::RolledBack && $rolledBack->disposition === ProtectedTransactionDispositionEnum::Reusable,
+        'The rollback must be confirmed and the connection reusable.',
+    );
     php_persistence_example_assert(protected_example_order($observer, $itemTable, 7) === [3, 1, 2], 'A rolled back append must leave no row.');
-    echo "Result -> the rolled back append left the order at [3, 1, 2]\n";
+    echo "Result -> the receipt confirmed the rollback and the order is still [3, 1, 2]\n";
 } catch (Throwable $caught) {
     $failure = $caught;
 
