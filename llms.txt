@@ -1,20 +1,19 @@
 # PHP Persistence
 
-> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README states the release artifact target and its installation command.
+> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README lists the published release and its installation command.
 
-This map is for package consumers. Use the Package Reference for the public runtime contract and the guide and examples for usage. Repository workflow and governance are documented separately for contributors in CONTRIBUTING.md.
+This map is for package consumers. A file that is visible in the repository, or a member that PHP makes public, is not a Supported Consumer Contract on that basis alone. Do not infer a contract from `src/` internals, private or internal classes, undocumented public members, tests or fixtures, implementation details, or contributor-only files such as `AGENTS.md` and the engineering standards. When the canonical documentation below does not support a claim, do not invent one from the implementation; reading the source to debug or inspect is fine, but it does not create a supported contract.
+
+`composer.json` owns the exact manifest and installation facts: package identity, PHP and extension requirements, dependencies and the production autoload. The Package Reference owns the public runtime and behavioral contract. The Usage Guide explains the workflows and their boundaries. The examples show how to call the documented API and do not create a contract of their own. The README and the Usage Guide say which examples ship in the published release and which exist only in the source checkout.
 
 ## Consumer documentation
 
-- [PHP_PERSISTENCE_PACKAGE_REFERENCE.md](PHP_PERSISTENCE_PACKAGE_REFERENCE.md): the canonical, complete Public Runtime API inventory, behavior contracts, exception semantics, concurrency/transaction limits, and database-support claim.
-- [README.md](README.md): package overview, installation/access state, requirements, and a Public Runtime API overview.
-- [docs/guides/USAGE_GUIDE.md](docs/guides/USAGE_GUIDE.md): a capability map and an `Input → Public Call → Result → Boundary` walkthrough for each capability.
-- [examples/](examples/): maintained standalone and Host-dependent examples that use only the Public API and the production autoload.
-
-- [Matched mutation by identity](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#safe-matched-mutation-by-complete-unique-identity) (added in 1.1.0): UPDATE by a complete unique key of one or several columns, automatic or explicit ownership
-- [Safe matched mutation](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#523-safe-matched-mutation): single-key UPDATE, explicit transaction ownership, and post-failure receipt rules.
+- [README.md](README.md): package overview, installation, requirements, and an overview of the Public Runtime API.
+- [PHP_PERSISTENCE_PACKAGE_REFERENCE.md](PHP_PERSISTENCE_PACKAGE_REFERENCE.md): the canonical public runtime and behavioral contract, with the complete Public Runtime API inventory, exception semantics, concurrency and transaction limits, and the database-support claim.
+- [docs/guides/USAGE_GUIDE.md](docs/guides/USAGE_GUIDE.md): integration workflows and boundaries. Start from its [capability map](docs/guides/USAGE_GUIDE.md#capability-map), which covers every capability, then follow the `Input → Public Call → Result → Boundary` walkthrough for the one you need.
+- [examples/](examples/): maintained examples that call only the documented Public API through the production autoload.
 
 ## Release and support
 
-- [CHANGELOG.md](CHANGELOG.md): published release history and changes by version.
-- [SECURITY.md](SECURITY.md): supported state and the vulnerability-reporting channel.
+- [CHANGELOG.md](CHANGELOG.md): release history and changes by version.
+- [SECURITY.md](SECURITY.md): supported versions and the vulnerability-reporting channel.

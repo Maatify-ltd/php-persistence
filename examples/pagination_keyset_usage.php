@@ -64,13 +64,7 @@ try {
 
     throw $caught;
 } finally {
-    try {
-        $pdo->exec("DROP TABLE IF EXISTS `{$table}`");
-    } catch (Throwable $cleanupFailure) {
-        if ($exampleFailure === null) {
-            throw $cleanupFailure;
-        }
-    }
+    php_persistence_example_drop_fixture(static fn(): int|false => $pdo->exec("DROP TABLE IF EXISTS `{$table}`"), $exampleFailure);
 }
 
 echo "KEYSET PAGINATION OK\n";

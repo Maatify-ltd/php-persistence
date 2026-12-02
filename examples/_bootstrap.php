@@ -124,3 +124,122 @@ function php_persistence_example_require_statement(PDOStatement|false $statement
 
     return $statement;
 }
+
+/**
+ * Chooses how the Host disposes of a protected checkout from the checkout's own receipt. Only a confirmed end lets
+ * the Host take the PDO back: `Reusable` after a finished transaction, or `Unchanged` for a checkout that was
+ * cancelled before it touched anything. No receipt is not a confirmed end, and `DiscardRequired` forbids reuse:
+ * both are discarded, never returned and never given more SQL.
+ *
+ * @return 'return'|'discard'
+ */
+function php_persistence_example_checkout_action(?Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum $disposition): string
+{
+    return $disposition === Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum::Reusable
+        || $disposition === Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum::Unchanged
+        ? 'return'
+        : 'discard';
+}
+
+/**
+ * Disposes of a protected checkout from its receipt. A failure while taking the PDO back or discarding it never
+ * replaces the first failure: with one in flight it is reported as a secondary failure, and without one it is the
+ * failure. A checkout that finished without any confirmed end is discarded and then reported as a failure of its own.
+ *
+ * @param Closure(): mixed $takeBack
+ * @param Closure(): mixed $discard
+ * @param (Closure(string): void)|null $report Receives the secondary failure message; defaults to STDERR.
+ */
+function php_persistence_example_dispose(
+    ?Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum $disposition,
+    ?Throwable $primary,
+    Closure $takeBack,
+    Closure $discard,
+    ?Closure $report = null,
+): void {
+    $report ??= static function (string $message): void {
+        fwrite(STDERR, $message . "\n");
+    };
+    try {
+        if (php_persistence_example_checkout_action($disposition) === 'return') {
+            $takeBack();
+
+            return;
+        }
+        $discard();
+    } catch (Throwable $disposalFailure) {
+        if ($primary === null) {
+            throw $disposalFailure;
+        }
+        $report('Secondary failure (disposal): ' . $disposalFailure->getMessage());
+
+        return;
+    }
+    if ($primary === null && $disposition === null) {
+        throw new RuntimeException('The checkout ended without a confirmed outcome and was discarded.');
+    }
+}
+
+/**
+ * Runs the Host's work in one protected transaction and disposes of the checkout from its own receipt. The work
+ * returns true to commit and false to roll back. The first failure is rethrown unchanged; a failed rollback is a
+ * secondary failure. The caller keeps the checkout and reads its immutable receipt with `settlement()` afterwards.
+ *
+ * @param Closure(Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout): bool $work
+ */
+function php_persistence_example_in_checkout(
+    Maatify\PhpPersistence\Transaction\Repository\PdoProtectedTransactionCheckout $checkout,
+    Closure $work,
+): void {
+    $primary = null;
+    try {
+        $checkout->begin();
+        if ($work($checkout)) {
+            $checkout->commit();
+        } else {
+            $checkout->rollBack();
+        }
+    } catch (Throwable $failure) {
+        $primary = $failure;
+        if ($checkout->settlement() === null) {
+            try {
+                $checkout->rollBack();
+            } catch (Throwable $rollbackFailure) {
+                fwrite(STDERR, 'Secondary failure (rollback): ' . $rollbackFailure->getMessage() . "\n");
+            }
+        }
+
+        throw $failure;
+    } finally {
+        php_persistence_example_dispose(
+            $checkout->settlement()?->disposition,
+            $primary,
+            static function () use ($checkout): void {
+                $checkout->returnForHost();
+            },
+            static function () use ($checkout): void {
+                $checkout->discardForHost();
+            },
+        );
+    }
+}
+
+/**
+ * Runs one fixture cleanup step. A cleanup failure, including a `false` result, never replaces a failure that is
+ * already in flight, and without one it fails the example: a green run must have cleaned up.
+ *
+ * @param Closure(): mixed $cleanup
+ */
+function php_persistence_example_drop_fixture(Closure $cleanup, ?Throwable $inFlight): void
+{
+    try {
+        if ($cleanup() === false) {
+            throw new RuntimeException('The fixture cleanup was not acknowledged.');
+        }
+    } catch (Throwable $failure) {
+        if ($inFlight === null) {
+            throw $failure;
+        }
+        fwrite(STDERR, 'Fixture cleanup failed: ' . $failure->getMessage() . "\n");
+    }
+}

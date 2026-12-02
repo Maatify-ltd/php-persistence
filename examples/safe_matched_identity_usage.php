@@ -15,6 +15,9 @@ declare(strict_types=1);
  * Professional: a composite tenant and code identity, with an explicit Owned and an explicit JoinHost,
  * each proven on the full key against an independent observer, and a refused mismatch.
  *
+ * Edge identities: a binary key is matched byte for byte, including NUL and non-text bytes, and an unsigned BIGINT
+ * above PHP_INT_MAX is given as a decimal string. Neither is ever conflated with its neighbour.
+ *
  * After every return or throw, read the receipt before any other SQL on the PDO. The receipt is not
  * permission to run SQL: a no-authority or discard receipt means this attempt grants nothing, and the
  * Host decides about its own transaction and PDO. The attempt does not retire a PDO and does not send
@@ -103,7 +106,9 @@ function php_persistence_example_identity_expected_failure(?Settlement $receipt,
 function php_persistence_example_identity_cleanup(Closure $drop, ?Throwable $inFlight): void
 {
     try {
-        $drop();
+        if ($drop() === false) {
+            throw new RuntimeException('The fixture cleanup was not acknowledged.');
+        }
     } catch (Throwable $cleanup) {
         if ($inFlight === null) {
             throw $cleanup;
@@ -121,6 +126,8 @@ if (!is_string($exampleScript) || realpath($exampleScript) !== __FILE__) {
 $schema = php_persistence_example_env('PHP_PERSISTENCE_IT_DATABASE');
 $catalog = php_persistence_example_table_name('identity_catalog');
 $tenants = php_persistence_example_table_name('identity_tenants');
+$binaries = php_persistence_example_table_name('identity_binary');
+$wide = php_persistence_example_table_name('identity_wide');
 $pdo = new PDO(
     'mysql:host=' . php_persistence_example_env('PHP_PERSISTENCE_IT_HOST')
         . ';port=' . php_persistence_example_env('PHP_PERSISTENCE_IT_PORT') . ';dbname=' . $schema . ';charset=utf8mb4',
@@ -132,6 +139,8 @@ $pdo = new PDO(
 $observer = php_persistence_example_connect();
 $observer->exec("CREATE TABLE $catalog (code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, label VARCHAR(32) NOT NULL, UNIQUE KEY uq_label (label)) ENGINE=InnoDB");
 $observer->exec("CREATE TABLE $tenants (tenant_id BIGINT UNSIGNED NOT NULL, code VARCHAR(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, label VARCHAR(32) NOT NULL, PRIMARY KEY (tenant_id, code)) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $binaries (token VARBINARY(16) NOT NULL PRIMARY KEY, label VARCHAR(32) NOT NULL) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $wide (id BIGINT UNSIGNED NOT NULL PRIMARY KEY, label VARCHAR(32) NOT NULL) ENGINE=InnoDB");
 
 /** One independent read per key component: the observer sees only what is committed. */
 $labelOf = static function (string $table, string $code, ?int $tenant = null) use ($observer): string {
@@ -228,6 +237,48 @@ try {
     $pdo->rollBack();
     php_persistence_example_assert($labelOf($tenants, 'ABC-001', 42) === 'tenant 42', 'The refused call changed nothing');
     echo "Professional -> a composite identity with explicit Owned and JoinHost proven on the full key, and a mismatch refused with no fallback\n";
+
+    // ---- Edge identities: binary bytes and an unsigned BIGINT above PHP_INT_MAX -------------------------------------
+    // The mutated identity holds a NUL byte and bytes that are not valid text. Its neighbour differs only by a trailing NUL.
+    $binaryTokens = ["\x00\xff\x01A", "\x00\xff\x01A\x00", "\xff\xfe"];
+    $insertBinary = php_persistence_example_require_statement($observer->prepare("INSERT INTO $binaries (token, label) VALUES (?, 'new')"), 'Cannot prepare the binary fixture');
+    foreach ($binaryTokens as $token) {
+        $insertBinary->bindValue(1, $token, PDO::PARAM_LOB);
+        $insertBinary->execute();
+    }
+    $observer->exec("INSERT INTO $wide (id, label) VALUES (18446744073709551614, 'below'), (18446744073709551615, 'top')");
+    $binaryLabel = static function (string $token) use ($observer, $binaries): string {
+        $read = php_persistence_example_require_statement($observer->prepare("SELECT label FROM $binaries WHERE token = ?"), 'Cannot prepare the binary read');
+        $read->bindValue(1, $token, PDO::PARAM_LOB);
+        $read->execute();
+        $value = php_persistence_example_to_string($read->fetchColumn());
+        $read->closeCursor();
+
+        return $value;
+    };
+    $binaryPlan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $binaries, keyColumns: ['token' => Domain::binary()], writableColumns: ['label']);
+    $binaryAttempt = new Attempt();
+    php_persistence_example_assert($binaryAttempt->runByIdentity($pdo, $binaryPlan, $binaryTokens[0], ['label' => 'matched']), 'The binary identity must match');
+    php_persistence_example_assert(
+        php_persistence_example_identity_next($binaryAttempt) === 'idle-confirmed' && $binaryAttempt->settlement()?->operationOutcome === Effect::Committed,
+        'The receipt must confirm an idle session and a committed change before any other SQL on this PDO',
+    );
+    php_persistence_example_assert(
+        $binaryLabel($binaryTokens[0]) === 'matched' && $binaryLabel($binaryTokens[1]) === 'new' && $binaryLabel($binaryTokens[2]) === 'new',
+        'Only the exact bytes changed: the same bytes plus a trailing NUL and an unrelated non-text key are untouched',
+    );
+    $widePlan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $wide, keyColumns: ['id' => Domain::integer(0, '18446744073709551615')], writableColumns: ['label']);
+    $wideAttempt = new Attempt();
+    php_persistence_example_assert($wideAttempt->runByIdentity($pdo, $widePlan, '18446744073709551615', ['label' => 'changed']), 'The unsigned identity must match');
+    php_persistence_example_assert(
+        php_persistence_example_identity_next($wideAttempt) === 'idle-confirmed' && $wideAttempt->settlement()?->operationOutcome === Effect::Committed,
+        'The receipt must confirm an idle session and a committed change before any other SQL on this PDO',
+    );
+    $wideRead = php_persistence_example_require_statement($observer->query("SELECT id, label FROM $wide ORDER BY id"), 'Missing wide rows');
+    $wideRows = $wideRead->fetchAll(PDO::FETCH_NUM);
+    $wideRead->closeCursor();
+    php_persistence_example_assert($wideRows === [['18446744073709551614', 'below'], ['18446744073709551615', 'changed']], 'Only the top value changed, and its neighbour below it did not');
+    echo "Edge -> a binary identity with NUL bytes and an unsigned BIGINT given as a decimal string matched exactly one row each\n";
 } catch (Throwable $caught) {
     $exampleFailure = $caught;
 
@@ -239,7 +290,7 @@ try {
     foreach ($secondary as $evidence) {
         fwrite(STDERR, 'Secondary failure: ' . $evidence::class . ': ' . $evidence->getMessage() . "\n");
     }
-    foreach ([$catalog, $tenants] as $table) {
+    foreach ([$catalog, $tenants, $binaries, $wide] as $table) {
         php_persistence_example_identity_cleanup(static fn(): int|false => $observer->exec("DROP TABLE IF EXISTS $table"), $exampleFailure);
     }
 }

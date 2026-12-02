@@ -371,7 +371,9 @@ try {
     throw $caught;
 } finally {
     $dropped = php_persistence_example_cleanup($host, $endSession, static function () use ($admin, $table): void {
-        $admin->exec("DROP TABLE IF EXISTS `{$table}`");
+        if ($admin->exec("DROP TABLE IF EXISTS `{$table}`") === false) {
+            throw new RuntimeException('The fixture table drop was not acknowledged.');
+        }
     }, $exampleFailure, $secondary);
     foreach ($secondary as $evidence) {
         fwrite(STDERR, 'Secondary recovery or cleanup failure: ' . $evidence::class . ': ' . $evidence->getMessage() . "\n");

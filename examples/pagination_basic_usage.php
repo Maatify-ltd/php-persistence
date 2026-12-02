@@ -35,6 +35,7 @@ php_persistence_example_assert(
     'failed to create the pagination fixture table',
 );
 
+$exampleFailure = null;
 try {
     $insert = php_persistence_example_require_statement(
         $pdo->prepare("INSERT INTO {$quotedTable} (status) VALUES (:status)"),
@@ -112,8 +113,12 @@ try {
     php_persistence_example_assert($emptyPage->page === 1, 'an empty filter must report page 1');
     php_persistence_example_assert($emptyPage->totalPages === 0, 'an empty filter must report zero total pages');
     echo "Boundary -> status = cancelled (no rows) short-circuits to an empty page 1\n";
+} catch (Throwable $caught) {
+    $exampleFailure = $caught;
+
+    throw $caught;
 } finally {
-    php_persistence_example_assert($pdo->exec("DROP TABLE IF EXISTS {$quotedTable}") !== false, 'failed to drop the pagination fixture table');
+    php_persistence_example_drop_fixture(static fn(): int|false => $pdo->exec("DROP TABLE IF EXISTS {$quotedTable}"), $exampleFailure);
 }
 
 echo "OK\n";

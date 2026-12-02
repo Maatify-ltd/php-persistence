@@ -1,17 +1,28 @@
 # Release Artifact Verification
 
+## Verify the Stable 1.1.0 target
+
+[`maatify/php-persistence:1.1.0`](https://packagist.org/packages/maatify/php-persistence#v1.1.0) was published from the qualified commit tagged [`v1.1.0`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.1.0) on 2026-12-02. This is a historical, **mechanical** archive check: it runs the verifier that was tagged with the release and proves the mechanical components for that commit. The full RAV for `1.1.0`, with the Lead's semantic acceptance, is recorded on the release thread ([#129](https://github.com/Maatify-ltd/php-persistence/issues/129)) with the retained evidence; this command does not reproduce it. From the root of a current checkout:
+
+```sh
+git clone --quiet --branch v1.1.0 https://github.com/Maatify-ltd/php-persistence.git published-1.1.0
+bash scripts/historical-release-guard.sh --checkout=published-1.1.0 --ref=refs/tags/v1.1.0 --sha=41bf988a10af522168de18a835947309b03b8376 \
+  -- composer release:verify -- --target=1.1.0 --sha=41bf988a10af522168de18a835947309b03b8376
+```
+
+The SHA in the command is the independently recorded qualified commit, as for the earlier targets, and the same guard runs before the tagged verifier. The required CI job runs this check in a separate checkout of `v1.1.0` next to the two checks below. The moving `main` is not checked against an earlier target: its documents describe the published release and differ from the undated qualified artifact.
+
 ## Verify the Stable 1.0.0 target
 
 [`maatify/php-persistence:1.0.0`](https://packagist.org/packages/maatify/php-persistence#v1.0.0) was published from the qualified commit tagged [`v1.0.0`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0). This is a historical archive check. Run it from the root of a current checkout of this repository, with Git, tar, PHP, and Composer available. Clone the tag into a separate clean directory, then run the tagged verifier through the reference guard:
 
 ```sh
-QUALIFIED_SHA=c6aeab8863aa34a43387d0698c42e50841cfa263
 git clone --quiet --branch v1.0.0 https://github.com/Maatify-ltd/php-persistence.git published-1.0.0
-bash scripts/historical-release-guard.sh --checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha="$QUALIFIED_SHA" \
-  -- composer release:verify -- --target=1.0.0 --sha="$QUALIFIED_SHA"
+bash scripts/historical-release-guard.sh --checkout=published-1.0.0 --ref=refs/tags/v1.0.0 --sha=c6aeab8863aa34a43387d0698c42e50841cfa263 \
+  -- composer release:verify -- --target=1.0.0 --sha=c6aeab8863aa34a43387d0698c42e50841cfa263
 ```
 
-`QUALIFIED_SHA` is the independently recorded qualified commit, not a tag lookup. Before it runs the verifier, the guard fails if the tag is missing or resolves to another commit, if the checkout is not at that commit, or if the checkout has local changes, extra or ignored files, or any file whose bytes or executable mode differ from the qualified tree. Git object replacement is disabled for these checks. The verifier itself is the one from the tag, unchanged.
+The SHA in the command is the independently recorded qualified commit, not a tag lookup. Before it runs the verifier, the guard fails if the tag is missing or resolves to another commit, if the checkout is not at that commit, or if the checkout has local changes, extra or ignored files, or any file whose bytes or executable mode differ from the qualified tree. Git object replacement is disabled for these checks. The verifier itself is the one from the tag, unchanged.
 
 The verifier accepts only the exact `1.0.0` target and a full commit SHA. It checks the selected commit in an isolated checkout and produces independent Git and Composer archives. For each archive it checks required consumer files and examples, the full runtime source, exclusions for repository-only and sensitive paths, and byte equality against the selected commit. The verifier checks Composer identity and production PSR-4 autoloading, exact target and installation markers in the README, the undated CHANGELOG target heading, and the SECURITY lifecycle and support markers. The output records package target, commit, tree, sorted file inventories, SHA-256 hashes, and the verification result. The temporary workspace is removed when verification ends.
 
@@ -24,15 +35,14 @@ The required CI job sets up PHP with the current security floors from the curren
 [`maatify/php-persistence:1.0.0-rc.2`](https://packagist.org/packages/maatify/php-persistence#v1.0.0-rc.2) was published from the qualified commit tagged [`v1.0.0-rc.2`](https://github.com/Maatify-ltd/php-persistence/releases/tag/v1.0.0-rc.2). The CI job verifies this target separately with the verifier from that tag. Run the same historical check from the root of a current checkout:
 
 ```sh
-QUALIFIED_SHA=71dc61548e48fd053376db69149a00bc87069b70
 git clone --quiet --branch v1.0.0-rc.2 https://github.com/Maatify-ltd/php-persistence.git published-rc2
-bash scripts/historical-release-guard.sh --checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha="$QUALIFIED_SHA" \
-  -- composer release:verify -- --target=1.0.0-rc.2 --sha="$QUALIFIED_SHA"
+bash scripts/historical-release-guard.sh --checkout=published-rc2 --ref=refs/tags/v1.0.0-rc.2 --sha=71dc61548e48fd053376db69149a00bc87069b70 \
+  -- composer release:verify -- --target=1.0.0-rc.2 --sha=71dc61548e48fd053376db69149a00bc87069b70
 ```
 
-## Verify a new target on its candidate commit
+## Verify a future target on its candidate commit
 
-The two historical checks above run the verifier that was tagged with each published release. A new exact Stable target `X` is verified with the current verifier, from a checkout of the candidate `main` commit, on that same commit:
+The historical checks above run the verifier that was tagged with each published release. A future exact Stable target `X` is verified with the current verifier, from a checkout of the candidate `main` commit, on that same commit:
 
 ```sh
 composer release:verify -- --target=X --sha=<candidate SHA>
@@ -44,7 +54,7 @@ The target is an exact Stable SemVer such as `1.1.0`: a range, a tag name or a p
 - `RAV EVIDENCE` prints the exact package, target, SHA and tree, the result of each component, both archive hashes and the raw hash of every file of each archive. Retain it outside the candidate tree.
 - `RAV MECHANICAL PASS|FAIL` closes the output. It is a mechanical result only. The command reads no semantic verdict and no acceptance, and it never reports a final RAV result.
 
-The semantic components, and the final RAV result for the exact SHA and target, are the Lead's direct review of the raw release-facing files and of that evidence. The Lead records an actual `RAV PASS` on the release thread (#129) for that exact target and SHA, naming the SHA-256 of the retained evidence. Published Artifact Verification starts only from such a recorded `RAV PASS`; a mechanical pass alone is not enough. CI runs the same command on the candidate commit for the declared target as a mechanical check, next to the historical checks.
+The semantic components, and the final RAV result for the exact SHA and target, are the Lead's direct review of the raw release-facing files and of that evidence. The Lead records an actual `RAV PASS` on that target's own release thread (the record of `1.1.0` is [#129](https://github.com/Maatify-ltd/php-persistence/issues/129), and only of `1.1.0`) for that exact target and SHA, naming the SHA-256 of the retained evidence. Published Artifact Verification starts only from such a recorded `RAV PASS`; a mechanical pass alone is not enough. For a newly selected release target, required RAV runs on the actual candidate `main` commit and the exact target ([CI Workflow Standard §2.4](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#24-release-sha-qualification) and [§2.5.4](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#254-historical-artifact-checks-after-publication)); CI records the exact target, SHA and outcome of the automated command, and historical evidence never qualifies the new target. No future target is selected or allocated here, and the published `1.1.0` is covered by the historical check above.
 
 The regression suite covers the results with test-owned specimens that do not read live release documentation, the network or a local tag: `tests/Regression/ReleaseVerificationTest.php` for the mechanical components and `tests/Regression/ReleaseArtifactCliTest.php` for the command on a temporary repository.
 
@@ -58,10 +68,13 @@ Before requesting publication authorization, record `maatify/php-persistence`, t
 
 For a new target, run the verifier of the candidate commit with the retained RAV evidence: `composer release:verify-published -- --target=X --sha=<qualified SHA> --evidence=<RAV evidence file> --evidence-sha256=<hash named by the Lead acceptance record>`. The hash is the one named by the Lead's recorded `RAV PASS` for that target and SHA. The file must match it, bind the package, target, SHA and tree to a mechanical pass, and carry a passing result for every required mechanical component: a missing, failed or contradictory component is rejected. PAV proves correspondence only and does not re-judge the review. The qualified `git archive` must match the raw file hashes it retains, and the installed distribution must match the retained hashes of the qualified composer archive. The semantic review is not repeated or re-judged and live `main` is not consulted. The historical commands below run the verifier that was tagged with each release.
 
-To verify the published Stable `1.0.0` distribution, run this command inside the separate `published-1.0.0` checkout created above, with the same `QUALIFIED_SHA`.
+To verify the published Stable `1.0.0` distribution, run this command from the root of the current checkout. It enters the separate `published-1.0.0` checkout created above and pins the qualified SHA itself.
 
 ```sh
-composer release:verify-published -- --target=1.0.0 --sha="$QUALIFIED_SHA"
+(
+  cd published-1.0.0 &&
+  composer release:verify-published -- --target=1.0.0 --sha=c6aeab8863aa34a43387d0698c42e50841cfa263
+)
 ```
 
 The verifier requires the local release tag to resolve to that SHA. It uses a fresh external Composer project, home, and cache, with scripts and plugins disabled. It checks the resolved Packagist version and both GitHub references, then requires Composer's installed metadata to report `dist` at the expected package path. It checks required files, runtime paths, and release presentation, and compares the complete installed inventory and file bytes with a Git archive of the qualified commit. Missing metadata or files, source fallback, and content differences fail verification.
@@ -70,11 +83,30 @@ Save the output and exit status with the release evidence. The verifier records 
 
 The Consumer Verification Harness supplies separate runtime evidence. Publication State is established by separate external availability evidence. If that evidence still shows the version is available after an integrity failure, it remains Published with integrity `NOT PASS`. If the failure supplies credible evidence that the version no longer resolves or installs, re-verify Publication State and record `RE-VERIFY` while that check is pending. See [CI Workflow Standard §2.6](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#26-published-artifact-verification).
 
+### Stable 1.1.0 publication check
+
+Verify the published `1.1.0` distribution from the qualified checkout, not from current `main`. The command below is self-contained: it pins the qualified SHA, takes the absolute path of the retained RAV evidence file from a variable that you set, and runs inside the `published-1.1.0` checkout created above (so the tag resolves in that checkout). The hash is the one that the Lead's acceptance record names.
+
+```sh
+EVIDENCE_FILE=/absolute/path/to/the/retained/rav-evidence-1.1.0.json
+(
+  cd published-1.1.0 &&
+  composer release:verify-published -- --target=1.1.0 \
+    --sha=41bf988a10af522168de18a835947309b03b8376 \
+    --evidence="$EVIDENCE_FILE" \
+    --evidence-sha256=5c044544813e2caacba5b93acc2c5f3777cae9b212a7a9b6173922c565739f84
+)
+```
+
+The evidence file is the JSON recorded on [#129](https://github.com/Maatify-ltd/php-persistence/issues/129#issuecomment-7336853337), extracted without a prefix or a trailing newline. The original execution of this check on 2026-12-02 and its complete log are retained on the same thread.
+
 ### Historical RC.2 publication check
 
 For the earlier release, run its original verifier from a separate checkout at `v1.0.0-rc.2`.
 
 ```sh
-QUALIFIED_SHA=71dc61548e48fd053376db69149a00bc87069b70
-composer release:verify-published -- --target=1.0.0-rc.2 --sha="$QUALIFIED_SHA"
+(
+  cd published-rc2 &&
+  composer release:verify-published -- --target=1.0.0-rc.2 --sha=71dc61548e48fd053376db69149a00bc87069b70
+)
 ```

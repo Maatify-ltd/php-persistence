@@ -4,10 +4,12 @@ This review describes the presentation controls and actual evidence needed for a
 external reviewer to verify the current Stable preparation. The implementation
 reviewed is [`5565625ee710555044b830c6e7d6a93480ddcfb0`](https://github.com/Maatify-ltd/php-persistence/commit/5565625ee710555044b830c6e7d6a93480ddcfb0)
 on [#108](https://github.com/Maatify-ltd/php-persistence/pull/108), with
-[Library Presentation 7.0.0](../../docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md)
-and [Documentation Lifecycle 3.1.1](../../docs/php-engineering-standards/standards/governance/DOCUMENTATION_LIFECYCLE_STANDARD_AR.md)
+[Library Presentation 7.0.0](https://github.com/Maatify-ltd/php-persistence/blob/5565625ee710555044b830c6e7d6a93480ddcfb0/docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md)
+and [Documentation Lifecycle 3.1.1](https://github.com/Maatify-ltd/php-persistence/blob/5565625ee710555044b830c6e7d6a93480ddcfb0/docs/php-engineering-standards/standards/governance/DOCUMENTATION_LIFECYCLE_STANDARD_AR.md)
 pinned at `c1dbb2da062a35c45638abf2bcb2ae210140eb5d`. [#65](https://github.com/Maatify-ltd/php-persistence/issues/65)
 tracks the findings and their disposition.
+
+> **Point-in-time record.** The standard links below point to the reviewed commit, not to the current pin. The current pin is recorded in [STANDARDS_MANIFEST.md](../../docs/php-engineering-standards/STANDARDS_MANIFEST.md). The audit results, counts, findings and verdicts below are unchanged.
 
 **Reviewed baseline verdict: REQUEST CHANGES.** The release-facing facts and
 the four findings below are distinct from the exact-main-SHA gates in #88.

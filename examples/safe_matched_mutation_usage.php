@@ -32,6 +32,7 @@ $observer = php_persistence_example_connect();
 $observer->exec('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
 $observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, catalog_id INT NOT NULL UNIQUE, label VARCHAR(32) NOT NULL) ENGINE=InnoDB");
 
+$exampleFailure = null;
 try {
     $observer->exec("INSERT INTO $table VALUES (1, 42, 'original')");
     echo "Input -> catalog 42 already has the requested label; catalog 99 is absent\n";
@@ -55,11 +56,15 @@ try {
     $after = php_persistence_example_require_statement($observer->query("SELECT label FROM $table ORDER BY id"), 'Cannot observe rollback');
     php_persistence_example_assert($after->fetchAll(PDO::FETCH_COLUMN) === ['original'] && $after->closeCursor(), 'Host rollback must undo both writes');
     echo "Boundary -> the caller retained ownership and rolled back both writes\n";
+} catch (Throwable $caught) {
+    $exampleFailure = $caught;
+
+    throw $caught;
 } finally {
     // Release the fixture's variable before the observer drops its table.
-    // An application must isolate a retired connection and all its aliases.
+    // An application must isolate a retired connection and all its aliases. A cleanup failure never replaces the first failure.
     unset($pdo);
-    $observer->exec("DROP TABLE IF EXISTS $table");
+    php_persistence_example_drop_fixture(static fn(): int|false => $observer->exec("DROP TABLE IF EXISTS $table"), $exampleFailure);
 }
 
 echo "SAFE MATCHED MUTATION EXAMPLE OK\n";

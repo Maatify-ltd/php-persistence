@@ -22,6 +22,7 @@ const RELEASE_FILES = [
     'docs/guides/USAGE_GUIDE.md',
     'examples/_bootstrap.php',
     'examples/ordering_basic_usage.php',
+    'examples/ordering_protected_usage.php',
     'examples/ordering_unique_usage.php',
     'examples/pagination_basic_usage.php',
     'examples/pagination_dynamic_sort_usage.php',

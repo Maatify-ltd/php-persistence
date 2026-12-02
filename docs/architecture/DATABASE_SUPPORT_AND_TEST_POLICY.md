@@ -27,7 +27,7 @@ Version numbers come from the vendors' announcements; the exact tags and digests
 
 ## 3. PHP and dependency axes
 
-- [`composer.json`](../../composer.json) defines Composer's PHP range and its minimum patch levels. The [CI test matrix](CI_AND_INTEGRATION.md#3-test-matrix) records the jobs on PHP `8.4`, `8.5`, and `8.6`.
+- [`composer.json`](../../composer.json) owns the technical PHP range (`^8.4`) and the minimum emulated platform (`config.platform.php` `8.4.0`) under [DEC-044](../decisions/DEC-044-technical-php-range-for-the-unreleased-candidate.md). It does not carry security patch floors: those belong to the interpreter security gate in [CI §3.3](CI_AND_INTEGRATION.md#33-php-security-patch-verification), the pinned PHP Runtime Security Standard and [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md). The [CI test matrix](CI_AND_INTEGRATION.md#3-test-matrix) records the jobs on PHP `8.4`, `8.5`, and `8.6`.
 - Compat runs latest-compatible and lowest-compatible dependency resolutions. Unit and Regression run without a database.
 - Integration and the consumer harness select their own cells from the shared real-database matrix. See [CI and Integration](CI_AND_INTEGRATION.md) for the coverage of each job.
 
@@ -73,7 +73,9 @@ Source: [legacy Issue #47 study, REPORT.md at `1f6a7aa`](https://github.com/Maat
 - The server can roll back the caller's whole transaction while `PDO::inTransaction()` still reports it as active. What follows depends on the version, so a caller that swallows the error loses atomicity.
 - The package cannot restore the guarantee from inside without changing the host configuration or silently overriding it.
 
-Required tests (future): positive and negative cases with the setting `ON` and `OFF` at every MariaDB endpoint; check what the next statement does after `1020`; assert the error propagates unchanged; assert the package issues no `SET` of the setting or the isolation level. Forbidden responses: changing connection or server settings, swallowing the error, retrying the caller's work.
+Required tests (the plan recorded at WU-3, not a statement of what was later verified): positive and negative cases with the setting `ON` and `OFF` at every MariaDB endpoint; check what the next statement does after `1020`; assert the error propagates unchanged; assert the package issues no `SET` of the setting or the isolation level. Forbidden responses: changing connection or server settings, swallowing the error, retrying the caller's work.
+
+This is the original planning text. What was later implemented and verified is in the [Package Reference §7.3](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#73-mariadb-innodb_snapshot_isolation-hazard) and the Integration test `tests/Integration/Ordering/ScopedOrderingManagerMariaDbSnapshotIsolationHazardTest.php`. It does not claim that every permutation or endpoint listed above was tested; the named versions that were tested are in [Package Reference §8](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#8-database-engine-support), and no support range is declared.
 
 ## 8. What WU-3 does not decide
 

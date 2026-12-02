@@ -169,6 +169,7 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         'transaction_basic_usage.php',
         'pagination_basic_usage.php',
         'ordering_basic_usage.php',
+        'ordering_protected_usage.php',
         'ordering_unique_usage.php',
         'pagination_snapshot_usage.php',
         'pagination_keyset_usage.php',
@@ -180,7 +181,9 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         'pagination_page_read_usage.php',
         'transaction_attempt_usage.php',
     ];
-    foreach (['_bootstrap.php', ...$examples] as $example) {
+    // Needs application objects: copied byte-verified and loaded by a harness scenario, never run on its own.
+    $loadOnlyExamples = ['pagination_host_snapshot_usage.php'];
+    foreach (['_bootstrap.php', ...$examples, ...$loadOnlyExamples] as $example) {
         $relativePath = '/examples/' . $example;
         $archivedDigest = hash_file('sha256', $workspace . '/candidate' . $relativePath);
         if ($archivedDigest === false || $archivedDigest !== hash_file('sha256', $installedPath . $relativePath)) {
@@ -196,6 +199,7 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         'page-read-api.php',
         'transaction-attempt-api.php',
         'host-snapshot-api.php',
+        'host-snapshot-example.php',
         'protected-transaction-api.php',
         'safe-matched-mutation-api.php',
         'safe-matched-identity-api.php',

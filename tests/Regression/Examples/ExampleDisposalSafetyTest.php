@@ -1,0 +1,255 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Tests\Regression\Examples;
+
+use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum as Disposition;
+use PHPUnit\Framework\TestCase;
+use Closure;
+use LogicException;
+use RuntimeException;
+use Throwable;
+
+require_once dirname(__DIR__, 3) . '/examples/_bootstrap.php';
+
+/**
+ * The disposal pattern the examples and the Usage Guide teach, without a database. The behavioral tests prove the failure
+ * precedence and the receipt-based decision of the shared helpers; the structural tests only check that no example or guide
+ * snippet hands a connection back or discards it bare.
+ */
+final class ExampleDisposalSafetyTest extends TestCase
+{
+    private const ROOT = __DIR__ . '/../../..';
+
+    /** @var list<string> */
+    private array $reported = [];
+
+    private function report(): Closure
+    {
+        $this->reported = [];
+
+        return function (string $message): void {
+            $this->reported[] = $message;
+        };
+    }
+
+    public function testOnlyAConfirmedEndLetsTheHostTakeTheConnectionBack(): void
+    {
+        self::assertSame('return', php_persistence_example_checkout_action(Disposition::Reusable));
+        self::assertSame('return', php_persistence_example_checkout_action(Disposition::Unchanged));
+        self::assertSame('discard', php_persistence_example_checkout_action(Disposition::DiscardRequired));
+        self::assertSame('discard', php_persistence_example_checkout_action(null), 'No receipt is not a confirmed end.');
+    }
+
+    public function testDisposalFollowsTheReceiptAndTouchesTheConnectionOnce(): void
+    {
+        foreach ([[Disposition::Reusable, 'back'], [Disposition::Unchanged, 'back'], [Disposition::DiscardRequired, 'discard']] as [$disposition, $expected]) {
+            $calls = [];
+            php_persistence_example_dispose(
+                $disposition,
+                null,
+                static function () use (&$calls): void {
+                    $calls[] = 'back';
+                },
+                static function () use (&$calls): void {
+                    $calls[] = 'discard';
+                },
+                $this->report(),
+            );
+
+            self::assertSame([$expected], $calls);
+            self::assertSame([], $this->reported);
+        }
+    }
+
+    public function testAFailedHandoffWithAFirstFailureIsReportedAndNeverReplacesIt(): void
+    {
+        $primary = new RuntimeException('first');
+
+        foreach ([Disposition::Reusable, Disposition::DiscardRequired, null] as $disposition) {
+            $this->reported = [];
+            php_persistence_example_dispose(
+                $disposition,
+                $primary,
+                static fn(): never => throw new LogicException('take back failed'),
+                static fn(): never => throw new LogicException('discard failed'),
+                $this->report(),
+            );
+
+            self::assertCount(1, $this->reported, 'The secondary failure is reported, not thrown.');
+            self::assertStringContainsString('failed', implode(' ', $this->reported));
+        }
+    }
+
+    public function testAFailedHandoffWithoutAFirstFailureIsTheFailure(): void
+    {
+        $failure = new LogicException('take back failed');
+
+        try {
+            php_persistence_example_dispose(Disposition::Reusable, null, static fn(): never => throw $failure, static fn(): null => null, $this->report());
+            self::fail('The failed handoff must be thrown.');
+        } catch (LogicException $thrown) {
+            self::assertSame($failure, $thrown);
+        }
+    }
+
+    public function testNoReceiptWithoutAFirstFailureDiscardsAndFailsInsteadOfPassingAsSuccess(): void
+    {
+        $calls = [];
+
+        try {
+            php_persistence_example_dispose(
+                null,
+                null,
+                static function () use (&$calls): void {
+                    $calls[] = 'back';
+                },
+                static function () use (&$calls): void {
+                    $calls[] = 'discard';
+                },
+                $this->report(),
+            );
+            self::fail('A checkout without a confirmed end must not end green.');
+        } catch (RuntimeException $thrown) {
+            self::assertStringContainsString('without a confirmed outcome', $thrown->getMessage());
+        }
+
+        self::assertSame(['discard'], $calls, 'It is discarded, never returned.');
+    }
+
+    public function testNoReceiptWithAFirstFailureIsDiscardedAndTheFirstFailureStaysTheOnlyOne(): void
+    {
+        $calls = [];
+        php_persistence_example_dispose(
+            null,
+            new RuntimeException('first'),
+            static function () use (&$calls): void {
+                $calls[] = 'back';
+            },
+            static function () use (&$calls): void {
+                $calls[] = 'discard';
+            },
+            $this->report(),
+        );
+
+        self::assertSame(['discard'], $calls);
+        self::assertSame([], $this->reported);
+    }
+
+    public function testAFixtureCleanupFailureNeverReplacesTheFailureInFlight(): void
+    {
+        foreach ([static fn(): never => throw new RuntimeException('cleanup'), static fn(): false => false] as $cleanup) {
+            $ran = false;
+            php_persistence_example_drop_fixture(static function () use ($cleanup, &$ran): mixed {
+                $ran = true;
+
+                return $cleanup();
+            }, new RuntimeException('first'));
+
+            self::assertTrue($ran, 'The cleanup was attempted and its failure did not escape.');
+        }
+    }
+
+    /** The Throwable an invocation raised, captured here so every assertion runs outside the catch region. */
+    private static function raised(Closure $invocation): ?Throwable
+    {
+        try {
+            $invocation();
+        } catch (Throwable $thrown) {
+            return $thrown;
+        }
+
+        return null;
+    }
+
+    public function testAFixtureCleanupThatThrowsWithoutAFailureInFlightFailsWithThatExactThrowable(): void
+    {
+        $failure = new RuntimeException('cleanup');
+
+        $thrown = self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): never => throw $failure, null));
+
+        self::assertSame($failure, $thrown, 'A normal return would have hidden the cleanup failure.');
+    }
+
+    public function testAFixtureCleanupThatReturnsFalseWithoutAFailureInFlightFailsAsNotAcknowledged(): void
+    {
+        $thrown = self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): false => false, null));
+
+        self::assertInstanceOf(RuntimeException::class, $thrown, 'A normal return would have hidden the unacknowledged cleanup.');
+        self::assertSame('The fixture cleanup was not acknowledged.', $thrown->getMessage());
+    }
+
+    public function testACleanupThatSucceedsNeverThrows(): void
+    {
+        foreach ([null, new RuntimeException('first')] as $inFlight) {
+            self::assertNull(self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): int => 0, $inFlight)));
+        }
+    }
+
+    /**
+     * Lines of the handoff calls that no `try` block and no call to the shared disposal helper encloses. This is only a
+     * structural check that a handoff is never left bare: the failure precedence itself is proved by the behavioral tests above.
+     *
+     * @return list<int>
+     */
+    private static function unguardedHandoffs(string $php): array
+    {
+        $tokens = token_get_all("<?php\n" . $php);
+        $stack = [];
+        $unguarded = [];
+        $previous = null;
+        foreach ($tokens as $index => $token) {
+            if ($token === '{' || (is_array($token) && in_array($token[0], [T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES], true))) {
+                $stack[] = $previous !== null && is_array($previous) && $previous[0] === T_TRY ? 'try' : 'other';
+            } elseif ($token === '(') {
+                $stack[] = is_array($previous) && $previous[0] === T_STRING && $previous[1] === 'php_persistence_example_dispose' ? 'dispose' : 'other';
+            } elseif ($token === '}' || $token === ')') {
+                array_pop($stack);
+            } elseif (is_array($token) && $token[0] === T_STRING && in_array($token[1], ['returnForHost', 'discardForHost'], true)) {
+                $before = $tokens[$index - 1] ?? null;
+                if (is_array($before) && $before[0] === T_OBJECT_OPERATOR && !in_array('try', $stack, true) && !in_array('dispose', $stack, true)) {
+                    $unguarded[] = $token[2] - 1;
+                }
+            }
+            if (!is_array($token) || !in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) {
+                $previous = $token;
+            }
+        }
+
+        return $unguarded;
+    }
+
+    public function testTheScannerRejectsABareHandoffAndAcceptsAGuardedOne(): void
+    {
+        $bare = "try { work(); } finally {\n    \$checkout->returnForHost();\n}";
+        $guarded = "try { work(); } finally {\n    try {\n        \$checkout->discardForHost();\n    } catch (Throwable \$secondary) {\n    }\n}";
+        $shared = "php_persistence_example_dispose(\$d, \$p, static fn() => \$checkout->returnForHost(), static fn() => \$checkout->discardForHost());";
+
+        self::assertSame([2], self::unguardedHandoffs($bare));
+        self::assertSame([], self::unguardedHandoffs($guarded));
+        self::assertSame([], self::unguardedHandoffs($shared));
+    }
+
+    public function testNoExampleHandsAConnectionBackOrDiscardsItOutsideAGuard(): void
+    {
+        $files = glob(self::ROOT . '/examples/*.php');
+        self::assertNotFalse($files);
+        self::assertNotSame([], $files);
+        foreach ($files as $file) {
+            $source = file_get_contents($file);
+            self::assertNotFalse($source);
+            self::assertSame([], self::unguardedHandoffs($source), basename($file) . ' hands a connection back or discards it without a guard.');
+        }
+    }
+
+    public function testNoUsageGuideSnippetHandsAConnectionBackOrDiscardsItOutsideAGuard(): void
+    {
+        $guide = file_get_contents(self::ROOT . '/docs/guides/USAGE_GUIDE.md');
+        self::assertNotFalse($guide);
+        self::assertGreaterThan(0, preg_match_all('/```php\n(.*?)\n```/s', $guide, $blocks));
+        foreach ($blocks[1] as $snippet) {
+            self::assertSame([], self::unguardedHandoffs($snippet), 'A Usage Guide snippet hands a connection back or discards it without a guard.');
+        }
+    }
+}
