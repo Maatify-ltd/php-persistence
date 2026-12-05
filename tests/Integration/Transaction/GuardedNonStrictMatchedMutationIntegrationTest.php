@@ -12,6 +12,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Di
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException as Failure;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt as Attempt;
@@ -92,17 +93,26 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
             $pdo->beginTransaction();
             $pdo->exec("UPDATE `$this->table` SET v=91 WHERE id=2");
         }
-        foreach ([[1, 8, true], [1, 8, true], [999, 8, false]] as [$id, $value, $matched]) {
+        foreach ([[1, 8, true], [1, 8, true], [999, 9, false]] as [$id, $value, $matched]) {
             $attempt = Attempt::withGuardedNonStrict();
             self::assertSame($matched, $attempt->runByIdentity($pdo, $this->plan(), $id, ['v' => $value]));
             self::assertSame($path === 'owned' ? Disposition::IdleConfirmed : Disposition::HostActiveConfirmed, $attempt->settlement()?->disposition);
             self::assertSame($path !== 'owned', $pdo->inTransaction());
+            self::assertSame('8', $this->scalar($pdo, "SELECT v FROM `$this->table` WHERE id=1"), 'The caller sees the matched write, its no-op, and the unchanged target after absence.');
+            if (!$matched) {
+                foreach ([$pdo, $this->observer] as $reader) {
+                    self::assertSame('0', $this->scalar($reader, "SELECT COUNT(*) FROM `$this->table` WHERE id=999"), 'The missing identity remains absent on both connections.');
+                }
+            }
             self::assertSame($path === 'owned' ? '8' : '7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"));
         }
         if ($path !== 'owned') {
             self::assertSame('91', $this->scalar($pdo, "SELECT v FROM `$this->table` WHERE id=2"));
-            $pdo->rollBack();
+            self::assertTrue($pdo->rollBack());
+            self::assertFalse($pdo->inTransaction());
             self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=2"));
+            self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"), 'The pending target write was undone with the prior Host write.');
+            self::assertSame('7', $this->scalar($pdo, "SELECT v FROM `$this->table` WHERE id=1"));
         }
         self::assertSame('', $this->scalar($pdo, 'SELECT @@SESSION.sql_mode'));
     }
@@ -162,6 +172,31 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
         $attempt = Attempt::withGuardedNonStrict();
         self::assertTrue($attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]));
         self::assertSame(Disposition::IdleConfirmed, $attempt->settlement()?->disposition);
+        self::assertSame('8', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"));
+        $before = $this->scalar($this->observer, "SELECT label FROM `$this->table` WHERE id=1");
+        self::assertSame('abc', $before);
+        $rejected = Attempt::withGuardedNonStrict();
+        try {
+            $rejected->runByIdentity($pdo, $this->plan(), 1, ['label' => 'abcdef']);
+            self::fail('Every attribution profile must reject an actual counted UPDATE.');
+        } catch (Failure $failure) {
+            self::assertSame(Stage::Update, $failure->failureStage);
+            self::assertNull($failure->sqlState);
+            self::assertNull($failure->driverCode);
+        }
+        $receipt = $rejected->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Effect::RolledBack, $receipt->operationOutcome);
+        self::assertSame(Transaction::RolledBack, $receipt->transactionOutcome);
+        self::assertSame(Disposition::IdleConfirmed, $receipt->disposition);
+        self::assertSame(Stage::Update, $receipt->failureStage);
+        self::assertNull($receipt->sqlState);
+        self::assertNull($receipt->driverCode);
+        self::assertFalse($pdo->inTransaction());
+        foreach ([$pdo, $this->observer] as $reader) {
+            self::assertSame($before, $this->scalar($reader, "SELECT label FROM `$this->table` WHERE id=1"), 'The counted truncation is undone, not stored.');
+            self::assertSame('8', $this->scalar($reader, "SELECT v FROM `$this->table` WHERE id=1"), 'The earlier committed write survives the rejected operation.');
+        }
         $pdo->exec('SET SESSION sql_notes=0');
         $rounding = Attempt::withGuardedNonStrict();
         self::assertTrue($rounding->runByIdentity($pdo, $this->plan(), 1, ['amount' => '1.25']));
