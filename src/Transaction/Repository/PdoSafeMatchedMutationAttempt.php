@@ -29,7 +29,8 @@ use Throwable;
  * The integer-key run() also requires native prepares and buffered results;
  * runByIdentity() admits every native or emulated and buffered or unbuffered
  * combination. It attests the effective RC/RR
- * read-write mode, strict SQL, normal uniqueness and foreign-key enforcement,
+ * read-write mode, strict SQL (unless the identity-only factory opts in),
+ * normal uniqueness and foreign-key enforcement,
  * and the absence of pending session effects, alias activity and reconnect.
  * With JoinHost it owns an already-started explicit transaction and all outer
  * settlement. When the receipt requires discard, the Host stops using every
@@ -38,6 +39,20 @@ use Throwable;
 final class PdoSafeMatchedMutationAttempt
 {
     private bool $started = false;
+    private bool $guardedNonStrict = false;
+
+    /**
+     * Opts a fresh one-shot identity attempt into original-mode non-strict writes with a counted-diagnostics guard.
+     * The integer run() and every strict session retain their published behavior. No connection settings change.
+     */
+    public static function withGuardedNonStrict(): self
+    {
+        $attempt = new self();
+        $attempt->guardedNonStrict = true;
+
+        return $attempt;
+    }
+
     private ?MatchedMutationSettlementDTO $receipt = null;
 
     /**
@@ -146,7 +161,7 @@ final class PdoSafeMatchedMutationAttempt
             self::requireEligibleDriver($pdo, false);
             $execution = new MatchedMutationExecution($pdo);
 
-            return $execution->runTarget(MatchedMutationTarget::identity($plan, $values), $assigned, $ownership);
+            return $execution->runTarget(MatchedMutationTarget::identity($plan, $values), $assigned, $ownership, $this->guardedNonStrict);
         } finally {
             $this->receipt = $execution?->settlement()
                 ?? new MatchedMutationSettlementDTO(Effect::NotRun, Transaction::NotObserved, Disposition::NoAccess, Stage::Admission, null, null);

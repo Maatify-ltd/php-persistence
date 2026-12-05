@@ -47,6 +47,10 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var list<list<mixed>> */
     public array $rows = [[7]];
 
+    /** @var list<list<mixed>> */
+    public array $warningRows = [[0]];
+    public string $sqlMode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';
+
     public int $affected = 1;
     public int $autocommit = 1;
     public string $version = '8.4.13';
@@ -155,7 +159,7 @@ final class MatchedMutationScriptedPdo extends PDO
         }
 
         $values = $this->sessionValues["$name:" . $this->occurrences["query:$name"]] ?? match ($name) {
-            'probe' => [14, $this->autocommit, $this->version, 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION', 1, 1],
+            'probe' => [14, $this->autocommit, $this->version, $this->sqlMode, 1, 1],
             'isolation' => [$this->isolation, $this->readOnly],
         };
 
@@ -169,6 +173,7 @@ final class MatchedMutationScriptedPdo extends PDO
         $name = match (true) {
             str_starts_with($query, 'SELECT ') => 'read',
             str_starts_with($query, 'UPDATE ') => 'update',
+            $query === 'SHOW COUNT(*) WARNINGS' => 'warnings',
             default => throw new LogicException("Unexpected workload $query."),
         };
         if ($this->failed = $this->fault("prepare:$name")) {
@@ -178,7 +183,9 @@ final class MatchedMutationScriptedPdo extends PDO
         $this->workloadStatements[$name] = new MatchedMutationScriptedStatement(
             $this,
             $name,
-            $name === 'read' ? $this->rows : [],
+            match ($name) {
+                'read' => $this->rows, 'warnings' => $this->warningRows, default => [],
+            },
             $this->affected,
         );
 

@@ -153,6 +153,7 @@ final class MatchedMutationDriver
         #[SensitiveParameter]
         array $assignments,
         Closure $beforeDispatch,
+        bool $guardCountedDiagnostics = false,
     ): void {
         $setParts = [];
         $bindings = [];
@@ -162,6 +163,9 @@ final class MatchedMutationDriver
             $bindings[$placeholder] = $value;
         }
         $sql = sprintf('UPDATE `%s`.`%s` SET %s WHERE %s', $target->schema, $target->table, implode(', ', $setParts), $target->predicate());
+        // Keep both statements alive until capture: neither late preparation nor workload destruction may
+        // overwrite the execution diagnostics. PDO may internally use text for this constant diagnostic SQL.
+        $diagnostic = $guardCountedDiagnostics ? $this->prepare('SHOW COUNT(*) WARNINGS', Stage::Update) : null;
         $statement = $this->prepare($sql, Stage::Update);
         $this->withinCursor($statement, Stage::Update, function () use ($statement, $bindings, $target, $beforeDispatch): void {
             foreach ($bindings as $parameter => $value) {
@@ -176,6 +180,35 @@ final class MatchedMutationDriver
                 throw new MatchedMutationExecutionException('The matched UPDATE returned an out-of-contract row count.', Stage::Update);
             }
         });
+        if ($diagnostic !== null) {
+            $this->requireZeroDiagnostics($diagnostic);
+        }
+    }
+
+    /** Count only; no details, classification, coercion or invented driver evidence. */
+    private function requireZeroDiagnostics(#[SensitiveParameter] PDOStatement $statement): void
+    {
+        $zero = $this->withinCursor($statement, Stage::Update, function () use ($statement): bool {
+            $this->execute($statement, Stage::Update);
+            $row = $this->fetch($statement, Stage::Update);
+            if ($row === false || count($row) !== 1) {
+                throw new MatchedMutationExecutionException('The matched UPDATE diagnostic count could not be verified.', Stage::Update);
+            }
+            $count = $row[0];
+            if ((!is_int($count) || $count < 0)
+                && (!is_string($count) || preg_match('/\A(?:0|[1-9][0-9]*)\z/', $count) !== 1)
+            ) {
+                throw new MatchedMutationExecutionException('The matched UPDATE diagnostic count could not be verified.', Stage::Update);
+            }
+            if ($this->fetch($statement, Stage::Update) !== false) {
+                throw new MatchedMutationExecutionException('The matched UPDATE diagnostic count returned more than one row.', Stage::Update);
+            }
+
+            return $count === 0 || $count === '0';
+        });
+        if (!$zero) {
+            throw new MatchedMutationExecutionException('The guarded non-strict UPDATE produced counted diagnostics; inspect settlement before further connection use.', Stage::Update);
+        }
     }
 
     /** A closed cursor permits a cleanup probe unless the driver reported transport loss. */

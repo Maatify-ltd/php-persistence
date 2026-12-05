@@ -31,6 +31,8 @@ final class MatchedMutationExecution
     private bool $host = false;
     private bool $automatic = false;
     private bool $strict = false;
+    private bool $allowGuardedNonStrict = false;
+    private bool $guardCountedDiagnostics = false;
     private Effect $effect = Effect::NotRun;
     private Transaction $transaction = Transaction::Unknown;
     private Disposition $disposition = Disposition::DiscardRequired;
@@ -70,7 +72,9 @@ final class MatchedMutationExecution
         #[SensitiveParameter]
         array $assignments,
         ?Ownership $ownership,
+        bool $allowGuardedNonStrict = false,
     ): bool {
+        $this->allowGuardedNonStrict = !$target->isLegacy() && $allowGuardedNonStrict;
         $this->strict = !$target->isLegacy();
         $this->automatic = $ownership === null;
         $this->host = $ownership === Ownership::JoinHost;
@@ -92,7 +96,7 @@ final class MatchedMutationExecution
                     $this->stage = Stage::Update;
                     $this->driver->updateTarget($target, $assignments, function (): void {
                         $this->effect = Effect::Unknown;
-                    });
+                    }, $this->guardCountedDiagnostics);
                     $this->confirm(active: true, stage: Stage::Probe);
                 }
             } catch (Throwable $failure) {
@@ -139,10 +143,11 @@ final class MatchedMutationExecution
         [$session, $active] = $this->strict ? $this->inspectStable() : $this->inspectPublished();
 
         $modes = explode(',', $session['sqlMode']);
+        $strictSql = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);
         if ($active !== $this->host
             || (!$this->host && $session['autocommit'] !== 1)
             || !in_array($session['isolation'], ['READ-COMMITTED', 'REPEATABLE-READ'], true)
-            || (!in_array('STRICT_TRANS_TABLES', $modes, true) && !in_array('STRICT_ALL_TABLES', $modes, true))
+            || (!$strictSql && !$this->allowGuardedNonStrict)
             || $session['readOnly'] !== 0
             || $session['foreignKeys'] !== 1
             || $session['uniqueChecks'] !== 1
@@ -154,6 +159,7 @@ final class MatchedMutationExecution
             throw new InvalidTransactionConfigurationException('Connection settings or transaction state are ineligible for the selected ownership.');
         }
 
+        $this->guardCountedDiagnostics = !$strictSql;
         $this->session = $session;
     }
 

@@ -1,6 +1,6 @@
 # PHP Persistence Package Reference
 
-This is the public runtime contract for Stable `1.1.0` of `maatify/php-persistence`. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
+This is the public runtime contract for Stable `1.1.0` of `maatify/php-persistence`, with explicitly marked Unreleased additions. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
 **Added in `1.1.0`:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) and the optional transaction attempt (`PdoTransactionAttempt`, `TransactionDecisionCommand`, its receipt and enums, [§5.2.4](#524-optional-transaction-attempt)) are not part of `1.0.0`. For `1.0.0`, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
 
@@ -460,6 +460,22 @@ public function runByIdentity(PDO $pdo, SafeMatchedIdentityMutationPlan $plan, m
 - **Sensitive values:** the identity and the assigned values are marked `#[SensitiveParameter]` through the plan, the normalized target, the driver and the execution, so they do not appear in the arguments of the library's frames when exception arguments are enabled. Receipts never carry values, SQL or raw driver text. Driver messages and the Host's own frames are outside this promise.
 - **Lifecycle:** one instance serves one call of either entry point. A second or reentrant call throws `LogicException` before I/O and keeps the first receipt.
 - **Host prerequisites:** a permanent InnoDB table with a complete PRIMARY or UNIQUE key over exactly the declared NOT NULL columns, the declared domains, values representable in the connection and column encoding, no temporary shadow or trigger or cascade that changes the identity or effects outside the contract, and authorization. A nullable identity, an exact decimal or temporal identity, a prefix or expression key, an upsert, a conditional update and a multi-row mutation are not part of this capability. See [DEC-045](docs/decisions/DEC-045-matched-mutation-by-complete-identity.md) and the [runnable example](examples/safe_matched_identity_usage.php).
+
+#### Guarded non-strict matched identity mutation (Unreleased)
+
+```php
+public static function withGuardedNonStrict(): self;
+```
+
+This additive factory on `Transaction\Repository\PdoSafeMatchedMutationAttempt` returns a fresh one-shot attempt with no receipt yet. Register the factory once if needed and call it for each operation. Only its `runByIdentity()` opts into a non-strict session; `new PdoSafeMatchedMutationAttempt()` and every legacy `run()` remain strict-only. A factory-created attempt on a strict session follows the unchanged strict path. Strict and no-match paths execute no additional diagnostic SQL. This factory is not in Stable `1.1.0`.
+
+Every other admission rule and Host prerequisite of the identity entry point remains required: exact eligible PDO class and attributes, stable session/ownership, a reviewed permanent InnoDB schema, declared domains and a complete unique key, authorization and application validation. The factory neither changes session settings or connection attributes nor adds hints. It does not provide strict-mode equivalence or certify lossless storage.
+
+For an eligible non-strict session with a locked match, the shared driver precreates constant `SHOW COUNT(*) WARNINGS` before preparing the ordinary, original-mode typed UPDATE. It holds both statements through capture, dispatches the UPDATE once, validates its row count as 0 or 1, and confirms UPDATE cursor release. Before any confirmation or other SQL, it executes the precreated diagnostic, reads exactly one nonnegative lossless integer count, confirms EOF and cursor release, and accepts only zero. It reads no diagnostic details, subtracts no counts and has no whitelist. A matched zero-change UPDATE remains `true` after settlement; an empty locked read remains `false` only after confirmed settlement.
+
+A nonzero or unverifiable count fails with the existing `MatchedMutationExecutionException` at `MatchedMutationFailureStageEnum::Update`. A counted diagnostic alone fabricates neither SQLSTATE nor driver code. A first driver or Host Throwable and genuine driver evidence retain the existing precedence. After UPDATE dispatch the effect stays unknown until the existing settlement machinery proves it; only safe cursor/transport/session evidence permits local undo. An unconfirmed cursor, transport or end can require `DiscardRequired` and retention of the claim, with no blind cleanup or retry. Read the unchanged receipt before further SQL; `NoAccess` grants no authority and `DiscardRequired` stops every alias.
+
+**Diagnostic limits:** legitimate counted warnings or notes, such as DECIMAL rounding with `sql_notes=1`, fail too. `sql_notes=0` can hide notes and their conversions; zero counted diagnostics is not a proof of lossless assignment or strict equivalence. Host domain, schema and storage rules remain necessary. See [DEC-047](docs/decisions/DEC-047-guarded-non-strict-matched-mutation.md), [usage](docs/guides/USAGE_GUIDE.md#guarded-non-strict-matched-identity-unreleased) and the [Basic and Professional runnable example](examples/guarded_non_strict_matched_identity_usage.php).
 
 ### 3.3 Pagination capability — `Maatify\PhpPersistence\Pagination\`
 
@@ -1105,6 +1121,8 @@ The first driver or Host throwable retains its identity. For a driver false retu
 Inspect the receipt from `settlement()` after return or exception before any other SQL. Its `disposition` is the PHP enum case and its JSON projection uses the backed code. Raw outer runners do not consume it on the caller's behalf. Locks can survive local rollback until Host completion. Choose a separately authorized legacy path before entering an attempt. See the [walkthrough](docs/guides/USAGE_GUIDE.md#safe-matched-mutation), [example](examples/safe_matched_mutation_usage.php), and [decision transition table](https://github.com/Maatify-ltd/php-persistence/issues/109#issuecomment-7242726875).
 
 **Identity-based entry point (Added in 1.1.0).** `runByIdentity()` applies the same window, receipt and rules to a complete unique identity of one or several columns, with an optional automatic ownership. Its contract is in [Safe Matched Mutation by complete unique identity](#safe-matched-mutation-by-complete-unique-identity). The published `run()` above is unchanged.
+
+**Unreleased explicit opt-in:** only a fresh attempt from `withGuardedNonStrict()` can use `runByIdentity()` on an otherwise eligible non-strict session under the [guarded diagnostic-count contract](#guarded-non-strict-matched-identity-mutation-unreleased). Default attempts and legacy `run()` keep the strict SQL prerequisite above; factory-selected strict calls keep the same SQL and behavior.
 
 #### 5.2.4 Optional transaction attempt
 
