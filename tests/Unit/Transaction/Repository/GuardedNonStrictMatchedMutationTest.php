@@ -166,24 +166,31 @@ final class GuardedNonStrictMatchedMutationTest extends TestCase
         self::assertTrue(self::executeGuarded(new Execution($pdo)));
     }
 
-    public function testUnexpectedNullSqlModeIsNotAssumedEmptyOutsideTheEstablishedConversion(): void
+    /** @return iterable<string, array{bool, int, list<int|null>, bool}> */
+    public static function unverifiedNullModes(): iterable
     {
-        foreach ([[false, \PDO::NULL_EMPTY_STRING, [1, 0]], [true, \PDO::NULL_NATURAL, [1, 0]], [true, \PDO::NULL_EMPTY_STRING, [0, null]], [true, \PDO::NULL_EMPTY_STRING, [1, 3]]] as [$allowed, $oracleNulls, $witness]) {
-            $pdo = new MatchedMutationScriptedPdo();
-            $pdo->oracleNulls = $oracleNulls;
-            $pdo->sessionValues['probe:1'] = [14, 1, '8.4.13', null, 1, 1];
-            $pdo->sessionValues['empty-mode:1'] = $witness;
-            try {
-                (new \Maatify\PhpPersistence\Transaction\Repository\MatchedMutationDriver($pdo))->inspect(Stage::Probe, $allowed);
-                self::fail('An unverified null SQL mode must fail.');
-            } catch (Failure $failure) {
-                self::assertSame(Stage::Probe, $failure->failureStage);
-            }
-            self::assertSame([], $pdo->controls);
-            if (!$allowed || $oracleNulls !== \PDO::NULL_EMPTY_STRING) {
-                self::assertNotContains('query:empty-mode', $pdo->calls);
-            }
+        yield 'no opt-in' => [false, \PDO::NULL_EMPTY_STRING, [1, 0], false];
+        yield 'no fetch conversion' => [true, \PDO::NULL_NATURAL, [1, 0], false];
+        yield 'null mode witness' => [true, \PDO::NULL_EMPTY_STRING, [0, null], true];
+        yield 'nonempty mode witness' => [true, \PDO::NULL_EMPTY_STRING, [1, 3], true];
+    }
+
+    /** @param list<int|null> $witness */
+    #[DataProvider('unverifiedNullModes')]
+    public function testUnexpectedNullSqlModeIsNotAssumedEmptyOutsideTheEstablishedConversion(bool $allowed, int $oracleNulls, array $witness, bool $expectedWitnessQuery): void
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $pdo->oracleNulls = $oracleNulls;
+        $pdo->sessionValues['probe:1'] = [14, 1, '8.4.13', null, 1, 1];
+        $pdo->sessionValues['empty-mode:1'] = $witness;
+        try {
+            (new \Maatify\PhpPersistence\Transaction\Repository\MatchedMutationDriver($pdo))->inspect(Stage::Probe, $allowed);
+            self::fail('An unverified null SQL mode must fail.');
+        } catch (Failure $failure) {
+            self::assertSame(Stage::Probe, $failure->failureStage);
         }
+        self::assertSame([], $pdo->controls);
+        self::assertSame($expectedWitnessQuery, in_array('query:empty-mode', $pdo->calls, true));
     }
 
     public function testEachConfirmationStillVerifiesTheEmptyModeAndRejectsSessionDrift(): void
