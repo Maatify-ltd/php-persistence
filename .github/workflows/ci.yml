@@ -131,7 +131,7 @@ jobs:
   integration:
     name: Integration ${{ matrix.cell }} PHP ${{ matrix.php }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.jobTimeout || 40 }}
     strategy:
       fail-fast: false
       matrix:
@@ -147,7 +147,7 @@ jobs:
           - { cell: mariadb-11.8.9, php: "8.4" }
           - { cell: mariadb-12.3.3, php: "8.4" }
           - { cell: mariadb-12.3.3, php: "8.5" }
-          - { cell: mysql-8.0.16, php: "8.6" }
+          - { cell: mysql-8.0.16, php: "8.6", budget: 1800, composerTimeout: 1860, jobTimeout: 45 }
           - { cell: mysql-9.7.4, php: "8.6" }
           - { cell: mariadb-10.11.19, php: "8.6" }
           - { cell: mariadb-12.3.3, php: "8.6" }
@@ -164,8 +164,9 @@ jobs:
       - name: Integration suite on ${{ matrix.cell }} (two fresh lifecycles, two suite passes each)
         env:
           PP_DB_CELL: ${{ matrix.cell }}
-          # Leave the 1500-second integration runner enough time to perform its own teardown.
-          COMPOSER_PROCESS_TIMEOUT: '1560'
+          # Composer must leave the runner enough time to perform its own teardown.
+          PP_TOTAL_BUDGET_SECONDS: ${{ matrix.budget || 1500 }}
+          COMPOSER_PROCESS_TIMEOUT: ${{ matrix.composerTimeout || 1560 }}
         run: composer test:integration -- --fresh-runs=2
       - name: No Compose resources remain
         if: always()

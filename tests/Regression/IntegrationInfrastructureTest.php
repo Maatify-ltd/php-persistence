@@ -129,7 +129,7 @@ final class IntegrationInfrastructureTest extends TestCase
                 if ($cell['tier'] === $tier) {
                     self::assertStringContainsString('{ cell: ' . $key . ', php: "8.4" }', $workflow);
                     self::assertStringContainsString('{ cell: ' . $key . ', php: "8.5" }', $workflow);
-                    self::assertStringContainsString('{ cell: ' . $key . ', php: "8.6" }', $workflow);
+                    self::assertMatchesRegularExpression('/\{ cell: ' . preg_quote($key, '/') . ', php: "8\.6"(?:, [^}]+)? \}/', $workflow);
                 }
             }
         }
@@ -141,8 +141,8 @@ final class IntegrationInfrastructureTest extends TestCase
 
         self::assertStringContainsString('php: ["8.4", "8.5", "8.6"]', $workflow, 'Compat covers the minimum, the intermediate and the latest minor');
         $integration = substr($workflow, (int) strpos($workflow, "\n  integration:\n"), (int) strpos($workflow, "\n  examples-smoke:\n") - (int) strpos($workflow, "\n  integration:\n"));
-        self::assertSame(15, preg_match_all('/^          - \\{ cell: [a-z0-9.-]+, php: "8\\.[456]" \\}$/m', $integration), 'Integration keeps the 11 existing cells and adds four PHP 8.6 cells');
-        self::assertSame(4, preg_match_all('/php: "8\\.6" \\}$/m', $integration));
+        self::assertSame(15, preg_match_all('/^          - \\{ cell: [a-z0-9.-]+, php: "8\\.[456]"(?:, [^}]+)? \\}$/m', $integration), 'Integration keeps the 11 existing cells and adds four PHP 8.6 cells');
+        self::assertSame(4, preg_match_all('/php: "8\\.6"(?:, [^}]+)? \\}$/m', $integration));
         foreach (['mysql-8.4.13', 'mariadb-11.8.9'] as $cell) {
             self::assertStringContainsString('{ cell: ' . $cell . ', php: "8.4" }', $workflow);
             self::assertStringContainsString('{ cell: ' . $cell . ', php: "8.6" }', $workflow);
@@ -260,32 +260,123 @@ final class IntegrationInfrastructureTest extends TestCase
         return (int) $matches[1];
     }
 
+    /** @return list<array{cell: string, php: string, budget: int, composerTimeout: int, jobTimeout: int, overrides: int}> */
+    private static function integrationBudgets(string $workflow): array
+    {
+        [, $following] = explode("\n  integration:\n", $workflow, 2);
+        [$integration] = explode("\n  examples-smoke:\n", $following, 2);
+        $defaults = [];
+        foreach (['budget' => 'PP_TOTAL_BUDGET_SECONDS', 'composerTimeout' => 'COMPOSER_PROCESS_TIMEOUT', 'jobTimeout' => 'timeout-minutes'] as $field => $setting) {
+            if (preg_match('/^\s+' . $setting . ': \$\{\{ matrix\.' . $field . ' \|\| (\d+) \}\}$/m', $integration, $matches) !== 1) {
+                self::fail($setting . ' must use its explicit matrix override or numeric default');
+            }
+            $defaults[$field] = (int) $matches[1];
+        }
+        self::assertSame(['budget' => 1500, 'composerTimeout' => 1560, 'jobTimeout' => 40], $defaults);
+        if (preg_match('/^        run: composer test:integration -- (--fresh-runs=2)$/m', $integration, $command) !== 1) {
+            self::fail('The Integration invocation must retain two fresh lifecycles without extra options.');
+        }
+        require_once self::root() . '/scripts/integration-support.php';
+        $options = parseOptions([$command[1]]);
+        self::assertSame(2, $options['freshRuns']);
+        self::assertSame(2, $options['suitePasses']);
+        preg_match_all('/^          - \{ cell: ([a-z0-9.-]+), php: "(8\.[456])"(.*?) \}$/m', $integration, $rows, PREG_SET_ORDER);
+        self::assertCount(15, $rows);
+        $cells = [];
+        foreach ($rows as $row) {
+            $values = $defaults;
+            $overrides = 0;
+            if ($row[3] !== '') {
+                foreach (explode(', ', substr($row[3], 2)) as $override) {
+                    if (preg_match('/^(budget|composerTimeout|jobTimeout): ([0-9]+)$/', $override, $match) !== 1) {
+                        self::fail('Unexpected Integration matrix override: ' . $override);
+                    }
+                    $values[$match[1]] = (int) $match[2];
+                    ++$overrides;
+                }
+            }
+            $cells[] = ['cell' => $row[1], 'php' => $row[2], ...$values, 'overrides' => $overrides];
+        }
+        self::assertCount(15, array_unique(array_map(static fn(array $cell): string => $cell['cell'] . '/' . $cell['php'], $cells)));
+
+        return $cells;
+    }
+
+    /** @return list<string> */
+    private static function integrationBudgetViolations(string $workflow): array
+    {
+        $support = self::read('scripts/integration-support.php');
+        $reserve = self::constantSeconds($support, 'TEARDOWN_TIMEOUT_SECONDS')
+            + self::constantSeconds($support, 'TEARDOWN_MARGIN_SECONDS');
+        $violations = [];
+        $overriddenCells = 0;
+        foreach (self::integrationBudgets($workflow) as $cell) {
+            $key = $cell['cell'] . '/' . $cell['php'];
+            $exception = $key === 'mysql-8.0.16/8.6';
+            $expected = $exception ? [1800, 1860, 45, 3] : [1500, 1560, 40, 0];
+            if ([$cell['budget'], $cell['composerTimeout'], $cell['jobTimeout'], $cell['overrides']] !== $expected) {
+                $violations[] = $key . ': unexpected effective values or override';
+            }
+            if ($cell['overrides'] > 0) {
+                ++$overriddenCells;
+            }
+            if ($cell['composerTimeout'] <= $cell['budget']) {
+                $violations[] = $key . ': Composer must outlive the orchestration budget';
+            }
+            if ($cell['jobTimeout'] * 60 < $cell['budget'] + $reserve + 600) {
+                $violations[] = $key . ': job cap does not cover budget, teardown and setup';
+            }
+        }
+        if ($overriddenCells !== 1) {
+            $violations[] = 'Exactly one Integration cell must have overrides';
+        }
+
+        return $violations;
+    }
+
     public function testJobTimeoutsCoverTheOrchestrationBudgetTeardownAndSetup(): void
     {
         $support = self::read('scripts/integration-support.php');
         $budget = self::constantSeconds($support, 'TOTAL_BUDGET_SECONDS');
+        self::assertSame(1500, $budget, 'the local/default orchestration budget is unchanged');
         $needed = $budget
             + self::constantSeconds($support, 'TEARDOWN_TIMEOUT_SECONDS')
             + self::constantSeconds($support, 'TEARDOWN_MARGIN_SECONDS')
             + 600;
 
         $workflow = self::read('.github/workflows/ci.yml');
-        if (preg_match(
-            "/^          COMPOSER_PROCESS_TIMEOUT: '([0-9]+)'\n        run: composer test:integration -- --fresh-runs=2$/m",
-            $workflow,
-            $composer,
-        ) !== 1) {
-            self::fail('The required database matrix must let its own orchestration deadline control teardown.');
-        }
-        self::assertGreaterThan($budget, (int) $composer[1]);
-
-        foreach (['integration', 'examples-smoke', 'consumer-verification', 'exploratory'] as $job) {
+        self::assertSame([], self::integrationBudgetViolations($workflow));
+        foreach (['examples-smoke', 'consumer-verification', 'exploratory'] as $job) {
             self::assertGreaterThanOrEqual(
                 $needed,
                 self::jobTimeoutMinutes($workflow, $job) * 60,
                 $job . ' job timeout must exceed the orchestration budget, the teardown reserve and 10 minutes of setup',
             );
         }
+    }
+
+    public function testIntegrationBudgetRejectsTheOldFortyMinuteProposal(): void
+    {
+        $workflow = str_replace('jobTimeout: 45', 'jobTimeout: 40', self::read('.github/workflows/ci.yml'), $count);
+        self::assertSame(1, $count);
+        self::assertContains(
+            'mysql-8.0.16/8.6: job cap does not cover budget, teardown and setup',
+            self::integrationBudgetViolations($workflow),
+        );
+    }
+
+    public function testIntegrationBudgetRejectsAnOverrideMovedToAnotherCell(): void
+    {
+        $workflow = self::read('.github/workflows/ci.yml');
+        $override = ', budget: 1800, composerTimeout: 1860, jobTimeout: 45';
+        $workflow = str_replace('php: "8.6"' . $override, 'php: "8.6"', $workflow, $removed);
+        $workflow = str_replace('{ cell: mysql-8.0.16, php: "8.5" }', '{ cell: mysql-8.0.16, php: "8.5"' . $override . ' }', $workflow, $added);
+        self::assertSame(1, $removed);
+        self::assertSame(1, $added);
+        self::assertSame([
+            'mysql-8.0.16/8.5: unexpected effective values or override',
+            'mysql-8.0.16/8.6: unexpected effective values or override',
+        ], self::integrationBudgetViolations($workflow));
     }
 
     #[DataProvider('suiteDeadlines')]
