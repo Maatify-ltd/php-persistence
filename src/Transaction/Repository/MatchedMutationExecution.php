@@ -65,6 +65,10 @@ final class MatchedMutationExecution
      * at admission from the proven transaction state, never by falling back after a refusal.
      *
      * @param non-empty-array<string, int|string|bool|null> $assignments Already validated against the plan.
+     * @param bool $allowGuardedNonStrict Opts only an identity target into otherwise eligible non-strict admission
+     *     and counted-diagnostic guarding, including qualified empty-mode normalization at each confirmation.
+     *     Ignored for legacy targets; false keeps strict-only admission. Eligible strict calls do not add
+     *     diagnostic SQL. Ownership, claim, first-failure precedence and settlement use the same window.
      */
     public function runTarget(
         #[SensitiveParameter]

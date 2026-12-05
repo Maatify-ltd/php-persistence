@@ -33,6 +33,9 @@ final class MatchedMutationDriver
     /**
      * Runs table-free probes and reads the driver state only after cursor release.
      *
+     * @param bool $allowGuardedNonStrict Permits only the opt-in identity path to normalize a null-fetched SQL
+     *     mode after proving PDO NULL_EMPTY_STRING and a non-null, zero-length server mode. False preserves
+     *     the published probe interpretation. No unverified mode is accepted or Host attribute changed.
      * @return array{Session, bool}
      */
     public function inspect(Stage $stage, bool $allowGuardedNonStrict = false): array
@@ -159,6 +162,10 @@ final class MatchedMutationDriver
      *
      * @param non-empty-array<string, int|string|bool|null> $assignments Prevalidated assignments.
      * @param Closure(): void $beforeDispatch Marks the boundary between a known not-sent and a possibly applied UPDATE.
+     * @param bool $guardCountedDiagnostics Requires the immediate zero-count/EOF/cursor-release proof for an
+     *     opted-in non-strict matched UPDATE, holding the precreated diagnostic and UPDATE statements alive.
+     *     False retains the strict path without diagnostic SQL. Nonzero/malformed counts and unacknowledged
+     *     diagnostic returns fail at Update; a first genuine driver/Host Throwable is not replaced.
      */
     public function updateTarget(
         #[SensitiveParameter]
