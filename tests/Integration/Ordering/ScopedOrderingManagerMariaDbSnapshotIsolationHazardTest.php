@@ -76,7 +76,7 @@ final class ScopedOrderingManagerMariaDbSnapshotIsolationHazardTest extends Orde
 
         $this->otherFixture->insertScoped('scope-a', 1);
 
-        if ($onMariaDb) {
+        if ($priorId !== null) {
             try {
                 $this->manager->getNextPositionForUpdate($this->pdo(), $this->scopedConfig(), 'scope-a');
                 self::fail('Expected the documented innodb_snapshot_isolation=ON hazard (driver code 1020).');
@@ -85,7 +85,6 @@ final class ScopedOrderingManagerMariaDbSnapshotIsolationHazardTest extends Orde
                 self::assertSame(1020, $exception->errorInfo[1] ?? null, $exception->getMessage());
             }
 
-            self::assertIsInt($priorId);
             $this->assertServerRolledBackThePriorCallerWriteAndObservesTheNextStatement($priorId);
 
             return;
@@ -111,7 +110,7 @@ final class ScopedOrderingManagerMariaDbSnapshotIsolationHazardTest extends Orde
 
         $this->otherFixture->insertScoped('scope-a', 2);
 
-        if ($onMariaDb) {
+        if ($priorId !== null) {
             try {
                 $this->manager->moveWithinScope($this->pdo(), $this->scopedConfig(), 'scope-a', $id, 2);
                 self::fail('Expected the documented innodb_snapshot_isolation=ON hazard (driver code 1020).');
@@ -120,7 +119,6 @@ final class ScopedOrderingManagerMariaDbSnapshotIsolationHazardTest extends Orde
                 self::assertSame(1020, $exception->errorInfo[1] ?? null, $exception->getMessage());
             }
 
-            self::assertIsInt($priorId);
             $this->assertServerRolledBackThePriorCallerWriteAndObservesTheNextStatement($priorId);
 
             return;
