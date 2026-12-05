@@ -35,7 +35,7 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var array<string, Throwable|false> Fail by operation name or name suffixed with its 1-based occurrence. */
     public array $faults = [];
 
-    /** @var array<string, list<int|string>> */
+    /** @var array<string, list<int|string|null>> */
     public array $sessionValues = [];
 
     /** @var list<string> */
@@ -150,6 +150,7 @@ final class MatchedMutationScriptedPdo extends PDO
     {
         $name = match (true) {
             str_starts_with($query, 'SELECT CONNECTION_ID(),') => 'probe',
+            $query === 'SELECT @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)' => 'empty-mode',
             str_starts_with($query, 'SELECT @@SESSION.transaction_isolation'),
             str_starts_with($query, 'SELECT @@SESSION.tx_isolation') => 'isolation',
             default => throw new LogicException("Unexpected probe $query."),
@@ -161,6 +162,7 @@ final class MatchedMutationScriptedPdo extends PDO
         $values = $this->sessionValues["$name:" . $this->occurrences["query:$name"]] ?? match ($name) {
             'probe' => [14, $this->autocommit, $this->version, $this->sqlMode, 1, 1],
             'isolation' => [$this->isolation, $this->readOnly],
+            'empty-mode' => [1, 0],
         };
 
         return new MatchedMutationScriptedStatement($this, $name, [$values]);

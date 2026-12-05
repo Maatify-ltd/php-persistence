@@ -166,4 +166,42 @@ final class GuardedNonStrictMatchedMutationTest extends TestCase
         self::assertTrue(self::executeGuarded(new Execution($pdo)));
     }
 
+    public function testUnexpectedNullSqlModeIsNotAssumedEmptyOutsideTheEstablishedConversion(): void
+    {
+        foreach ([[false, \PDO::NULL_EMPTY_STRING, [1, 0]], [true, \PDO::NULL_NATURAL, [1, 0]], [true, \PDO::NULL_EMPTY_STRING, [0, null]], [true, \PDO::NULL_EMPTY_STRING, [1, 3]]] as [$allowed, $oracleNulls, $witness]) {
+            $pdo = new MatchedMutationScriptedPdo();
+            $pdo->oracleNulls = $oracleNulls;
+            $pdo->sessionValues['probe:1'] = [14, 1, '8.4.13', null, 1, 1];
+            $pdo->sessionValues['empty-mode:1'] = $witness;
+            try {
+                (new \Maatify\PhpPersistence\Transaction\Repository\MatchedMutationDriver($pdo))->inspect(Stage::Probe, $allowed);
+                self::fail('An unverified null SQL mode must fail.');
+            } catch (Failure $failure) {
+                self::assertSame(Stage::Probe, $failure->failureStage);
+            }
+            self::assertSame([], $pdo->controls);
+            if (!$allowed || $oracleNulls !== \PDO::NULL_EMPTY_STRING) {
+                self::assertNotContains('query:empty-mode', $pdo->calls);
+            }
+        }
+    }
+
+    public function testEachConfirmationStillVerifiesTheEmptyModeAndRejectsSessionDrift(): void
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $pdo->oracleNulls = \PDO::NULL_EMPTY_STRING;
+        for ($probe = 1; $probe <= 8; ++$probe) {
+            $pdo->sessionValues["probe:$probe"] = [14, 1, '8.4.13', null, 1, 1];
+        }
+        $pdo->sessionValues['empty-mode:2'] = [1, 3];
+        $execution = new Execution($pdo);
+        try {
+            self::executeGuarded($execution);
+            self::fail('Changed mode cannot pass confirmation.');
+        } catch (Failure) {
+            self::assertNotContains('execute:update', $pdo->calls);
+            self::assertSame(Disposition::DiscardRequired, $execution->settlement()?->disposition);
+        }
+    }
+
 }

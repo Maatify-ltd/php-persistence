@@ -192,7 +192,7 @@ final class MatchedMutationExecution
     private function inspectStable(): array
     {
         $priorActivity = $this->driver->activityHint();
-        [$session, $active] = $this->driver->inspect(Stage::Probe);
+        [$session, $active] = $this->driver->inspect(Stage::Probe, $this->allowGuardedNonStrict);
 
         if ($priorActivity !== $active) {
             $this->transaction = $priorActivity ? Transaction::HostLost : Transaction::Unknown;
@@ -225,7 +225,7 @@ final class MatchedMutationExecution
     private function confirm(bool $active, Stage $stage): void
     {
         $this->stage = $stage;
-        [$session, $observedActivity] = $this->driver->inspect($stage);
+        [$session, $observedActivity] = $this->driver->inspect($stage, $this->allowGuardedNonStrict);
         if ($session !== $this->session) {
             throw new MatchedMutationExecutionException('The matched mutation session or its settings could not be confirmed.', $stage);
         }

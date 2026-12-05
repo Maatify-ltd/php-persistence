@@ -35,11 +35,24 @@ final class MatchedMutationDriver
      *
      * @return array{Session, bool}
      */
-    public function inspect(Stage $stage): array
+    public function inspect(Stage $stage, bool $allowGuardedNonStrict = false): array
     {
         $sql = 'SELECT CONNECTION_ID(), @@SESSION.autocommit, VERSION(), @@SESSION.sql_mode, '
             . '@@SESSION.foreign_key_checks, @@SESSION.unique_checks';
         $row = $this->queryOne($sql, $stage);
+        // Only the opt-in identity path may interpret PDO's established empty-string conversion.
+        // A second, nonempty-valued probe proves that the server mode itself is non-null and empty.
+        if (count($row) === 6 && $row[3] === null && $allowGuardedNonStrict
+            && $this->pdo->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING
+        ) {
+            $emptyMode = $this->queryOne('SELECT @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)', $stage);
+            if (count($emptyMode) === 2
+                && in_array($emptyMode[0], [1, '1'], true)
+                && in_array($emptyMode[1], [0, '0'], true)
+            ) {
+                $row[3] = '';
+            }
+        }
         if (count($row) !== 6
             || (!is_int($row[0]) && !is_string($row[0]))
             || preg_match('/\A[1-9][0-9]*\z/', (string) $row[0]) !== 1

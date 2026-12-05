@@ -169,6 +169,38 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
         self::assertSame('1.3', $this->scalar($this->observer, "SELECT amount FROM `$this->table` WHERE id=1"));
     }
 
+    /** @param class-string<PDO> $class */
+    #[DataProvider('attributionProfiles')]
+    public function testEmptySqlModeWithEmptyStringNullFetchConversionRemainsEligible(string $class, bool $emulated, bool $buffered): void
+    {
+        $pdo = $this->connection($class, $emulated, $buffered);
+        $pdo->setAttribute(PDO::ATTR_ORACLE_NULLS, PDO::NULL_EMPTY_STRING);
+        $probe = $pdo->query("SELECT @@SESSION.sql_mode, @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)");
+        self::assertInstanceOf(\PDOStatement::class, $probe);
+        self::assertSame([null, 1, 0], $probe->fetch(PDO::FETCH_NUM));
+        self::assertTrue($probe->closeCursor());
+        foreach ([[1, 8, true], [1, 8, true], [999, 9, false]] as [$id, $value, $matched]) {
+            $attempt = Attempt::withGuardedNonStrict();
+            self::assertSame($matched, $attempt->runByIdentity($pdo, $this->plan(), $id, ['v' => $value]));
+            self::assertSame(Disposition::IdleConfirmed, $attempt->settlement()?->disposition);
+            self::assertSame('8', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"));
+        }
+        $bad = Attempt::withGuardedNonStrict();
+        try {
+            $bad->runByIdentity($pdo, $this->plan(), 1, ['label' => 'abcdef']);
+            self::fail('The counted UPDATE must still fail.');
+        } catch (Failure $failure) {
+            self::assertSame(Stage::Update, $failure->failureStage);
+        }
+        self::assertSame(Effect::RolledBack, $bad->settlement()?->operationOutcome);
+        self::assertSame('abc', $this->scalar($this->observer, "SELECT label FROM `$this->table` WHERE id=1"));
+        self::assertSame(PDO::NULL_EMPTY_STRING, $pdo->getAttribute(PDO::ATTR_ORACLE_NULLS));
+        $probe = $pdo->query("SELECT @@SESSION.sql_mode, LENGTH(@@SESSION.sql_mode)");
+        self::assertInstanceOf(\PDOStatement::class, $probe);
+        self::assertSame([null, 0], $probe->fetch(PDO::FETCH_NUM));
+        self::assertTrue($probe->closeCursor());
+    }
+
     public function testMaxZeroIsInheritedByAnOrdinaryConnectionAndNoDetailReadIsRequired(): void
     {
         $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE');
