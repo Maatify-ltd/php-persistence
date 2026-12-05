@@ -100,13 +100,14 @@ final readonly class PdoKeysetPaginator
             array_pop($rows);
         }
         $data = [];
-        $lastId = null;
+        // hasNext requires more than the positive limit; trimming leaves at least one visible row.
+        $lastId = 0;
         foreach ($rows as [$lastId, $row]) {
             $item = $mapper($row);
             self::assertMappedItem($item);
             $data[] = $item;
         }
-        $nextCursor = $hasNext && $lastId !== null ? $this->cursorProtocol->issue($lastId, $contextFrame) : null;
+        $nextCursor = $hasNext ? $this->cursorProtocol->issue($lastId, $contextFrame) : null;
 
         return new KeysetPageResultDTO($data, $hasNext, $nextCursor);
     }
