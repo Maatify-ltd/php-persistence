@@ -1,12 +1,12 @@
 # DEC-041 — Transaction attempt on the Host's own PDO
 
 - **Decision ID:** `DEC-041`
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-11-30`
 - **Decision Authority:** Project Owner. [Final design R4](https://github.com/Maatify-ltd/php-persistence/issues/121#issuecomment-7265338146) approved with the [WU-R execution authorization](https://github.com/Maatify-ltd/php-persistence/issues/121#issuecomment-7265361480), and WU-W activated separately by the Owner after WU-R was merged ([activation](https://github.com/Maatify-ltd/php-persistence/issues/121#issuecomment-7273577185)).
 - **Scope / Concern:** The optional write capability `Transaction\Repository\PdoTransactionAttempt`, `Transaction\Command\TransactionDecisionCommand`, admission, the owned and Host savepoint state machines and the settlement receipt. The read capability is DEC-040.
 - **Supersedes:** —
-- **Superseded By:** —
+- **Superseded By:** [DEC-048](./DEC-048-one-shot-transaction-attempt.md)
 - **Canonical Contract / Current Owner:** [Package Reference §5.2.4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#524-optional-transaction-attempt).
 
 ## Context

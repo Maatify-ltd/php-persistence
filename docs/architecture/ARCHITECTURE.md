@@ -81,13 +81,15 @@ src/
 └── Transaction/
     ├── Command/{TransactionDecisionCommand,VerifiedTransactionDecisionCommand}.php
     ├── Exception/{InvalidTransactionConfigurationException,
-    │              TransactionExecutionException}.php
+    │              TransactionExecutionException,
+    │              TransactionLifecycleException}.php
     └── Repository/{TransactionRunnerInterface,
                     SavepointTransactionRunnerInterface,
-                    PdoTransactionAttempt,
+                    PdoOneShotTransactionAttempt,
+                    PdoTransactionAttempt (deprecated facade),
                     PdoTransactionRunner,
                     PdoSavepointTransactionRunner}.php
-                    + @internal executor and savepoint helper
+                    + @internal executor, savepoint helper and TransactionAttemptExecution
 ```
 
 Rules from [DEC-010](../decisions/DEC-010-package-topology-multi-capability.md):

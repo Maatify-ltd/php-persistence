@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 /**
- * Transaction attempt against a disposable database. Added in 1.1.0: this
- * capability is not in the 1.0.0
- * release.
+ * Transaction attempt against a disposable database. The capability was added
+ * in 1.1.0 and is not in the 1.0.0 release. This example uses
+ * `PdoOneShotTransactionAttempt` (Unreleased): the deprecated
+ * `PdoTransactionAttempt` has the same behavior but refuses a repeated or
+ * reentrant call with a native `LogicException`.
  *
  * It shows simple and explicit-decision writes on the Host's own PDO, both in
  * an owned transaction and inside a Host transaction, and failure handling
@@ -24,7 +26,7 @@ use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptConnectionObservat
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOperationOutcomeEnum;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum;
-use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt;
+use Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/_bootstrap.php';
@@ -188,13 +190,13 @@ try {
     $pdo = php_persistence_example_tx_pdo($host);
 
     // Simple use: the callback result is returned after the owned transaction commits.
-    $write = new PdoTransactionAttempt();
+    $write = new PdoOneShotTransactionAttempt();
     $inserted = $write->run($pdo, static fn(): int|false => $pdo->exec("INSERT INTO `{$table}` VALUES (1, 10)"));
     php_persistence_example_assert($inserted === 1 && $count() === 1, 'the owned write is committed');
     php_persistence_example_assert($write->settlement()?->operationOutcome === TransactionAttemptOperationOutcomeEnum::Committed, 'committed');
 
     // An explicit decision: discard rolls the work back and still returns the payload.
-    $check = new PdoTransactionAttempt();
+    $check = new PdoOneShotTransactionAttempt();
     $reason = $check->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
         $pdo->exec("INSERT INTO `{$table}` VALUES (2, 20)");
 
@@ -205,7 +207,7 @@ try {
     // Inside its own transaction the Host keeps control: the work stays pending until the Host commits.
     $pdo->beginTransaction();
     $pdo->exec("INSERT INTO `{$table}` VALUES (3, 30)");
-    $inHost = new PdoTransactionAttempt();
+    $inHost = new PdoOneShotTransactionAttempt();
     $inHost->run($pdo, static fn(): int|false => $pdo->exec("INSERT INTO `{$table}` VALUES (4, 40)"));
     php_persistence_example_assert($inHost->settlement()?->operationOutcome === TransactionAttemptOperationOutcomeEnum::PendingHost, 'pending for the Host');
     php_persistence_example_assert($pdo->inTransaction() && $count() === 1, 'nothing is visible before the Host commits');
@@ -225,7 +227,7 @@ try {
     };
 
     // An explicit Apply commits the owned transaction and returns its payload unchanged.
-    $apply = new PdoTransactionAttempt();
+    $apply = new PdoOneShotTransactionAttempt();
     $payload = $apply->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
         $pdo->exec("INSERT INTO `{$table}` VALUES (6, 60)");
 
@@ -245,7 +247,7 @@ try {
     // A Host-local Discard undoes only the attempt's own work: the Host's earlier row and its transaction stay.
     $pdo->beginTransaction();
     $pdo->exec("INSERT INTO `{$table}` VALUES (7, 70)");
-    $local = new PdoTransactionAttempt();
+    $local = new PdoOneShotTransactionAttempt();
     $localReason = $local->runWithDecision($pdo, static function () use ($pdo, $table): TransactionDecisionCommand {
         $pdo->exec("INSERT INTO `{$table}` VALUES (8, 80)");
 
@@ -267,7 +269,7 @@ try {
     php_persistence_example_assert($ids($admin) === [1, 3, 4, 6, 7], 'the Host committed its own row 7 and not the discarded row 8');
 
     // A failure keeps its identity; a confirmed rollback needs no Host action.
-    $duplicate = new PdoTransactionAttempt();
+    $duplicate = new PdoOneShotTransactionAttempt();
     $duplicateFailure = null;
     try {
         $duplicate->run($pdo, static fn(): int|false => $pdo->exec("INSERT INTO `{$table}` VALUES (1, 11)"));
@@ -279,7 +281,7 @@ try {
 
     // The Host session is lost inside the callback: the attempt cannot confirm it, so the Host stops the PDO.
     $lostSession = $host['session'];
-    $lost = new PdoTransactionAttempt();
+    $lost = new PdoOneShotTransactionAttempt();
     $lostFailure = null;
     try {
         $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession): void {

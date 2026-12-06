@@ -8,7 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- `Transaction\Repository\PdoOneShotTransactionAttempt`, the compliant replacement of `PdoTransactionAttempt`, with the same constructor, `run()`, `runWithDecision()` and `settlement()` signatures, callback and decision semantics, admission, owned and Host savepoint paths, and receipt. A repeated or reentrant call, serialization and restoration throw the new `Transaction\Exception\TransactionLifecycleException` (a `SystemMaatifyException` with the package marker) before any I/O and never replace the receipt; restoration is refused without reading any serialized field. Both classes are thin facades over one internal engine, `TransactionAttemptExecution`.
 - Opt-in `PdoSafeMatchedMutationAttempt::withGuardedNonStrict(): self` for `runByIdentity()` on otherwise eligible non-strict sessions. It keeps the original SQL mode and accepts a matched UPDATE only after an immediate, fully consumed zero diagnostic count and confirmed settlement. Counted warnings or notes fail at Update, including legitimate counted rounding; hidden notes are not detected. Default attempts, the legacy `run()` and strict-session execution stay unchanged. See [DEC-047](docs/decisions/DEC-047-guarded-non-strict-matched-mutation.md). This addition is not in `1.1.0`.
+
+### Deprecated
+
+- `PdoTransactionAttempt` is deprecated in favor of `PdoOneShotTransactionAttempt`. Its FQCN, signatures, behavior and messages are unchanged and it still throws `LogicException` for a repeated or reentrant call, serialization and restoration, because `MaatifyException` extends `RuntimeException` and the published native refusal cannot be replaced in place. There is no runtime deprecation warning and no removal in a minor or patch release. See [DEPRECATIONS.md](DEPRECATIONS.md).
+
+### Changed
+
+- An unreachable internal invariant of the transaction attempt (the witness savepoint not being opened) now throws `TransactionExecutionException` instead of `LogicException`. It was undocumented and cannot be reached through the supported lifecycle.
 
 ## [1.1.0] - 2026-12-02
 

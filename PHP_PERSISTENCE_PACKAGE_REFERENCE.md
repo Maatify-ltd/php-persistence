@@ -1,6 +1,6 @@
 # PHP Persistence Package Reference
 
-This is the public runtime contract for Stable `1.1.0` of `maatify/php-persistence`, with explicitly marked Unreleased additions. See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
+This is the public runtime contract for Stable `1.1.0` of `maatify/php-persistence`, with explicitly marked Unreleased additions. The Unreleased `PdoOneShotTransactionAttempt` and `TransactionLifecycleException` are additive; `PdoTransactionAttempt` is deprecated in favor of them and its behavior is unchanged (see [DEPRECATIONS.md](DEPRECATIONS.md)). See the [release artifact](README.md#release-artifact) and [installation instructions](README.md#installation). Use the archived [RC.2 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0-rc.2/PHP_PERSISTENCE_PACKAGE_REFERENCE.md) when working with that version.
 
 **Added in `1.1.0`:** the optional page read attempt (`PdoPageReadAttempt`, its policy, receipt and enums, [§5.3.6](#536-optional-page-read-attempt)) and the optional transaction attempt (`PdoTransactionAttempt`, `TransactionDecisionCommand`, its receipt and enums, [§5.2.4](#524-optional-transaction-attempt)) are not part of `1.0.0`. For `1.0.0`, use the [published 1.0.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.0.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md).
 
@@ -196,6 +196,7 @@ src/
     ├── Exception/MatchedMutationExecutionException.php
     ├── Exception/ProtectedTransactionException.php
     ├── Exception/TransactionExecutionException.php
+    ├── Exception/TransactionLifecycleException.php
     ├── Repository/OwnedTransactionExecutor.php   (@internal)
     ├── Repository/MatchedMutationDriver.php   (@internal)
     ├── Repository/MatchedMutationExecution.php   (@internal)
@@ -356,9 +357,11 @@ public function discardForHost(): void
 
 The unbacked `Enum\VerifiedTransactionOutcomeEnum` has `NotStarted`, `PendingHost`, `LocalUndone`, `Committed`, `RolledBack`, `Unknown`. The unbacked `Enum\VerifiedTransactionReasonEnum` has `QualificationFailed`, `StartUnconfirmed`, `ContinuityUnconfirmed`, `SavepointUnconfirmed`, `CallbackFailed`, `CommandFailed`, `CursorUnconfirmed`, `RollbackToUnconfirmed`, `ReleaseUnconfirmed`, `CommitOutcomeUnknown`, `RollbackUnconfirmed`, `HandoffUnconfirmed`, `TransactionLost`, `HostDiscarded`. The settlement carries data without authority to use PDO. Its JSON field names and codes follow the contract above. See [§5.2.2](#522-optional-verified-apply-and-discard).
 
-#### `Repository\PdoTransactionAttempt` (final, one operation per instance)
+#### `Repository\PdoOneShotTransactionAttempt` (final, one operation per instance) — Unreleased
 
-Added in `1.1.0`; not in `1.0.0`. An opt-in, one-shot write on the Host's own PDO: the callback runs in an owned transaction, or behind an operation savepoint inside an active Host transaction, and the attempt publishes a settlement receipt. Construction performs no I/O. The first call consumes the attempt before any driver call. A second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged. Cloning, serialization and restoration are rejected.
+The capability was added in `1.1.0` as `PdoTransactionAttempt`; this replacement class is **Unreleased** and is not in `1.1.0`. It is the current entry point: an opt-in, one-shot write on the Host's own PDO. The callback runs in an owned transaction, or behind an operation savepoint inside an active Host transaction, and the attempt publishes a settlement receipt. Construction performs no I/O. The first call consumes the attempt before any driver call. A second or reentrant call throws `TransactionLifecycleException` before I/O and leaves the receipt unchanged. Serialization and restoration are always refused with `TransactionLifecycleException`, restoration without reading any serialized field. Cloning is rejected by the engine (`Error`, a private `__clone`). No intentionally created native exception exists in this class or in the shared engine.
+
+`PdoOneShotTransactionAttempt` and the deprecated `PdoTransactionAttempt` are both thin final facades over one internal engine, `TransactionAttemptExecution` (`@internal`, not public API). They have the same constructor, methods, signatures, callback and decision semantics, admission, owned and Host savepoint paths, receipt types and evidence; only the lifecycle refusal type differs. The signatures below apply to both.
 
 ```php
 public function __construct();
@@ -383,6 +386,12 @@ public function settlement(): ?TransactionAttemptSettlementDTO;
 - `settlement()` returns null before and during the attempt and the same immutable DTO afterward, including after an exception. The accessor performs no I/O.
 
 Behavior: see §5.2.4.
+
+#### `Repository\PdoTransactionAttempt` (final, deprecated compatibility facade)
+
+Added in `1.1.0`; not in `1.0.0`. **Deprecated, Unreleased marking:** use `PdoOneShotTransactionAttempt`. The class keeps its published FQCN, signatures, behavior and messages unchanged: a second or reentrant call throws `LogicException` before I/O and leaves the receipt unchanged, serialization and restoration throw `LogicException`, and cloning is rejected by the engine. These native refusals are why it cannot be corrected in place: `MaatifyException` extends `RuntimeException`, so one object cannot also be a `LogicException`, and changing the thrown type would break published catch behavior. It is a facade over the same internal engine; it adds no second implementation. A repeated explicit call of its constructor neither resets nor errors. See [DEPRECATIONS.md](DEPRECATIONS.md).
+
+Migration: replace `new PdoTransactionAttempt()` with `new PdoOneShotTransactionAttempt()` and catch `Exception\TransactionLifecycleException` (or `PhpPersistenceExceptionInterface`) instead of `LogicException` for a repeated, reentrant or serialized use.
 
 #### `Exception\InvalidTransactionConfigurationException` / `Exception\TransactionExecutionException` / `Exception\ProtectedTransactionException`
 
@@ -1128,7 +1137,7 @@ Inspect the receipt from `settlement()` after return or exception before any oth
 
 **Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
 
-`PdoTransactionAttempt` runs one Host callback in a transaction on the Host's own PDO and publishes a receipt. `run()` commits, or keeps pending in the Host transaction, and returns the callback result unchanged. `runWithDecision()` settles the returned `TransactionDecisionCommand` and returns its payload unchanged. Both entry points share one execution; the callback runs once and nothing is retried. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-041](docs/decisions/DEC-041-transaction-attempt.md) and the [runnable example](examples/transaction_attempt_usage.php).
+`PdoOneShotTransactionAttempt` (Unreleased; the deprecated `PdoTransactionAttempt` behaves identically except for its lifecycle refusal type) runs one Host callback in a transaction on the Host's own PDO and publishes a receipt. `run()` commits, or keeps pending in the Host transaction, and returns the callback result unchanged. `runWithDecision()` settles the returned `TransactionDecisionCommand` and returns its payload unchanged. Both entry points share one execution; the callback runs once and nothing is retried. The Host keeps ownership of the connection. There is no checkout, factory or exclusive delegation. See [DEC-048](docs/decisions/DEC-048-one-shot-transaction-attempt.md) (which supersedes [DEC-041](docs/decisions/DEC-041-transaction-attempt.md)) and the [runnable example](examples/transaction_attempt_usage.php).
 
 **Host obligations.** The Host gives this call serialized use of the PDO: no alias activity, reconnect, multiplexing or interleaving Fiber, and no use of a PDO that another capability has claimed or retired. In the owned path the Host attests that no next-transaction setting or other pending session effect is present. Every database effect to be settled is transactional. The callback runs no DDL or other implicit commit, never ends the transaction or touches the attempt's savepoints, does not continue after swallowing a transaction loss, and leaves no open cursor. The library cannot enforce these obligations against a Host that breaks them.
 
@@ -1146,7 +1155,7 @@ Inspect the receipt from `settlement()` after return or exception before any oth
 
 **Host savepoint path.** An operation savepoint, confirmation of the same active session, the callback, then `RELEASE SAVEPOINT` (apply) or `ROLLBACK TO SAVEPOINT` and `RELEASE SAVEPOINT` (discard or failure), then confirmation of the same active session. The attempt never begins, commits or rolls back the Host transaction. After an unacknowledged release on apply it sends no blind undo.
 
-**Exceptions.** The original driver, callback or library throwable escapes unchanged. A failure the library detects, such as a control statement that returns `false`, a changed state, an unconfirmed session or a callback value that is not a command in `runWithDecision()`, throws `TransactionExecutionException`. A second or reentrant call throws `LogicException`.
+**Exceptions.** The original driver, callback or library throwable escapes unchanged. A failure the library detects, such as a control statement that returns `false`, a changed state, an unconfirmed session or a callback value that is not a command in `runWithDecision()`, throws `TransactionExecutionException`. A second or reentrant call of `PdoOneShotTransactionAttempt`, and an explicit serialization or restoration of it, throws `TransactionLifecycleException` before I/O. The deprecated `PdoTransactionAttempt` throws `LogicException` for the same cases. Neither refusal replaces an existing receipt. The only intentional change of an internal invariant is that an unreachable witness-savepoint guard now throws `TransactionExecutionException` instead of `LogicException`; it has no documented or reachable contract. A genuine external Throwable, including a `LogicException` thrown by the callback, keeps its exact type, object and precedence.
 
 **Receipt.** `settlement()` describes this attempt only. An observation is never authority to reuse a pooled connection.
 
@@ -1424,6 +1433,7 @@ External `\PDOException` or callback/mapper `Throwable` generally propagates unc
 |---|---|---|
 | `InvalidTransactionConfigurationException` | `SystemMaatifyException` | A transaction-runner constructor receives `$maxDeadlockRetries` outside `[0, 3]`, or a Safe Matched Mutation plan, identity, input, connection or ownership is ineligible; or the transaction attempt receives an ineligible PDO object or an idle session with server autocommit off (§5.2.4, added in 1.1.0). |
 | `TransactionExecutionException` | `SystemMaatifyException` | A PDO transaction-control statement (`BEGIN`, `COMMIT`, `SAVEPOINT`, `RELEASE SAVEPOINT`, `ROLLBACK TO SAVEPOINT`, or the required raw Ordering `ROLLBACK`) returns `false` instead of throwing. It is also raised when the package cannot confirm the required owned rollback and idle PDO state, or when the shared helper observes that a caller-owned transaction is no longer active immediately after `SAVEPOINT`. The transaction attempt also raises it when it cannot confirm a session, savepoint, transaction state or control operation, when the preflight state changes, or when `runWithDecision()` receives a value that is not a `TransactionDecisionCommand` (§5.2.4, added in 1.1.0). |
+| `TransactionLifecycleException` | `SystemMaatifyException` | **Unreleased.** `PdoOneShotTransactionAttempt` refuses a repeated or reentrant call, an explicit serialization or an explicit restoration, before any I/O and without replacing the receipt. A lifecycle misuse is neither a database failure nor a validation conflict. It is never used for a genuine external Throwable, which always escapes unchanged. Default code `MAATIFY_ERROR`, category `SYSTEM`, not safe to expose. |
 | `ProtectedTransactionException` | `SystemMaatifyException` | The optional [Protected](#521-optional-protected-host-write-transaction) and [Verified](#522-optional-verified-apply-and-discard) paths reject a connection, lifecycle action, command registration, lookup, bindings or row bound, or cannot confirm a resource, session or control operation when the driver does not throw. Verified also rejects an invalid callback decision, an unavailable command grant and an unsafe PDO handoff. Propagated driver and callback throwables retain their identity under the precedence rules in §5.2.1 and §5.2.2. |
 | `MatchedMutationExecutionException` | `SystemMaatifyException` | Safe matched mutation received a failed driver return, invalid row evidence, or an unconfirmed settlement. **Unreleased:** the [guarded non-strict identity path](#guarded-non-strict-matched-identity-mutation-unreleased) also rejects a nonzero/malformed diagnostic count or an unacknowledged diagnostic return at `Update`; an acknowledged UPDATE with a conclusive nonzero count can be refused even after confirmed undo. Legitimate counted diagnostics can fail. A count alone fabricates neither SQLSTATE nor driver code. A first genuine driver or Host Throwable keeps its identity and is never replaced by later cleanup; zero counted diagnostics proves neither lossless storage nor strict equivalence. Admission and one-shot failures are detailed in [§3.2](#32-transaction-capability--maatifyphppersistencetransaction). |
 
@@ -1559,5 +1569,6 @@ A detailed, dated per-behavior mapping (the B-01 to B-16 rows, each with its leg
 - [docs/guides/USAGE_GUIDE.md](docs/guides/USAGE_GUIDE.md) — capability map, walkthroughs, and the boundaries of each capability before its examples.
 - [examples/](examples/) — standalone and Host-dependent examples using only the Public API across all three capabilities.
 - [llms.txt](llms.txt) — AI consumer navigation map.
+- [DEPRECATIONS.md](DEPRECATIONS.md) — retirement obligations for deprecated contracts.
 - [docs/architecture/ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md), [CONTRACT_MATRIX.md](docs/architecture/CONTRACT_MATRIX.md), [BEHAVIOR_CONTRACT.md](docs/architecture/BEHAVIOR_CONTRACT.md), [DATABASE_SUPPORT_AND_TEST_POLICY.md](docs/architecture/DATABASE_SUPPORT_AND_TEST_POLICY.md), [CI_AND_INTEGRATION.md](docs/architecture/CI_AND_INTEGRATION.md) — design, legacy-mapping, and test-matrix detail, dated and framed as historical/evidence records rather than a second current contract.
 - [docs/decisions/DECISIONS_INDEX.md](docs/decisions/DECISIONS_INDEX.md) — durable decisions this reference applies.

@@ -14,6 +14,7 @@ const RELEASE_FILES = [
     'LICENSE',
     'README.md',
     'CHANGELOG.md',
+    'DEPRECATIONS.md',
     'SECURITY.md',
     'PHP_PERSISTENCE_PACKAGE_REFERENCE.md',
     'CONTRIBUTING.md',
