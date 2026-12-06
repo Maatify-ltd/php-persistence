@@ -7,6 +7,7 @@ namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 use LogicException;
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
 use Maatify\PhpPersistence\Tests\Integration\Support\PartnerProcess;
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
@@ -15,7 +16,9 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Owne
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt;
+use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -601,6 +604,53 @@ final class PdoSafeMatchedMutationIntegrationTest extends IntegrationTestCase
             self::assertSame('20', $this->value('id', 7));
         } finally {
             restore_error_handler();
+        }
+    }
+
+    public function testLifecycleProfileReentryIsRefusedWhileAnExternalLifecycleThrowableIsNeverReclassified(): void
+    {
+        $this->seedExisting();
+        $pdo = $this->eligibleConnection(PDO::ERRMODE_WARNING);
+        $attempt = PdoSafeMatchedMutationAttempt::withLifecycleFailures();
+        $original = new TransactionLifecycleException('An external Host object of the same type.');
+        $plan = $this->plan('id');
+        $refusals = [];
+        set_error_handler(static function () use ($pdo, $attempt, $original, $plan, &$refusals): never {
+            self::assertNull($attempt->settlement(), 'The receipt is still unset while the call runs.');
+            foreach ([
+                static fn() => $attempt->run($pdo, $plan, 7, ['v' => 45], Ownership::Owned),
+                static fn() => $attempt->runByIdentity($pdo, new SafeMatchedIdentityMutationPlan(self::setting('DATABASE'), 'matched_dummy', ['id' => MatchedMutationIdentityDomain::integer(1, 9)], ['v']), 7, ['v' => 46]),
+            ] as $reentry) {
+                try {
+                    $reentry();
+                    self::fail('A running attempt cannot reenter through either entry point.');
+                } catch (Throwable $refusal) {
+                    $refusals[] = $refusal::class;
+                    self::assertNull($attempt->settlement());
+                }
+            }
+
+            throw $original;
+        }, E_WARNING);
+        try {
+            $attempt->run($pdo, $plan, 7, ['v' => 21], Ownership::Owned);
+            self::fail('The warning handler threw.');
+        } catch (TransactionLifecycleException $caught) {
+            self::assertSame($original, $caught, 'Provenance is the origin of the throw, not the caught type.');
+            self::assertSame([TransactionLifecycleException::class, TransactionLifecycleException::class], $refusals);
+            $this->assertReceipt($attempt, Effect::RolledBack, Transaction::RolledBack, Disposition::IdleConfirmed);
+            self::assertSame(Stage::Update, $attempt->settlement()?->failureStage);
+            self::assertFalse($pdo->inTransaction());
+        } finally {
+            restore_error_handler();
+        }
+        $receipt = $attempt->settlement();
+        try {
+            $attempt->run($pdo, $plan, 7, ['v' => 22], Ownership::Owned);
+            self::fail('The consumed attempt refuses.');
+        } catch (TransactionLifecycleException $again) {
+            self::assertNotSame($original, $again);
+            self::assertSame($receipt, $attempt->settlement());
         }
     }
 

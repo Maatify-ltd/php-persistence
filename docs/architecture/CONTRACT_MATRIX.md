@@ -6,7 +6,7 @@ WU-6 implemented the Transaction rows (T-07, T-08, T-20 to T-26) exactly as mapp
 
 B1 adds an independent opt-in configuration and three methods on `ProtectedScopedOrderingManager`. The legacy rows below preserve their signatures, defaults and SQL. See the [B1 contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#541-protected-unique-safe-ordering-b1).
 
-The Unreleased D1 addition is inventoried in [Guarded non-strict matched mutation — verification](./GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md). Its only public addition is the identity-only `PdoSafeMatchedMutationAttempt::withGuardedNonStrict(): self` factory; the historical rows below and published `1.0.0`/`1.1.0` contracts stay unchanged.
+The Unreleased D1 addition is inventoried in [Guarded non-strict matched mutation — verification](./GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md). Its public additions to `PdoSafeMatchedMutationAttempt` are the identity-only `withGuardedNonStrict(): self` factory and, with the U2 lifecycle refusals ([DEC-049](../decisions/DEC-049-matched-mutation-lifecycle-refusals.md)), `withLifecycleFailures(): self` and a deprecated no-op constructor marker (DEP-002); the historical rows below and published `1.0.0`/`1.1.0` contracts stay unchanged.
 
 ## 1. Sources and how to reproduce
 

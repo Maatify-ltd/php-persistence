@@ -8,7 +8,9 @@ use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt as Attempt;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 
@@ -123,6 +125,36 @@ try {
     identityAssert(identityValue($observer, "SELECT label FROM $table WHERE n = 3") === 'legacy', 'The published path committed');
     $missing = new Attempt();
     identityAssert(!$missing->runByIdentity($pdo, $plan, ['tenant_id' => 1, 'code' => 'none', 'token' => 'x'], ['label' => 'x']) && $missing->settlement() instanceof MatchedMutationSettlementDTO, 'A missing identity returns false with a receipt');
+
+    // Lifecycle refusals (Unreleased): the published default keeps LogicException; both new profiles use the package refusal.
+    // The refusal precedes validation, claim and driver access, and never replaces the first receipt.
+    $absent = ['tenant_id' => 1, 'code' => 'none', 'token' => 'x'];
+    foreach (['default' => [new Attempt(), false], 'lifecycle' => [Attempt::withLifecycleFailures(), true], 'guarded' => [Attempt::withGuardedNonStrict(), true]] as $profile => [$subject, $package]) {
+        identityAssert(!$subject->runByIdentity($pdo, $plan, $absent, ['label' => 'x']), "The $profile attempt first call returns false");
+        $first = $subject->settlement();
+        foreach ([
+            static fn() => $subject->runByIdentity($pdo, $plan, $absent, ['label' => 'y']),
+            static fn() => $subject->run($pdo, new SafeMatchedMutationPlan($schema, 'unused', 'n', ['label']), 0, ['label' => 'y'], Ownership::Owned),
+        ] as $again) {
+            try {
+                $again();
+                identityAssert(false, "The $profile attempt must refuse a second call");
+            } catch (Throwable $refusal) {
+                identityAssert($package
+                    ? $refusal instanceof TransactionLifecycleException && !$refusal instanceof LogicException && $refusal instanceof PhpPersistenceExceptionInterface
+                    : $refusal::class === LogicException::class, "The $profile refusal type is the expected one");
+            }
+            identityAssert($subject->settlement() === $first, "The $profile first receipt is unchanged");
+        }
+        $restored = unserialize(serialize($subject));
+        identityAssert($restored instanceof Attempt && $restored->settlement() == $first, "The $profile consumed attempt round-trips with its receipt");
+        try {
+            $restored->runByIdentity($pdo, $plan, $absent, ['label' => 'z']);
+            identityAssert(false, "The restored $profile attempt stays consumed");
+        } catch (Throwable $refusal) {
+            identityAssert($package ? $refusal instanceof TransactionLifecycleException : $refusal::class === LogicException::class, "The restored $profile attempt keeps its refusal type");
+        }
+    }
 } finally {
     unset($pdo);
     $observer->exec("DROP TABLE IF EXISTS $table");

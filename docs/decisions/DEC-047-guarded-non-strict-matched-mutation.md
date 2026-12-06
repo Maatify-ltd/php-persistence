@@ -2,12 +2,12 @@
 
 - **Decision ID:** `DEC-047`
 - **Title:** Guarded non-strict matched mutation
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-12-05`
 - **Decision Authority:** The Project Owner's compatibility constraint and the Technical Lead's [approved D1-R3 design](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7442877310) and [bounded implementation assignment](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7442901453).
 - **Scope / Concern:** D1 only: one additive opt-in factory for identity-based matched mutation on an otherwise eligible non-strict session.
 - **Supersedes:** —
-- **Superseded By:** —
+- **Superseded By:** [DEC-049](./DEC-049-matched-mutation-lifecycle-refusals.md)
 - **Canonical Contract / Current Owner:** [Package Reference, guarded non-strict matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation-unreleased). [DEC-037](DEC-037-safe-matched-mutation.md) and [DEC-045](DEC-045-matched-mutation-by-complete-identity.md) remain `ACTIVE`.
 
 ## Context

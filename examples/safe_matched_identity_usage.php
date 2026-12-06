@@ -163,17 +163,17 @@ try {
     echo "Input -> a catalog keyed by the textual code; 'ABC-001' is renamed, 'ABC-002' is its neighbour\n";
     $plan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $catalog, keyColumns: ['code' => Domain::text()], writableColumns: ['label']);
 
-    $durable = new Attempt();
+    $durable = Attempt::withLifecycleFailures();
     php_persistence_example_assert($durable->runByIdentity($pdo, $plan, 'ABC-001', ['label' => 'renamed']), 'The scalar identity must match');
     php_persistence_example_assert(php_persistence_example_identity_next($durable) === 'idle-confirmed', 'An idle session ends Owned and confirmed');
     php_persistence_example_assert($labelOf($catalog, 'ABC-001') === 'renamed' && $labelOf($catalog, 'ABC-002') === 'second', 'Only the identified row changed, and it is durable');
-    $absent = new Attempt();
+    $absent = Attempt::withLifecycleFailures();
     php_persistence_example_assert(!$absent->runByIdentity($pdo, $plan, ['code' => 'MISSING'], ['label' => 'unused']), 'A missing identity returns false, given as a map');
     php_persistence_example_assert($absent->settlement()?->operationOutcome === Effect::NoMatch, 'Absence carries its own evidence, it is not a failure');
     echo "Result -> an idle session ran Owned and durable; an unknown identity returned false and changed nothing\n";
 
     $pdo->beginTransaction();
-    $pending = new Attempt();
+    $pending = Attempt::withLifecycleFailures();
     php_persistence_example_assert($pending->runByIdentity($pdo, $plan, 'ABC-002', ['label' => 'second renamed']), 'The joined change must match');
     php_persistence_example_assert($pending->settlement()?->operationOutcome === Effect::PendingHost, 'True inside your transaction is pending, not durable');
     php_persistence_example_assert(php_persistence_example_identity_next($pending) === 'host-transaction-active', 'The Host owns the outer end');
@@ -184,7 +184,7 @@ try {
 
     // Failure: a duplicate label violates a unique key inside the UPDATE.
     $pdo->beginTransaction();
-    $failing = new Attempt();
+    $failing = Attempt::withLifecycleFailures();
     $driverFailure = null;
     try {
         $failing->runByIdentity($pdo, $plan, 'ABC-002', ['label' => 'renamed']);
@@ -203,7 +203,7 @@ try {
         writableColumns: ['label'],
     );
 
-    $owned = new Attempt();
+    $owned = Attempt::withLifecycleFailures();
     php_persistence_example_assert($owned->runByIdentity($pdo, $composite, ['code' => 'ABC-001', 'tenant_id' => 43], ['label' => 'tenant 43'], Ownership::Owned), 'The identity may be given in any order');
     php_persistence_example_assert(php_persistence_example_identity_next($owned) === 'idle-confirmed', 'Explicit Owned on an idle session is confirmed');
     php_persistence_example_assert(
@@ -212,7 +212,7 @@ try {
     );
 
     $pdo->beginTransaction();
-    $joined = new Attempt();
+    $joined = Attempt::withLifecycleFailures();
     php_persistence_example_assert($joined->runByIdentity($pdo, $composite, ['tenant_id' => '42', 'code' => 'ABC-001'], ['label' => 'tenant 42'], Ownership::JoinHost), 'The explicit JoinHost identity must match');
     php_persistence_example_assert($joined->settlement()?->operationOutcome === Effect::PendingHost, 'Explicit JoinHost leaves the change pending');
     php_persistence_example_assert(php_persistence_example_identity_next($joined) === 'host-transaction-active' && $pdo->inTransaction(), 'The Host transaction is still active');
@@ -224,7 +224,7 @@ try {
     );
 
     $pdo->beginTransaction();
-    $mismatch = new Attempt();
+    $mismatch = Attempt::withLifecycleFailures();
     $refused = null;
     try {
         $mismatch->runByIdentity($pdo, $composite, ['tenant_id' => 42, 'code' => 'ABC-001'], ['label' => 'never'], Ownership::Owned);
@@ -257,7 +257,7 @@ try {
         return $value;
     };
     $binaryPlan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $binaries, keyColumns: ['token' => Domain::binary()], writableColumns: ['label']);
-    $binaryAttempt = new Attempt();
+    $binaryAttempt = Attempt::withLifecycleFailures();
     php_persistence_example_assert($binaryAttempt->runByIdentity($pdo, $binaryPlan, $binaryTokens[0], ['label' => 'matched']), 'The binary identity must match');
     php_persistence_example_assert(
         php_persistence_example_identity_next($binaryAttempt) === 'idle-confirmed' && $binaryAttempt->settlement()?->operationOutcome === Effect::Committed,
@@ -268,7 +268,7 @@ try {
         'Only the exact bytes changed: the same bytes plus a trailing NUL and an unrelated non-text key are untouched',
     );
     $widePlan = new SafeMatchedIdentityMutationPlan(schema: $schema, table: $wide, keyColumns: ['id' => Domain::integer(0, '18446744073709551615')], writableColumns: ['label']);
-    $wideAttempt = new Attempt();
+    $wideAttempt = Attempt::withLifecycleFailures();
     php_persistence_example_assert($wideAttempt->runByIdentity($pdo, $widePlan, '18446744073709551615', ['label' => 'changed']), 'The unsigned identity must match');
     php_persistence_example_assert(
         php_persistence_example_identity_next($wideAttempt) === 'idle-confirmed' && $wideAttempt->settlement()?->operationOutcome === Effect::Committed,

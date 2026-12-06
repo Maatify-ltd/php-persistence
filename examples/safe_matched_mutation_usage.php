@@ -36,17 +36,17 @@ $exampleFailure = null;
 try {
     $observer->exec("INSERT INTO $table VALUES (1, 42, 'original')");
     echo "Input -> catalog 42 already has the requested label; catalog 99 is absent\n";
-    $unchanged = new Attempt();
+    $unchanged = Attempt::withLifecycleFailures();
     php_persistence_example_assert($unchanged->run($pdo, $plan, 42, ['label' => 'original'], Ownership::Owned), 'Existing unchanged label must match');
     php_persistence_example_assert($unchanged->settlement()?->disposition === Disposition::IdleConfirmed, 'Owned result must leave a confirmed idle PDO');
-    $absent = new Attempt();
+    $absent = Attempt::withLifecycleFailures();
     php_persistence_example_assert(!$absent->run($pdo, $plan, 99, ['label' => 'unused'], Ownership::Owned), 'Absent target must not match');
     php_persistence_example_assert($absent->settlement()?->operationOutcome === Effect::NoMatch, 'Absence must carry its own evidence');
     echo "Result -> an unchanged target returned true and a missing target returned false\n";
 
     $pdo->beginTransaction();
     $pdo->exec("INSERT INTO $table VALUES (2, 43, 'caller')");
-    $pending = new Attempt();
+    $pending = Attempt::withLifecycleFailures();
     php_persistence_example_assert($pending->run($pdo, $plan, 42, ['label' => 'updated'], Ownership::JoinHost), 'Joined change must match');
     php_persistence_example_assert($pending->settlement()?->operationOutcome === Effect::PendingHost, 'Joined success is pending the caller');
     php_persistence_example_assert($pending->settlement()?->disposition === Disposition::HostActiveConfirmed, 'Host transaction must stay active');
