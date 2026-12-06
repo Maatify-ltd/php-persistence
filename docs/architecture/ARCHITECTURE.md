@@ -75,8 +75,11 @@ src/
 │   ├── Enum/SortDirectionEnum.php
 │   ├── Exception/{InvalidPaginationConfigurationException,
 │   │              InvalidPaginationQueryException,
-│   │              PaginationExecutionException}.php
-│   ├── Repository/{HostSnapshotRetirement,PdoPageReadAttempt,PdoPaginator}.php
+│   │              PaginationExecutionException,
+│   │              PaginationLifecycleException}.php
+│   ├── Repository/{HostSnapshotRetirement,PdoOneShotPageReadAttempt,
+│   │               PdoPageReadAttempt (deprecated facade),PdoPaginator}.php
+│   │               + @internal PageReadAttemptExecution
 │   └── ValueObject/SortWhitelist.php
 └── Transaction/
     ├── Command/{TransactionDecisionCommand,VerifiedTransactionDecisionCommand}.php

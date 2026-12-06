@@ -15,6 +15,7 @@ use Maatify\PhpPersistence\Pagination\Enum\PageReadScopeEnum;
 use Maatify\PhpPersistence\Pagination\Enum\SortDirectionEnum;
 use Maatify\PhpPersistence\Pagination\ValueObject\SortWhitelist;
 use Maatify\PhpPersistence\Pagination\Exception\InvalidPaginationQueryException;
+use Maatify\PhpPersistence\Pagination\Repository\PageReadAttemptExecution;
 use Maatify\PhpPersistence\Pagination\Repository\PageReadEvidence;
 use Maatify\PhpPersistence\Pagination\Repository\PaginationConnection;
 use Maatify\PhpPersistence\Pagination\Repository\PaginationStatement;
@@ -456,8 +457,8 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         $evidence->enter(PageReadFailureStageEnum::Read);
         $evidence->failed(new RuntimeException('primary read failure'));
 
-        (new ReflectionMethod(PdoPageReadAttempt::class, 'rollBackAfterReadFailure'))
-            ->invoke(new PdoPageReadAttempt(), new PaginationConnection($reader, true), $resources, $evidence, $session);
+        (new ReflectionMethod(PageReadAttemptExecution::class, 'rollBackAfterReadFailure'))
+            ->invoke(new PageReadAttemptExecution(static fn(): PageReadPolicyEnum => PageReadPolicyEnum::SnapshotRequired), new PaginationConnection($reader, true), $resources, $evidence, $session);
         $receipt = $evidence->settle()->jsonSerialize();
 
         self::assertSame('UNKNOWN', $receipt['transactionOutcome']);
@@ -1227,8 +1228,8 @@ final class PdoPageReadAttemptIntegrationTest extends PaginationIntegrationTestC
         if (! $owned) {
             $arguments[] = true;
         }
-        $method = new ReflectionMethod(PdoPageReadAttempt::class, $owned ? 'readOwned' : 'readHostManaged');
-        $failure = $this->thrownBy(static fn() => $method->invoke(new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction), ...$arguments));
+        $method = new ReflectionMethod(PageReadAttemptExecution::class, $owned ? 'readOwned' : 'readHostManaged');
+        $failure = $this->thrownBy(static fn() => $method->invoke(new PageReadAttemptExecution(static fn(): PageReadPolicyEnum => PageReadPolicyEnum::SnapshotOrHostTransaction), ...$arguments));
 
         return [$evidence, $failure];
     }

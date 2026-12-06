@@ -10,6 +10,7 @@ Availability follows §8.2(3): `Unreleased` before a change is allocated to a re
 |---|---|---|---|---|
 | `DEP-001` | `Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt` with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: `Unreleased` |
 | `DEP-002` | Default construction and legacy lifecycle contract of `Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt`: `new PdoSafeMatchedMutationAttempt()` and its native `LogicException` repeat refusal (the class itself, `run()`, `runByIdentity()` and `settlement()` are not deprecated) | `PdoSafeMatchedMutationAttempt::withLifecycleFailures()` (same class) with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (`run()` in 1.0.0, `runByIdentity()` in 1.1.0). Replacement and deprecation marking: `Unreleased` |
+| `DEP-003` | `Maatify\PhpPersistence\Pagination\Repository\PdoPageReadAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Pagination\Repository\PdoOneShotPageReadAttempt` with `Maatify\PhpPersistence\Pagination\Exception\PaginationLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: `Unreleased` |
 
 Later units of the same remediation append their own obligations here, one entry per contract identity.
 
@@ -102,3 +103,47 @@ Consumer identities are those of DEP-001 (neutral identifiers `C-01` to `C-06`);
 - **Status:** `DEPRECATED`. The old contract stays supported with its published guarantees.
 - **Authority:** Project Owner remediation direction and the Technical Lead's accepted design and U2 assignment for issue #136; decision [DEC-049](docs/decisions/DEC-049-matched-mutation-lifecycle-refusals.md).
 - **Retirement gate (Public Contract Evolution Standard §9):** the obligation is reviewed at each eligible Owner-approved breaking boundary. At the first eligible boundary, and at each later one while the obligation stays open, it is either removed with evidence or explicitly deferred by the Owner with a rationale and a next review boundary. A review boundary is a time for evaluation and does not by itself permit removal. Continuing or unknown consumer usage is not by itself evidence of ineligibility, and no all-consumers-migrated condition or other release gate is added here. Removal is not allowed in a Stable minor or patch release, on an arbitrary date or in a major created only for cleanup. No automatic removal and no forced migration are implied.
+
+## DEP-003 — `PdoPageReadAttempt`
+
+### 1. Contract and scope
+
+- **Old contract:** `PdoPageReadAttempt` as published in `1.1.0`: `__construct(PageReadPolicyEnum $policy = PageReadPolicyEnum::SnapshotRequired)` with a promoted private readonly policy, `run(PDO, PdoPaginationQueryDescriptor, PageRequest, PaginationConfig, callable): PageResultDTO` and `settlement(): ?PageReadSettlementDTO`. A second or reentrant call throws `LogicException('A page read attempt can only run once.')` before any I/O and keeps the first receipt. `serialize()` throws `LogicException('A page read attempt cannot be serialized.')` and restoration throws `LogicException('A page read attempt cannot be restored from serialized data.')`.
+- **Replacement:** `PdoOneShotPageReadAttempt` with the same constructor parameter name, type and default, the same methods, return types, generic mapper contract, policy, admission, owned and Host-managed paths and receipt types and evidence. Its lifecycle refusals (repeat, reentry, serialization, restoration) throw `PaginationLifecycleException`, a `SystemMaatifyException` carrying `PhpPersistenceExceptionInterface`. Restoration is refused without reading any serialized field or uninitialized property.
+- **Scope kept narrow:** what is deprecated is the contract of the old final FQCN `PdoPageReadAttempt`, including its published lifecycle-refusal behavior. PHP's `LogicException` type is not deprecated, and a genuine external `LogicException` stays an external failure. The capability (a one-shot page read with a receipt), `PageReadPolicyEnum`, the receipt DTO and the enums are not deprecated and are shared by the replacement.
+
+### 2. Why the legacy class cannot be corrected in place, and the migration
+
+- **Proof of the break:** `MaatifyException` extends `RuntimeException`, while `LogicException` extends `Exception`, so one exception object cannot satisfy both. Replacing the thrown type inside the published class would stop `catch (LogicException)` handlers from catching repeated, reentrant or serialized use. Restoration allocates an object without a constructor, so a same-class opt-in cannot choose the refusal type from an untrusted payload; as for the transaction attempt in DEC-048, an unconditional refusal needs a distinct class. The difference from the transaction attempt is the promoted readonly constructor: a repeated explicit constructor call is a PHP engine `Error` here, not a no-op. A duplicated state machine is excluded: both classes are thin facades over one internal engine, `PageReadAttemptExecution`, which runs the one page engine `PdoPaginationExecution`.
+- **Constructor and restoration behavior:** the published constructor initializes a promoted readonly policy, so a repeated explicit constructor call is a PHP engine `Error`, not a no-op as in DEP-001. Both classes keep that behavior, never reset a started or consumed attempt, and keep the policy immutable. An object allocated without its constructor has an uninitialized policy, which is read only where the state machine needs it, as published; no default policy is invented. Observing such an object with `settlement()` stays compatible. Restoration is refused unconditionally in both classes, including crafted payloads and constructor-less objects.
+- **Evidence:** the legacy unit, regression, integration, admission, transport and trace tests, with the same scenarios and assertions (the legacy integration file only retargets its reflection seams to the engine that now holds the moved private methods); focused tests of both facades (exact public shape and defaults, hierarchy and marker, repeat and reentry before driver I/O, receipt identity, same-type external Throwable, serialization and restoration, private clone, constructor immutability and consumption); runtime scenarios of both facades against a real server in required CI; and a line-by-line parity of the extracted engine with the former class body, whose only difference is the policy read through a reader.
+- **Migration:** `new PdoPageReadAttempt(...)` becomes `new PdoOneShotPageReadAttempt(...)` with the same arguments. Code that type-hints, imports or uses `instanceof` on `PdoPageReadAttempt` must migrate those references too, because the two final classes are unrelated types. A `catch (LogicException)` meant for a repeated, reentrant or serialized use becomes `catch (PaginationLifecycleException)`. `catch (PhpPersistenceExceptionInterface)` is broader and not an equivalent of the lifecycle catch. A deliberately broader `LogicException` catch stays valid for genuine external native failures, but it does not catch the new refusal. See the [usage guide](docs/guides/USAGE_GUIDE.md#optional-page-read-attempt) and the [runnable example](examples/pagination_page_read_usage.php).
+- **Intentional semantic deltas:** none for the legacy class. The replacement differs only in the lifecycle refusal type. No internal exception delta was introduced.
+
+### 3. Deprecation start and availability
+
+- **Started in:** `Unreleased`. Recorded in the DocBlock of `PdoPageReadAttempt` and in this file; no release target has been allocated.
+- **Legacy class:** Published in `1.1.0` and still supported with its published guarantees.
+- **Replacement:** `Unreleased`; not in `1.1.0` or any earlier version.
+- **Not established:** the next version number and any date. No publication is claimed.
+
+### 4. Known consumers and migration status
+
+Consumer identities are those of DEP-001; their names are not published here. The evidence is the earlier scoped scan recorded for DEP-001 and the accepted [#136 R2 supplement](https://github.com/Maatify-ltd/php-persistence/issues/136#issuecomment-7454851336), which covers all three affected class names. It is reused here, not re-executed, and it is not a claim of universal non-use.
+
+| Consumer | Declared requirement | Can its pinned version contain `PdoPageReadAttempt`? | Use of the class | Migration status |
+|---|---|---|---|---|
+| `C-01` | `^1.1` | Yes (admits `1.1.0`) | None found in 122 `.php` files at the default-branch snapshot recorded in DEP-001 | No migration identified in that snapshot; adoption on hold (DEP-001) |
+| `C-02` | `1.0.0-rc.2 <=1.0.0-rc.2` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+| `C-03` | `>=1.0.0-rc.2 <=1.0.0-rc.2` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+| `C-04` | `^1.0` (can select `1.1.0`) | Yes | None found in 179 `.php` files at the default-branch snapshot recorded in DEP-001 | No migration identified in that snapshot |
+| `C-05` | `>=1.0.0-rc.1 <=1.0.0-rc.1` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+| `C-06` | `>=1.0.0-rc.1 <=1.0.0-rc.1` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+
+- **Limits:** the scans cover the `.php` files of the default branch of `C-01` and `C-04` at those snapshots only. Other branches, upgrades, non-PHP files, later commits and use by consumers outside the checked set or the organization are `unknown`; absence there is not presumed. No consumer repository was read or changed for this unit and no rescan was run. `DEP-001` and `DEP-002` are unchanged.
+
+### 5. Obligation status and authority
+
+- **Status:** `DEPRECATED`. The old contract stays supported with its published guarantees.
+- **Authority:** Project Owner remediation direction and the Technical Lead's accepted design and U3 assignment for issue #136; decision [DEC-050](docs/decisions/DEC-050-one-shot-page-read-attempt.md).
+- **Retirement gate (Public Contract Evolution Standard §9):** the obligation is reviewed at each eligible Owner-approved breaking boundary. At the first eligible boundary, and at each later one while the obligation stays open, it is either removed with evidence or explicitly deferred by the Owner with a rationale and a next review boundary. A review boundary is a time for evaluation and does not by itself permit removal. Continuing or unknown consumer usage is not by itself evidence of ineligibility, and no other release gate is added here. Removal is not allowed in a Stable minor or patch release, on an arbitrary date or in a major created only for cleanup. No runtime warning, automatic removal or forced migration is implied.

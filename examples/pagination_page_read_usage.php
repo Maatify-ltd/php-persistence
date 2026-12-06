@@ -3,8 +3,13 @@
 declare(strict_types=1);
 
 /**
- * Page read attempt against a disposable database. Added in 1.1.0: this capability
- * is not in the 1.0.0 release.
+ * Page read attempt against a disposable database. The capability was added in
+ * 1.1.0 and is not in the 1.0.0 release. This example uses
+ * `PdoOneShotPageReadAttempt`, which is Unreleased candidate-only code and is
+ * absent from the tagged 1.1.0 example, which uses `PdoPageReadAttempt`. The
+ * deprecated `PdoPageReadAttempt` has the same behavior but refuses a
+ * repeated or reentrant call with a native `LogicException`. Do not copy this
+ * example against a tagged 1.1.0 install; use the class name of that release.
  *
  * It shows one consistent page on the Host's own PDO, the explicit
  * Host-transaction policy, and failure handling through the receipt. Every
@@ -26,7 +31,7 @@ use Maatify\PhpPersistence\Pagination\Enum\PageReadConsistencyEnum;
 use Maatify\PhpPersistence\Pagination\Enum\PageReadHostActionEnum;
 use Maatify\PhpPersistence\Pagination\Enum\PageReadPolicyEnum;
 use Maatify\PhpPersistence\Pagination\Enum\SortDirectionEnum;
-use Maatify\PhpPersistence\Pagination\Repository\PdoPageReadAttempt;
+use Maatify\PhpPersistence\Pagination\Repository\PdoOneShotPageReadAttempt;
 use Maatify\PhpPersistence\Pagination\ValueObject\SortWhitelist;
 
 require_once __DIR__ . '/../vendor/autoload.php';
@@ -135,7 +140,7 @@ function php_persistence_example_apply_host_action(
  * @return PageResultDTO<TItem>
  */
 function php_persistence_example_read_page(
-    PdoPageReadAttempt $attempt,
+    PdoOneShotPageReadAttempt $attempt,
     array &$host,
     PdoPaginationQueryDescriptor $query,
     PaginationConfig $config,
@@ -305,7 +310,7 @@ try {
     $host = php_persistence_example_host(php_persistence_example_connect());
 
     // Simple use: the Host's idle PDO, no transaction SQL in the application.
-    $read = new PdoPageReadAttempt();
+    $read = new PdoOneShotPageReadAttempt();
     $page = php_persistence_example_read_page($read, $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
     php_persistence_example_assert($page->total === 3 && $page->filtered === 2 && $page->data === [['id' => 1], ['id' => 3]], 'unexpected page');
     php_persistence_example_assert($read->settlement()?->consistency === PageReadConsistencyEnum::SingleSnapshot, 'one owned snapshot');
@@ -313,7 +318,7 @@ try {
 
     // Inside its own transaction, the Host selects the Host-managed policy explicitly.
     php_persistence_example_host_pdo($host)->beginTransaction();
-    $hostRead = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+    $hostRead = new PdoOneShotPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
     php_persistence_example_read_page($hostRead, $host, $query, $config, $mapper, $rollBackHostScope, $endSession, $secondary);
     php_persistence_example_assert($hostRead->settlement()?->consistency === PageReadConsistencyEnum::HostDefined, 'the Host transaction defines consistency');
     php_persistence_example_assert(php_persistence_example_host_pdo($host)->inTransaction(), 'the Host transaction is untouched');
@@ -322,7 +327,7 @@ try {
     // Owned read, mapper failure: the attempt rolls back and confirms the idle session (action NONE).
     $mapperFailure = new RuntimeException('Example mapper failure.');
     $failingMapper = static fn(array $row): never => throw $mapperFailure;
-    $ownedFailure = new PdoPageReadAttempt();
+    $ownedFailure = new PdoOneShotPageReadAttempt();
     try {
         php_persistence_example_read_page($ownedFailure, $host, $query, $config, $failingMapper, $noHostScope, $endSession, $secondary);
     } catch (RuntimeException $failure) {
@@ -333,7 +338,7 @@ try {
 
     // Host-managed read, mapper failure: the same session was observed, so the Host resolves its own scope.
     php_persistence_example_host_pdo($host)->beginTransaction();
-    $hostFailure = new PdoPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
+    $hostFailure = new PdoOneShotPageReadAttempt(PageReadPolicyEnum::SnapshotOrHostTransaction);
     try {
         php_persistence_example_read_page($hostFailure, $host, $query, $config, $failingMapper, $rollBackHostScope, $endSession, $secondary);
     } catch (RuntimeException $failure) {
@@ -345,7 +350,7 @@ try {
     // The Host session is lost while the page is read: the attempt cannot confirm it and the Host stops the PDO.
     $lostSession = $host['session'];
     $lost = false;
-    $lostRead = new PdoPageReadAttempt();
+    $lostRead = new PdoOneShotPageReadAttempt();
     try {
         php_persistence_example_read_page($lostRead, $host, $query, $config, static function (array $row) use ($admin, $lostSession, $mapper, &$lost): array {
             // Simulates a connection loss from outside; the mapper never uses the Host PDO.
@@ -363,7 +368,7 @@ try {
     php_persistence_example_assert($host['state'] === 'retired' && $host['pdo'] === null, 'the Host stopped the PDO and confirmed its session ended');
     // Further work uses a new Host connection.
     $host = php_persistence_example_host(php_persistence_example_connect());
-    php_persistence_example_read_page(new PdoPageReadAttempt(), $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
+    php_persistence_example_read_page(new PdoOneShotPageReadAttempt(), $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
     php_persistence_example_assert($secondary === [], 'no recovery failed');
 } catch (Throwable $caught) {
     $exampleFailure = $caught;

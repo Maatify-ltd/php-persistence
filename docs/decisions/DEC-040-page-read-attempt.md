@@ -1,12 +1,12 @@
 # DEC-040 — Page read attempt on the Host's own PDO
 
 - **Decision ID:** `DEC-040`
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-11-30`
 - **Decision Authority:** Project Owner. [Final design R4](https://github.com/Maatify-ltd/php-persistence/issues/121#issuecomment-7265338146) approved with [WU-R execution authorization](https://github.com/Maatify-ltd/php-persistence/issues/121#issuecomment-7265361480).
 - **Scope / Concern:** The optional read capability `Pagination\Repository\PdoPageReadAttempt`, its policy, admission, state machine and settlement receipt. The write capability of #121 (WU-W) is outside this decision.
 - **Supersedes:** —
-- **Superseded By:** —
+- **Superseded By:** [DEC-050](./DEC-050-one-shot-page-read-attempt.md)
 - **Canonical Contract / Current Owner:** [Package Reference §5.3.6](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#536-optional-page-read-attempt).
 
 ## Context
