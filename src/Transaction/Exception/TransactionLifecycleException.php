@@ -18,6 +18,10 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
  *   withGuardedNonStrict(): a repeated or reentrant call of either entry point only.
  *   That class rejects neither clone nor serialization and promises no format.
  *
+ * - PdoMatchedMutationOwner and PdoBoundMatchedMutationAttempt: a repeated or reentrant
+ *   call, an object no factory issued, an explicit serialization or restoration, and a
+ *   normal result that had no authentic handoff because the attempt's lease was lost.
+ *
  * The refusal happens before any I/O and never replaces an earlier receipt. It
  * is a programming error of the caller, not a database failure and not a
  * business validation conflict. It is never used for a genuine external

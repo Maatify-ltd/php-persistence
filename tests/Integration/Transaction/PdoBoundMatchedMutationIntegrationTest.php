@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
+use Maatify\PhpPersistence\Tests\Integration\Support\PartnerProcess;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan as Plan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
@@ -16,12 +17,15 @@ use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionExcepti
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Bound;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
+use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationTerminalRecord;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt as Unbound;
+use Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim as Claim;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
 use PDOException;
 use Pdo\Mysql;
 use PHPUnit\Framework\Attributes\DataProvider;
+use ReflectionProperty;
 use Throwable;
 
 /** Actual production entry points on a real engine: the bound attempt over the existing matched engine. */
@@ -51,9 +55,9 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
     }
 
     /** @param class-string<PDO> $class */
-    private function connection(string $class = PDO::class, bool $emulated = false, bool $buffered = true, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true): PDO
+    private function connection(string $class = PDO::class, bool $emulated = false, bool $buffered = true, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true, ?string $relayPort = null): PDO
     {
-        $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
+        $dsn = 'mysql:host=' . ($relayPort === null ? self::setting('HOST') : '127.0.0.1') . ';port=' . ($relayPort ?? self::setting('PORT')) . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
         $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_USE_BUFFERED_QUERY => $buffered, Mysql::ATTR_MULTI_STATEMENTS => false]);
         $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
         $this->owned[] = $pdo;
@@ -224,8 +228,10 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         $first = $owner->newAttempt();
         $second = $owner->newAttempt();
         $seen = [];
-        set_error_handler(function (int $level, string $message) use ($first, $second, $pdo, &$seen): bool {
+        $during = 'unset';
+        set_error_handler(function (int $level, string $message) use ($first, $second, $pdo, &$seen, &$during): bool {
             if ($seen === []) {
+                $during = $first->settlement();
                 foreach ([$first, $second] as $attempt) {
                     try {
                         $attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 9]);
@@ -251,6 +257,7 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         }
 
         self::assertSame([TransactionLifecycleException::class, InvalidTransactionConfigurationException::class], $seen);
+        self::assertNull($during, 'The running operation has no receipt while a handler reenters.');
         self::assertSame(Disposition::IdleConfirmed, $first->settlement()?->disposition, 'The running operation settled normally.');
         self::assertSame(Effect::RolledBack, $first->settlement()->operationOutcome);
         self::assertSame(Disposition::NoAccess, $second->settlement()?->disposition, 'The busy refusal has its own receipt.');
@@ -308,5 +315,149 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         }
         self::assertTrue($owner->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 9]), 'Legacy handback leaves the registered owner usable.');
         self::assertInstanceOf(Bound::class, $owner->newAttempt());
+    }
+
+    /** @return iterable<string, array{string, Transaction, Effect, Stage, string}> */
+    public static function commitBoundaries(): iterable
+    {
+        yield 'COMMIT sent, reply lost' => ['after', Transaction::Unknown, Effect::Unknown, Stage::Commit, 'SERVER OK WITHHELD'];
+        yield 'COMMIT acknowledged, post-check fails' => ['after-ack', Transaction::Committed, Effect::Committed, Stage::Confirmation, 'SERVER OK FORWARDED'];
+    }
+
+    #[DataProvider('commitBoundaries')]
+    public function testCommitBoundaryLossesRetireStickyWithoutBlindRollbackOrRetry(
+        string $fault,
+        Transaction $transaction,
+        Effect $effect,
+        Stage $stage,
+        string $ledger,
+    ): void {
+        $relay = PartnerProcess::start([PHP_BINARY, dirname(__DIR__) . '/Support/SnapshotEndResponseProxy.php', 'COMMIT AND NO CHAIN NO RELEASE', $fault]);
+        $pdo = null;
+        try {
+            $ready = $relay->readLine(10.0);
+            self::assertMatchesRegularExpression('/\AREADY 127\.0\.0\.1:[0-9]+\z/', $ready);
+            $pdo = $this->connection(relayPort: substr($ready, strlen('READY 127.0.0.1:')));
+            $owner = Owner::strictIdentity($pdo);
+            $attempt = $owner->newAttempt();
+            try {
+                $attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 35]);
+                self::fail('A lost COMMIT boundary cannot return normally.');
+            } catch (Throwable $first) {
+                self::assertNotInstanceOf(TransactionLifecycleException::class, $first);
+            }
+            $receipt = $attempt->settlement();
+            self::assertNotNull($receipt);
+            self::assertSame($effect, $receipt->operationOutcome);
+            self::assertSame($transaction, $receipt->transactionOutcome);
+            self::assertSame(Disposition::DiscardRequired, $receipt->disposition);
+            self::assertSame($stage, $receipt->failureStage);
+            self::assertSame($ledger, $relay->readLine(10.0), 'The command ledger shows what reached the server and what was withheld.');
+            self::assertSame($first, self::terminalOf($attempt)->first, 'The terminal record holds the exact first Throwable.');
+            self::assertTrue($owner->isStopped());
+
+            $next = $owner->newAttempt();
+            try {
+                $next->runByIdentity($pdo, $this->plan(), 1, ['v' => 36]);
+                self::fail('A retired connection never gets a blind retry.');
+            } catch (InvalidTransactionConfigurationException) {
+                self::assertSame(Disposition::NoAccess, $next->settlement()?->disposition);
+            }
+            self::assertTrue($owner->isStopped(), 'Sticky: nothing cleared the stop.');
+            self::assertSame('35', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"), 'The accepted COMMIT persisted and no rollback or retry followed.');
+        } finally {
+            unset($first, $receipt, $attempt, $next, $owner);
+            $pdo = null;
+            $relay->stop();
+        }
+    }
+
+    public function testExternalFirstThrowableEscapesByExactIdentityAndIsRecordedOnce(): void
+    {
+        $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $known = new TransactionLifecycleException('external host failure');
+        set_error_handler(static function () use ($known): never {
+            throw $known;
+        });
+        try {
+            $attempt->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+            self::fail('The handler throws during the driver call.');
+        } catch (Throwable $caught) {
+            self::assertSame($known, $caught, 'An external Throwable, even of the lifecycle type, is never reclassified.');
+        } finally {
+            restore_error_handler();
+        }
+        self::assertSame($known, self::terminalOf($attempt)->first);
+        self::assertNotNull($attempt->settlement());
+        self::assertSame($attempt->settlement(), self::terminalOf($attempt)->settlement);
+    }
+
+    public function testLostAuthorityMidOperationFailsClosedWithoutTouchingAnythingElse(): void
+    {
+        $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        $sessionId = $this->scalar($pdo, 'SELECT CONNECTION_ID()'); // Read before any attempt exists, under the Host's own authority.
+        $attempt = $owner->newAttempt();
+        $claims = (new ReflectionProperty(Claim::class, 'claims'))->getValue();
+        self::assertInstanceOf(\WeakMap::class, $claims);
+        set_error_handler(static function () use ($claims, $pdo): bool {
+            unset($claims[$pdo]); // The authority vanishes while the operation is inside a driver call.
+
+            return true;
+        });
+        try {
+            $attempt->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+            self::fail('A lost authority is never a normal success.');
+        } catch (Failure) {
+        } finally {
+            restore_error_handler();
+        }
+        $receipt = $attempt->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Disposition::DiscardRequired, $receipt->disposition, 'Missing handoff never reads as clearance.');
+        self::assertTrue($owner->isStopped(), 'An owner that lost authority during its operation is stopped.');
+        self::assertTrue($pdo->inTransaction(), 'No blind rollback was sent without authority.');
+        $next = $owner->newAttempt();
+        try {
+            $next->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+            self::fail('No authority remains for another attempt.');
+        } catch (InvalidTransactionConfigurationException) {
+            self::assertSame(Disposition::NoAccess, $next->settlement()?->disposition);
+        }
+        self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"));
+        // No SQL on the stopped connection: the Host disposes of it and the observer confirms the session ended
+        // before the fixture teardown sends any DDL.
+        $this->forget($pdo);
+        unset($pdo, $owner, $attempt, $next, $receipt, $claims);
+        $this->confirmSessionEnd($sessionId);
+    }
+
+    /** Drops the fixture's own reference to a connection that the Host disposes of. */
+    private function forget(PDO $connection): void
+    {
+        $this->owned = array_values(array_filter($this->owned, static fn(PDO $kept): bool => $kept !== $connection));
+    }
+
+    /** Waits until the server ended the disposed session, so the teardown DDL never waits on its lock. */
+    private function confirmSessionEnd(string $sessionId): void
+    {
+        for ($attempt = 0; $attempt < 50; ++$attempt) {
+            gc_collect_cycles();
+            if ($this->scalar($this->observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $sessionId) === '0') {
+                return;
+            }
+            usleep(100_000);
+        }
+        self::fail('The disposed session did not end on the server.');
+    }
+
+    private static function terminalOf(Bound $attempt): MatchedMutationTerminalRecord
+    {
+        $record = (new ReflectionProperty(Bound::class, 'terminal'))->getValue($attempt);
+        self::assertInstanceOf(MatchedMutationTerminalRecord::class, $record);
+
+        return $record;
     }
 }

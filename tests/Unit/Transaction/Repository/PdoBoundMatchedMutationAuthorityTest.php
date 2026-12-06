@@ -9,6 +9,7 @@ use LogicException;
 use Maatify\Exceptions\Exception\System\SystemMaatifyException;
 use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan as Plan;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
@@ -22,6 +23,7 @@ use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationTerminalRecord;
 use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Bound;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
 use Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim as Claim;
+use Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionLease;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
 use PHPUnit\Framework\TestCase;
@@ -364,29 +366,171 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         }
     }
 
-    public function testRegistryRetainsNeitherConnectionNorOwnerNorFailure(): void
+    /**
+     * The production graph with the terminal record intact: the attempt keeps its own first Throwable, the
+     * registry keeps nothing. Argument capture is disabled in traces so only the package's own references
+     * remain; an attached debugger that retains Throwables or frames is an environment artifact, not a registry
+     * leak, and is why this runs with the debugger off exactly as the CI does.
+     */
+    public function testRegistryRetainsNeitherConnectionNorOwnerNorFailureWithTheTerminalRecordIntact(): void
     {
+        $previous = ini_set('zend.exception_ignore_args', '1');
+        try {
+            gc_collect_cycles();
+            $baseline = self::trackedConnections();
+            $pdo = self::pdo();
+            $owner = Owner::strictIdentity($pdo);
+            $attempt = $owner->newAttempt();
+            $thrown = self::refusal(fn() => $attempt->runByIdentity($pdo, self::plan(), 1, self::values()));
+            self::assertInstanceOf(Error::class, $thrown);
+            self::assertNotNull($attempt->settlement());
+            $record = (new ReflectionProperty(Bound::class, 'terminal'))->getValue($attempt);
+            self::assertInstanceOf(MatchedMutationTerminalRecord::class, $record);
+            self::assertSame($thrown, $record->first, 'The terminal record is intact and holds the first Throwable.');
+            self::assertGreaterThanOrEqual(1, self::trackedConnections());
+
+            $weak = [
+                'connection' => WeakReference::create($pdo),
+                'owner' => WeakReference::create($owner),
+                'attempt' => WeakReference::create($attempt),
+                'throwable' => WeakReference::create($thrown),
+            ];
+            unset($owner, $attempt, $record, $thrown, $pdo);
+            gc_collect_cycles();
+
+            foreach ($weak as $name => $reference) {
+                self::assertNull($reference->get(), "No registry value keeps the $name.");
+            }
+            self::assertLessThanOrEqual($baseline, self::trackedConnections(), 'The record vanishes with the connection object.');
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
+        }
+    }
+
+    public function testAnUnsettledActiveLeaseKeepsBlockingAfterOwnerAndAttemptAreGone(): void
+    {
+        $pdo = self::pdo();
+        $registration = new MatchedMutationOwnerRegistration($pdo, false);
+        Claim::register($pdo, $registration);
+        $lease = Claim::acquireLease($pdo, $registration);
+        $leaseReference = WeakReference::create($lease);
+        unset($registration);
         gc_collect_cycles();
-        $baseline = self::trackedConnections();
+
+        self::assertTrue(Claim::exists($pdo), 'An active lease is a claim even when its owner is gone.');
+        self::assertNotNull($leaseReference->get(), 'The registry keeps the unsettled lease for the PDO object\'s life.');
+        self::assertPackageRefusal(self::refusal(fn() => Owner::strictIdentity($pdo)), InvalidTransactionConfigurationException::class);
+        self::assertPackageRefusal(self::refusal(fn() => Claim::acquire($pdo)), ProtectedTransactionException::class);
+        Claim::release($pdo);
+        self::assertTrue(Claim::exists($pdo), 'The legacy release never drops a lease.');
+    }
+
+    public function testHandoffTransitionsAreExplicitAndFailClosedForMissingStaleAndForeignLeases(): void
+    {
+        $pdo = self::pdo();
+        $registration = new MatchedMutationOwnerRegistration($pdo, false);
+        Claim::register($pdo, $registration);
+        $lease = Claim::acquireLease($pdo, $registration);
+
+        self::assertFalse(Claim::releaseLease($pdo, new \Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionLease()), 'A foreign lease changes nothing.');
+        self::assertFalse(Claim::retireLease($pdo, new \Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionLease()));
+        self::assertTrue(Claim::isLeaseCurrent($pdo, $lease), 'The foreign handoff attempts did not touch the real lease.');
+        self::assertTrue(Claim::retireLease($pdo, $lease));
+        self::assertFalse(Claim::retireLease($pdo, $lease), 'A stale lease cannot hand off twice.');
+        self::assertFalse(Claim::releaseLease($pdo, $lease), 'A retired connection is never released.');
+        self::assertTrue(Claim::isRetiredBy($pdo, $registration));
+        self::assertFalse(Claim::releaseLease(self::pdo(), $lease), 'A connection without a record has nothing to hand off.');
+    }
+
+    /**
+     * Drives the attempt's actual terminal handoff with a settled engine result and a chosen first Throwable.
+     * Memory only: the connection is never touched.
+     */
+    private static function handOff(Bound $attempt, Owner $owner, PDO $pdo, TransactionConnectionLease $lease, ?Throwable $first): void
+    {
+        $settlement = new MatchedMutationSettlementDTO(Effect::Committed, Transaction::Committed, Disposition::IdleConfirmed, null, null, null);
+        (new ReflectionMethod(Bound::class, 'handOff'))->invoke($attempt, self::registrationOf($owner), $pdo, $lease, false, $settlement, $first);
+    }
+
+    private static function terminal(Bound $attempt): MatchedMutationTerminalRecord
+    {
+        $record = (new ReflectionProperty(Bound::class, 'terminal'))->getValue($attempt);
+        self::assertInstanceOf(MatchedMutationTerminalRecord::class, $record);
+
+        return $record;
+    }
+
+    public function testAuthenticHandoffOfAConfirmedIdleResultReleasesAndReturnsNormally(): void
+    {
         $pdo = self::pdo();
         $owner = Owner::strictIdentity($pdo);
         $attempt = $owner->newAttempt();
-        self::refusal(fn() => $attempt->runByIdentity($pdo, self::plan(), 1, self::values()));
-        self::assertGreaterThanOrEqual(1, self::trackedConnections());
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
 
-        $connection = WeakReference::create($pdo);
-        $holder = WeakReference::create($owner);
-        $attemptReference = WeakReference::create($attempt);
-        // The attempt's own record keeps the first Throwable. A debugger-collected stack inside it can pin
-        // objects, which says nothing about the registry, so measure the registry without it.
-        (new ReflectionProperty(Bound::class, 'terminal'))->setValue($attempt, null);
-        unset($owner, $attempt, $pdo);
-        gc_collect_cycles();
+        self::handOff($attempt, $owner, $pdo, $lease, null);
 
-        self::assertNull($attemptReference->get(), 'No registry value keeps the attempt.');
-        self::assertNull($holder->get(), 'No registry value keeps the owner.');
-        self::assertNull($connection->get(), 'A retired record never keeps the connection alive.');
-        self::assertLessThanOrEqual($baseline, self::trackedConnections(), 'The record vanishes with the connection object.');
+        self::assertSame(Disposition::IdleConfirmed, self::terminal($attempt)->settlement->disposition);
+        self::assertFalse(Claim::exists($pdo), 'Exactly this lease was released.');
+        self::assertFalse($owner->isStopped());
+    }
+
+    public function testNormalResultWithAMissingLeaseIsNeverANormalSuccessAndFailsClosed(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
+        $claims = (new ReflectionProperty(Claim::class, 'claims'))->getValue();
+        self::assertInstanceOf(\WeakMap::class, $claims);
+        unset($claims[$pdo]); // The authority record vanished before the handoff.
+
+        $failure = self::refusal(static fn() => self::handOff($attempt, $owner, $pdo, $lease, null));
+
+        self::assertPackageRefusal($failure, TransactionLifecycleException::class);
+        $record = self::terminal($attempt);
+        self::assertSame(Disposition::DiscardRequired, $record->settlement->disposition, 'Missing handoff never reads as clearance.');
+        self::assertSame(Effect::Committed, $record->settlement->operationOutcome, 'Confirmed COMMIT facts are preserved.');
+        self::assertSame(Transaction::Committed, $record->settlement->transactionOutcome);
+        self::assertNull($record->first);
+        self::assertSame($record->settlement, $attempt->settlement());
+        self::assertTrue($owner->isStopped(), 'An owner that lost authority is stopped without any retirement record.');
+        self::assertFalse(Claim::exists($pdo), 'Nothing was created, released or retired for anyone else.');
+    }
+
+    public function testStaleLeaseOfAnotherHolderIsNeitherReleasedNorRetiredAndFailsClosed(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $registration = self::registrationOf($owner);
+        $stale = Claim::acquireLease($pdo, $registration);
+        self::assertTrue(Claim::releaseLease($pdo, $stale));
+        $current = Claim::acquireLease($pdo, $registration); // A later holder owns the connection now.
+
+        $failure = self::refusal(static fn() => self::handOff($attempt, $owner, $pdo, $stale, null));
+
+        self::assertPackageRefusal($failure, TransactionLifecycleException::class);
+        self::assertTrue(Claim::isLeaseCurrent($pdo, $current), 'The other holder\'s lease is untouched.');
+        self::assertFalse(Claim::isRetiredBy($pdo, $registration), 'No retirement was applied on behalf of a stale lease.');
+        self::assertSame(Disposition::DiscardRequired, self::terminal($attempt)->settlement->disposition);
+    }
+
+    public function testMissingHandoffKeepsTheExactFirstThrowableAndDoesNotReplaceIt(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
+        $claims = (new ReflectionProperty(Claim::class, 'claims'))->getValue();
+        self::assertInstanceOf(\WeakMap::class, $claims);
+        unset($claims[$pdo]);
+        $first = new \RuntimeException('first');
+
+        self::handOff($attempt, $owner, $pdo, $lease, $first);
+
+        self::assertSame($first, self::terminal($attempt)->first, 'The first Throwable is kept by exact identity; the caller rethrows it.');
+        self::assertSame(Disposition::DiscardRequired, self::terminal($attempt)->settlement->disposition);
+        self::assertTrue($owner->isStopped());
     }
 
     public function testIdleRegistrationVanishesWithItsConnection(): void
@@ -418,7 +562,7 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
                 foreach ($method->getParameters() as $parameter) {
                     $type = $parameter->getType();
                     $parameters[] = ($type instanceof ReflectionNamedType ? ($type->allowsNull() && $type->getName() !== 'mixed' ? '?' : '') . $type->getName() : (string) $type)
-                        . ' $' . $parameter->getName() . ($parameter->isDefaultValueAvailable() ? ' = null' : '');
+                        . ' $' . $parameter->getName() . ($parameter->isDefaultValueAvailable() ? ' = ' . var_export($parameter->getDefaultValue(), true) : '');
                 }
                 $methods[$method->getName()] = ($method->isStatic() ? 'static ' : '') . '(' . implode(', ', $parameters) . '): ' . str_replace('self', $class, (string) $method->getReturnType());
             }
@@ -441,7 +585,7 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         self::assertSame([
             '__serialize' => '(): array',
             '__unserialize' => '(array $data): void',
-            'runByIdentity' => '(PDO $pdo, Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan $plan, mixed $identity, array $assignments, ?Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum $ownership = null): bool',
+            'runByIdentity' => '(PDO $pdo, Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan $plan, mixed $identity, array $assignments, ?Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum $ownership = NULL): bool',
             'settlement' => '(): ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO',
         ], self::shape(Bound::class));
     }

@@ -28,6 +28,7 @@ $pdo = new PDO(
 $observer = php_persistence_example_connect();
 $created = false;
 $failure = null;
+$receipt = null;
 try {
     php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT PRIMARY KEY,v TINYINT NOT NULL) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
     $created = true;
@@ -72,8 +73,15 @@ try {
     $failure = $caught;
     throw $caught;
 } finally {
-    unset($owner, $attempt, $pdo); // Remove the fixture's Host aliases before independent cleanup; never send blind outer control.
-    if ($created) {
+    // The first Throwable is never replaced. DDL runs only when the last receipt confirmed an idle session, or when
+    // no failure is in flight: after any unsettled end an unset() proves no session end (the Throwable's trace may
+    // still reference the PDO), and sending DDL could wait on an open transaction. In that case the fixture is left
+    // to the disposable environment's lifecycle and the outer path sends no SQL on the stopped PDO.
+    $idle = $failure === null || $receipt?->disposition === Disposition::IdleConfirmed;
+    unset($owner, $attempt, $pdo);
+    if ($created && $idle) {
         php_persistence_example_drop_fixture(static fn(): int|false => $observer->exec("DROP TABLE $table"), $failure);
+    } elseif ($created) {
+        fwrite(STDERR, "Fixture $table left for the disposable environment: the session end was not confirmed.\n");
     }
 }

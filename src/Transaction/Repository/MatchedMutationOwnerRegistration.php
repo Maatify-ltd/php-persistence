@@ -28,8 +28,21 @@ final class MatchedMutationOwnerRegistration
         $this->connection = WeakReference::create($pdo);
     }
 
+    private bool $authorityLost = false;
+
     public function connection(): ?PDO
     {
         return $this->connection->get();
+    }
+
+    /** Records, in memory, that an operation of this owner lost its authority without an authentic handoff. */
+    public function markAuthorityLost(): void
+    {
+        $this->authorityLost = true;
+    }
+
+    public function hasLostAuthority(): bool
+    {
+        return $this->authorityLost;
     }
 }

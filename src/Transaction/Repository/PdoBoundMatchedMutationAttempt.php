@@ -156,16 +156,46 @@ final class PdoBoundMatchedMutationAttempt
                     null,
                     null,
                 );
-            // The terminal record is published first, then the handoff, which is memory only, settles exactly
-            // this operation's own lease.
-            $this->terminal = new MatchedMutationTerminalRecord($settlement, $first);
-            if ($lease !== null) {
-                if (! $retire && ($settlement->disposition === Disposition::IdleConfirmed || $settlement->disposition === Disposition::NoAccess)) {
-                    TransactionConnectionClaim::releaseLease($pdo, $lease);
-                } else {
-                    TransactionConnectionClaim::retireLease($pdo, $lease);
-                }
+            $this->handOff($registration, $pdo, $lease, $retire, $settlement, $first);
+        }
+    }
+
+    /**
+     * The terminal handoff, memory only. It settles exactly this operation's own lease with an authenticated
+     * transition, publishes the one terminal record, and never lets a normal result escape without that handoff.
+     * A missing or stale lease fails closed: confirmed COMMIT/ROLLBACK facts stay, the disposition no longer claims
+     * a clear connection, nothing of another participant is touched, and without a first Throwable the call throws.
+     */
+    private function handOff(
+        MatchedMutationOwnerRegistration $registration,
+        #[SensitiveParameter]
+        PDO $pdo,
+        ?TransactionConnectionLease $lease,
+        bool $retire,
+        MatchedMutationSettlementDTO $settlement,
+        ?Throwable $first,
+    ): void {
+        $handedOff = true;
+        if ($lease !== null) {
+            $handedOff = ! $retire && ($settlement->disposition === Disposition::IdleConfirmed || $settlement->disposition === Disposition::NoAccess)
+                ? TransactionConnectionClaim::releaseLease($pdo, $lease)
+                : TransactionConnectionClaim::retireLease($pdo, $lease);
+            if (! $handedOff) {
+                $registration->markAuthorityLost();
+                $settlement = new MatchedMutationSettlementDTO(
+                    $settlement->operationOutcome,
+                    $settlement->transactionOutcome,
+                    Disposition::DiscardRequired,
+                    $settlement->failureStage,
+                    $settlement->sqlState,
+                    $settlement->driverCode,
+                );
             }
+        }
+        // Published once, finally, before the result returns or the failure escapes.
+        $this->terminal = new MatchedMutationTerminalRecord($settlement, $first);
+        if (! $handedOff && $first === null) {
+            throw new TransactionLifecycleException('The bound matched mutation authority was lost before its handoff.');
         }
     }
 

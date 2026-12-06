@@ -51,6 +51,12 @@ final class MatchedMutationScriptedPdo extends PDO
     public array $warningRows = [[0]];
     public string $sqlMode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';
 
+    /** Diagnostic reads (errorInfo/errorCode) on this connection or any of its statements. */
+    public int $diagnosticReads = 0;
+
+    /** Times the locking read's statement was asked for its error code after an unsuccessful fetch. */
+    public int $readErrorCodeChecks = 0;
+
     public int $affected = 1;
     public int $autocommit = 1;
     public string $version = '8.4.13';
@@ -197,6 +203,8 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @return array{string, int|null, string|null} */
     public function errorInfo(): array
     {
+        ++$this->diagnosticReads;
+
         return $this->thrownDiagnostic ?? ($this->failed ? $this->diagnostic : ['00000', null, null]);
     }
 

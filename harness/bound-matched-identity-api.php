@@ -73,6 +73,7 @@ $table = 'consumer_bound_' . bin2hex(random_bytes(5));
 $schema = boundEnvironment('DATABASE');
 $observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL) ENGINE=InnoDB");
 
+$completed = false;
 try {
     $observer->exec("INSERT INTO $table VALUES (1,7),(2,7)");
     $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v']);
@@ -125,9 +126,16 @@ try {
     $pdo->rollBack();
     boundAssert(boundValue($observer, "SELECT v FROM $table WHERE id = 1") == 8, 'No refused call wrote');
     boundAssert($owner->newAttempt()->runByIdentity($pdo, $plan, 1, ['v' => 9]), 'Known refusals leave the owner usable');
+    $completed = true;
 } finally {
-    unset($owner, $attempt, $missing, $joined, $refusedAttempt, $pdo);
-    $observer->exec("DROP TABLE IF EXISTS $table");
+    // Release every alias, including the loop variables. A failed run keeps its first error and sends no DDL: the
+    // session end is not confirmed and the fixture belongs to the disposable consumer database.
+    unset($owner, $attempt, $missing, $joined, $refusedAttempt, $connection, $foreign, $pdo);
+    if ($completed) {
+        $observer->exec("DROP TABLE IF EXISTS $table");
+    } else {
+        fwrite(STDERR, "Fixture $table left in place: the run did not finish.\n");
+    }
 }
 
 echo "BOUND MATCHED IDENTITY MUTATION PUBLIC API OK\n";

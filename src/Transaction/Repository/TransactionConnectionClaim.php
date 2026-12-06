@@ -96,26 +96,36 @@ final class TransactionConnectionClaim
         return $state !== null && ! $state->retired && $state->lease === $lease;
     }
 
-    /** Releases exactly this lease after a confirmed handoff. A retired or foreign lease is never cleared. */
-    public static function releaseLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): void
+    /**
+     * Releases exactly this lease after a confirmed handoff. Returns whether that exact transition happened. A
+     * retired, missing or foreign lease is never cleared and nothing of another participant is touched.
+     */
+    public static function releaseLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
     {
         $state = self::state($pdo);
         if ($state === null || $state->retired || $state->lease !== $lease) {
-            return;
+            return false;
         }
         $state->lease = null;
         self::prune($pdo, $state);
+
+        return true;
     }
 
-    /** Retires the connection for as long as the object lives, on behalf of exactly this lease. */
-    public static function retireLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): void
+    /**
+     * Retires the connection for as long as the object lives, on behalf of exactly this lease. Returns whether
+     * that exact transition happened; a missing or foreign lease changes nothing.
+     */
+    public static function retireLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
     {
         $state = self::state($pdo);
         if ($state === null || $state->lease !== $lease) {
-            return;
+            return false;
         }
         $state->lease = null;
         $state->retired = true;
+
+        return true;
     }
 
     /** Whether this owner retired its connection. An opaque legacy claim is a conflict, not a retirement. */

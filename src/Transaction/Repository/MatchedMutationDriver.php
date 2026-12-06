@@ -51,15 +51,16 @@ final class MatchedMutationDriver
     }
 
     /**
-     * The identity-path driver eligibility, identical to the published identity rules of the unbound attempt.
-     * Every attribute read is gated by the caller's authority.
+     * The one internal driver-eligibility predicate shared by the unbound and the bound identity paths: exact
+     * class, mysql driver, non-persistent, default statement class. A bound caller passes its authority gate,
+     * which runs before every attribute read; null keeps the unbound reads exactly as published.
      *
-     * @param Closure(): bool $gate
+     * @param (Closure(): bool)|null $gate
      */
-    public static function eligibleForIdentity(#[SensitiveParameter] PDO $pdo, Closure $gate): bool
+    public static function eligibleForIdentity(#[SensitiveParameter] PDO $pdo, ?Closure $gate = null): bool
     {
         $read = static function (int $attribute) use ($pdo, $gate): mixed {
-            if (! $gate()) {
+            if ($gate !== null && ! $gate()) {
                 throw new MatchedMutationExecutionException('The matched mutation authority is no longer current.', Stage::Admission);
             }
 
@@ -237,8 +238,11 @@ final class MatchedMutationDriver
             foreach ($target->bindings() as $parameter => $value) {
                 $this->bind($statement, $parameter, $value, Stage::Update);
             }
+            // Gate, then marker, then execute with no further gate in between: a rejection must never be recorded
+            // after the possible-dispatch marker, and nothing may be marked for a statement that was never sent.
+            $this->gate(Stage::Update);
             $beforeDispatch();
-            $this->execute($statement, Stage::Update);
+            $this->execute($statement, Stage::Update, false);
             $this->gate(Stage::Update);
             if (!in_array($statement->rowCount(), [0, 1], true)) {
                 throw new MatchedMutationExecutionException('The matched UPDATE returned an out-of-contract row count.', Stage::Update);
@@ -342,9 +346,11 @@ final class MatchedMutationDriver
         }
     }
 
-    private function execute(#[SensitiveParameter] PDOStatement $statement, Stage $stage): void
+    private function execute(#[SensitiveParameter] PDOStatement $statement, Stage $stage, bool $gated = true): void
     {
-        $this->gate($stage);
+        if ($gated) {
+            $this->gate($stage);
+        }
         if (!$this->driverCall($statement, static fn(): bool => $statement->execute())) {
             throw $this->unacknowledged($statement, $stage, 'The matched mutation statement was not acknowledged.');
         }
@@ -356,6 +362,7 @@ final class MatchedMutationDriver
         $this->gate($stage);
         $row = $this->driverCall($statement, static fn(): mixed => $statement->fetch(PDO::FETCH_NUM));
         if ($row === false) {
+            $this->gate($stage);
             if ($statement->errorCode() !== '00000') {
                 throw $this->unacknowledged($statement, $stage, 'The matched mutation cursor did not reach confirmed EOF.');
             }
