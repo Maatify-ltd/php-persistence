@@ -236,11 +236,41 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
         self::assertSame($refusal, $repeat::class, 'A consumed attempt is not revived.');
         self::assertSame($receipt, $bare->settlement());
 
-        // Active Host transaction and autocommit-off session need the policy: the PHP Error escapes unchanged.
-        foreach (['active' => static fn(PDO $pdo): bool => $pdo->beginTransaction(), 'autocommit-off' => static fn(PDO $pdo): int|false => $pdo->exec('SET autocommit = 0')] as $name => $prepare) {
+        // A first explicit constructor call after consumption initializes the readonly policy but revives nothing.
+        $bare->__construct(PageReadPolicyEnum::SnapshotOrHostTransaction);
+        self::assertSame(PageReadPolicyEnum::SnapshotOrHostTransaction, $policy->getValue($bare));
+        $revived = $this->thrownBy(fn() => $bare->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
+        self::assertSame($refusal, $revived::class, 'Initializing the policy does not revive a consumed attempt.');
+        self::assertSame($receipt, $bare->settlement());
+
+        // Active Host transaction and autocommit-off session need the policy before any scope or control.
+        // The receipt is the one the published class produced at this edge: nothing was admitted or started
+        // and the connection is unconfirmed. This receipt is characterization of the published edge only.
+        $expectedReceipt = [
+            'scope' => 'NOT_ADMITTED',
+            'consistency' => 'NOT_ESTABLISHED',
+            'transactionOutcome' => 'NOT_STARTED',
+            'connectionObservation' => 'UNCONFIRMED',
+            'hostAction' => 'STOP_AND_RECONCILE_CONNECTION',
+            'failureStage' => 'PREFLIGHT',
+            'cleanupStatus' => 'UNCONFIRMED',
+            'failureSqlState' => null,
+            'failureDriverCode' => null,
+            'cleanupFailureStage' => null,
+            'cleanupSqlState' => null,
+            'cleanupDriverCode' => null,
+        ];
+        foreach (['active', 'autocommit-off'] as $name) {
             [$reader, $table] = $this->connectWithPaginationTable();
             $this->insertMultiTenantDataset($reader, $table);
-            $prepare($reader);
+            if ($name === 'active') {
+                self::assertTrue($reader->beginTransaction());
+                self::assertTrue($reader->inTransaction(), 'Precondition: an active Host transaction.');
+            } else {
+                self::assertNotFalse($reader->exec('SET autocommit = 0'));
+                self::assertSame('0', $this->scalar($reader, 'SELECT @@autocommit'), 'Precondition: server autocommit is off.');
+                self::assertFalse($reader->inTransaction(), 'Precondition: the session is idle.');
+            }
             $bare = (new ReflectionClass($class))->newInstanceWithoutConstructor();
 
             $failure = $this->thrownBy(fn() => $bare->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
@@ -248,10 +278,21 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
             self::assertInstanceOf(Error::class, $failure, $name);
             self::assertStringContainsString('must not be accessed before initialization', $failure->getMessage(), $name);
             self::assertFalse($policy->isInitialized($bare), $name);
-            $scope = $bare->settlement();
+            $consumed = $bare->settlement();
+            self::assertNotNull($consumed, $name);
+            self::assertSame($expectedReceipt, $consumed->jsonSerialize(), $name);
+
             $again = $this->thrownBy(fn() => $bare->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
             self::assertSame($refusal, $again::class, $name . ': the attempt stays consumed.');
-            self::assertSame($scope, $bare->settlement(), $name);
+            self::assertSame($consumed, $bare->settlement(), $name . ': the receipt identity is unchanged.');
+
+            $bare->__construct(PageReadPolicyEnum::SnapshotOrHostTransaction);
+            $afterConstruct = $this->thrownBy(fn() => $bare->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): array => $row));
+            self::assertSame($refusal, $afterConstruct::class, $name . ': a first constructor call does not revive it.');
+            self::assertSame($consumed, $bare->settlement(), $name);
+
+            // Fixture teardown by the test Host on its own throwaway connection, required by the suite's leak check.
+            // It is not derived from the receipt, which grants no rollback or reuse authority, and it is not a consumption example.
             if ($reader->inTransaction()) {
                 $reader->rollBack();
             }
