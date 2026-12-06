@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 
+use ArrayObject;
 use Error;
 use LogicException;
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
 use Maatify\PhpPersistence\Transaction\Command\TransactionDecisionCommand;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt;
 use PDO;
@@ -114,13 +116,23 @@ final class PdoOneShotTransactionAttemptIntegrationTest extends IntegrationTestC
         $pdo = $this->connect();
         $attempt = new PdoOneShotTransactionAttempt();
 
-        $failure = $this->thrownBy(static fn() => $attempt->run($pdo, static function () use ($pdo, $table): void {
+        /** @var ArrayObject<int, PDOException> $seen */
+        $seen = new ArrayObject();
+        $failure = $this->thrownBy(static fn() => $attempt->run($pdo, static function () use ($pdo, $table, $seen): void {
             $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
-            $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+            try {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+            } catch (PDOException $caught) {
+                $seen[] = $caught;
+
+                throw $caught;
+            }
         }));
 
+        self::assertCount(1, $seen, 'The callback saw one genuine driver error.');
         self::assertInstanceOf(PDOException::class, $failure);
         self::assertSame(['23000', 1062], [$failure->errorInfo[0] ?? null, $failure->errorInfo[1] ?? null]);
+        self::assertSame($seen[0], $failure, 'The escaping object is exactly the driver error the callback saw.');
         self::assertSame([
             'ownership' => 'OWNED',
             'operationOutcome' => 'ROLLED_BACK',
@@ -180,15 +192,37 @@ final class PdoOneShotTransactionAttemptIntegrationTest extends IntegrationTestC
         self::assertSame([10, 20], $this->values($observer, $table));
     }
 
-    /** @return iterable<string, array{bool}> */
-    public static function hostUndos(): iterable
+    public function testHostSavepointDiscardReturnsThePayloadAndKeepsEarlierHostWrites(): void
     {
-        yield 'discard' => [true];
-        yield 'callback failure' => [false];
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = $this->connect();
+        self::assertTrue($pdo->beginTransaction());
+        $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+        $attempt = new PdoOneShotTransactionAttempt();
+        $payload = new stdClass();
+
+        $result = $attempt->runWithDecision($pdo, static function () use ($pdo, $table, $payload): TransactionDecisionCommand {
+            $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
+
+            return TransactionDecisionCommand::discard($payload);
+        });
+
+        self::assertSame($payload, $result, 'The discard payload is returned unchanged.');
+        self::assertSame([
+            'ownership' => 'HOST_SAVEPOINT',
+            'operationOutcome' => 'LOCAL_UNDONE',
+            'transactionOutcome' => 'NOT_OWNED_PENDING',
+            'connectionObservation' => 'ACTIVE_OBSERVED',
+            'hostAction' => 'NONE',
+        ] + self::NO_FAILURE, $this->receipt($attempt));
+        self::assertTrue($pdo->inTransaction());
+        self::assertSame([10], $this->values($pdo, $table), 'Only the operation was undone.');
+        self::assertTrue($pdo->commit());
+        self::assertSame([10], $this->values($observer, $table));
     }
 
-    #[DataProvider('hostUndos')]
-    public function testHostSavepointUndoKeepsEarlierHostWrites(bool $discard): void
+    public function testHostSavepointCallbackFailureKeepsTheOriginalThrowableAndEarlierHostWrites(): void
     {
         $observer = $this->connect();
         $table = $this->createTable($observer);
@@ -198,32 +232,84 @@ final class PdoOneShotTransactionAttemptIntegrationTest extends IntegrationTestC
         $attempt = new PdoOneShotTransactionAttempt();
         $primary = new RuntimeException('operation rejected');
 
-        $outcome = $this->thrownBy(static function () use ($attempt, $pdo, $table, $discard, $primary): never {
-            $attempt->runWithDecision($pdo, static function () use ($pdo, $table, $discard, $primary): TransactionDecisionCommand {
-                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
-                if (! $discard) {
-                    throw $primary;
-                }
+        $work = static function () use ($pdo, $table, $primary): never {
+            $pdo->exec("INSERT INTO `$table` (id, v) VALUES (2, 20)");
 
-                return TransactionDecisionCommand::discard('undone');
-            });
+            throw $primary;
+        };
+        $failure = $this->thrownBy(static fn() => $attempt->runWithDecision($pdo, self::disguisedAsCommand($work)));
 
-            throw new RuntimeException('returned normally');
-        });
-
-        self::assertSame($discard ? 'returned normally' : $primary->getMessage(), $outcome->getMessage());
+        self::assertSame($primary, $failure, 'The original Throwable object escapes, not a replacement with the same message.');
         self::assertSame([
             'ownership' => 'HOST_SAVEPOINT',
             'operationOutcome' => 'LOCAL_UNDONE',
             'transactionOutcome' => 'NOT_OWNED_PENDING',
             'connectionObservation' => 'ACTIVE_OBSERVED',
             'hostAction' => 'NONE',
-            'failureStage' => $discard ? null : 'CALLBACK',
-            'cleanupStatus' => $discard ? 'NOT_NEEDED' : 'CONFIRMED',
+            'failureStage' => 'CALLBACK',
+            'cleanupStatus' => 'CONFIRMED',
         ] + array_slice(self::NO_FAILURE, 2), $this->receipt($attempt));
         self::assertTrue($pdo->inTransaction());
         self::assertSame([10], $this->values($pdo, $table), 'Only the operation was undone.');
         self::assertTrue($pdo->commit());
+        self::assertSame([10], $this->values($observer, $table));
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function scopes(): iterable
+    {
+        yield 'owned' => [true];
+        yield 'host savepoint' => [false];
+    }
+
+    /**
+     * The static contract forbids a callback that returns anything but a command, so the
+     * runtime refusal of such a callback is exercised through this one deliberate disguise.
+     *
+     * @return callable(): TransactionDecisionCommand<null>
+     */
+    private static function disguisedAsCommand(callable $work): callable
+    {
+        /** @var callable(): TransactionDecisionCommand<null> $work */
+        return $work;
+    }
+
+    #[DataProvider('scopes')]
+    public function testRunWithDecisionRejectsAValueThatIsNotACommand(bool $owned): void
+    {
+        $observer = $this->connect();
+        $table = $this->createTable($observer);
+        $pdo = $this->connect();
+        if (! $owned) {
+            self::assertTrue($pdo->beginTransaction());
+        }
+        $attempt = new PdoOneShotTransactionAttempt();
+
+        try {
+            $notACommand = static function () use ($pdo, $table): bool {
+                $pdo->exec("INSERT INTO `$table` (id, v) VALUES (1, 10)");
+
+                return true;
+            };
+            $failure = $this->thrownBy(static fn() => $attempt->runWithDecision($pdo, self::disguisedAsCommand($notACommand)));
+
+            self::assertInstanceOf(TransactionExecutionException::class, $failure);
+            self::assertSame([
+                'ownership' => $owned ? 'OWNED' : 'HOST_SAVEPOINT',
+                'operationOutcome' => $owned ? 'ROLLED_BACK' : 'LOCAL_UNDONE',
+                'transactionOutcome' => $owned ? 'ROLLED_BACK' : 'NOT_OWNED_PENDING',
+                'connectionObservation' => $owned ? 'IDLE_OBSERVED' : 'ACTIVE_OBSERVED',
+                'hostAction' => 'NONE',
+                'failureStage' => 'DECISION',
+                'cleanupStatus' => 'CONFIRMED',
+            ] + array_slice(self::NO_FAILURE, 2), $this->receipt($attempt));
+            self::assertSame([], $this->values($pdo, $table), 'Nothing remains of the work.');
+            self::assertSame(! $owned, $pdo->inTransaction());
+        } finally {
+            if (! $owned) {
+                $pdo->rollBack();
+            }
+        }
     }
 
     public function testReentryRepeatCloneAndSerializationUseMaatifyRefusalsWithoutIoOrReceiptChange(): void
