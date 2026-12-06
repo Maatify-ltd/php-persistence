@@ -58,16 +58,14 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
         );
 
         // The mapped rows, their order and the navigation metadata are the payload; a count alone could pass with wrong rows.
-        self::assertSame(
-            [
-                'data' => [
-                    ['name' => 'Alpha', 'score' => 10, 'category' => 'book', 'code' => null],
-                    ['name' => 'Beta', 'score' => 10, 'category' => 'book', 'code' => 'B'],
-                ],
-                'pagination' => ['page' => 1, 'per_page' => 2, 'total' => 4, 'filtered' => 3, 'total_pages' => 2, 'has_next' => true, 'has_previous' => false, 'sort_by' => 'id', 'sort_direction' => 'ASC'],
+        $expected = [
+            'data' => [
+                ['name' => 'Alpha', 'score' => 10, 'category' => 'book', 'code' => null],
+                ['name' => 'Beta', 'score' => 10, 'category' => 'book', 'code' => 'B'],
             ],
-            $page->toArray(),
-        );
+            'pagination' => ['page' => 1, 'per_page' => 2, 'total' => 4, 'filtered' => 3, 'total_pages' => 2, 'has_next' => true, 'has_previous' => false, 'sort_by' => 'id', 'sort_direction' => 'ASC'],
+        ];
+        self::assertSame($expected, $page->toArray());
         self::assertSame('OWNED', $this->field($attempt, 'scope'));
         self::assertSame('SINGLE_SNAPSHOT', $this->field($attempt, 'consistency'));
         self::assertSame('COMMITTED', $this->field($attempt, 'transactionOutcome'));
