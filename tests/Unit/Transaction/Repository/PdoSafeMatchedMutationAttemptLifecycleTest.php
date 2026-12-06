@@ -160,8 +160,8 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         }
     }
 
-    /** Observes: refusal wins over invalid input on both entries and the first receipt object stays; the claim-free state is covered above. */
-    public function testRefusalPrecedesInputValidationAndKeepsTheFirstReceiptForEveryProfile(): void
+    /** Observes: for the two corrected profiles only, refusal wins over invalid input on both entries and the first receipt object stays; the default is covered by other cases. */
+    public function testRefusalPrecedesInputValidationAndKeepsTheFirstReceiptForBothCorrectedProfiles(): void
     {
         foreach (['lifecycle', 'guarded'] as $profile) {
             $attempt = self::profiles()[$profile]();
@@ -217,7 +217,7 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         self::assertSame([], $class->getProperties(ReflectionProperty::IS_PUBLIC));
     }
 
-    /** Observes parameter names, defaults, return types and finality only; the full published shape is covered by the regression classes. */
+    /** Observes run() and runByIdentity() names, parameter names, return types (both bool), the identity ownership default, class finality and the zero-argument constructor only; the full published shape is covered by the regression classes. */
     public function testParameterNamesDefaultsReturnTypesAndFinalityAreRetained(): void
     {
         $run = new ReflectionMethod(Attempt::class, 'run');
@@ -225,6 +225,7 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         self::assertSame('bool', (string) $run->getReturnType());
         $identity = new ReflectionMethod(Attempt::class, 'runByIdentity');
         self::assertSame(['pdo', 'plan', 'identity', 'assignments', 'ownership'], array_map(static fn($p) => $p->getName(), $identity->getParameters()));
+        self::assertSame('bool', (string) $identity->getReturnType());
         self::assertNull($identity->getParameters()[4]->getDefaultValue());
         self::assertTrue((new ReflectionClass(Attempt::class))->isFinal());
         $constructor = (new ReflectionClass(Attempt::class))->getConstructor();
@@ -240,6 +241,12 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
             $fresh->__construct();
             self::assertSame($flags, self::flags($fresh));
             self::assertNull($fresh->settlement());
+            // It is still fresh: it admits one first call (refused at admission here), then keeps its refusal policy.
+            $freshReceipt = self::consume($fresh, 'run');
+            self::assertSame($flags, self::flags($fresh));
+            foreach (self::entries() as $entry) {
+                self::assertRefused($fresh, $entry, $package, $freshReceipt);
+            }
 
             $attempt = self::profiles()[$profile]();
             $receipt = self::consume($attempt, 'run');

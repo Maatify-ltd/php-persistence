@@ -71,7 +71,7 @@ identityAssert(
     str_contains((string) $attemptClass->getConstructor()?->getDocComment(), '@deprecated') && !str_contains((string) $attemptClass->getDocComment(), '@deprecated')
         && !str_contains((string) $attemptClass->getMethod('withLifecycleFailures')->getDocComment(), '@deprecated')
         && !str_contains((string) $attemptClass->getMethod('runByIdentity')->getDocComment(), '@deprecated'),
-    'The installed deprecation marker belongs to the constructor only',
+    'The installed @deprecated marker is on the constructor and absent from the class, withLifecycleFailures() and runByIdentity() (the unit test covers every method)',
 );
 identityAssert((new ReflectionClass(Domain::class))->isFinal() && (new ReflectionClass(SafeMatchedIdentityMutationPlan::class))->isFinal(), 'The identity types are final');
 

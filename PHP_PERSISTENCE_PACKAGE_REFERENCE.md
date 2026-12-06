@@ -1560,7 +1560,7 @@ Per [docs/architecture/DATABASE_SUPPORT_AND_TEST_POLICY.md](docs/architecture/DA
 
 ## 9. Verification evidence
 
-For the Unreleased guarded non-strict identity addition, the [D1 verification inventory](docs/architecture/GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md) maps its continuing public contracts, negative controls and example lifecycle evidence without duplicating them here.
+For the Unreleased guarded non-strict identity addition (D1) and its lifecycle refusals (U2), the [verification inventory](docs/architecture/GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md) maps the existing D1 and U2 evidence (continuing public contracts, negative controls, lifecycle refusals and example lifecycle evidence) without duplicating it here.
 
 This section exists so that every behavioral claim above can be checked directly rather than taken on faith. It is not a duplicate of [docs/architecture/BEHAVIOR_CONTRACT.md](docs/architecture/BEHAVIOR_CONTRACT.md); it names the currently-passing tests this reference's claims were checked against while writing it.
 
