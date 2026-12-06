@@ -532,9 +532,9 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
 
         self::assertPackageRefusal(self::refusal(static fn() => self::handOff($attempt, $owner, $pdo, $stale, null)), TransactionExecutionException::class);
 
-        self::assertTrue(Claim::isLeaseCurrent($pdo, $current), 'The other holder\'s lease is untouched.');
+        self::assertFalse(Claim::isLeaseCurrent($pdo, $current), 'The token is kept, but a stopped resource grants no driver clearance.');
         self::assertFalse(Claim::isRetiredBy($pdo, $registration), 'No retirement was applied on behalf of a stale lease.');
-        self::assertTrue(Claim::releaseLease($pdo, $current), 'The other holder can still hand its own lease back.');
+        self::assertTrue(Claim::releaseLease($pdo, $current), 'The other holder\'s token was untouched and it can still hand it back in memory.');
         self::assertTrue($owner->isStopped());
         self::assertTrue(Claim::exists($pdo), 'The sticky stop remains after the current holder ends.');
         self::assertPackageRefusal(self::refusal(fn() => Claim::acquireLease($pdo, $registration)), InvalidTransactionConfigurationException::class);
@@ -542,6 +542,61 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         self::assertPackageRefusal(self::refusal(fn() => $earlier->runByIdentity($pdo, self::plan(), 1, self::values())), InvalidTransactionConfigurationException::class);
         self::assertNoAccessReceipt($earlier);
         self::assertPackageRefusal(self::refusal(fn() => $owner->newAttempt()->runByIdentity($pdo, self::plan(), 1, self::values())), InvalidTransactionConfigurationException::class);
+    }
+
+    public function testStopRefusesDriverClearanceEvenForTheCurrentTokenAndEveryOwnerObservesIt(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
+        self::assertTrue(Claim::isLeaseCurrent($pdo, $lease));
+        self::assertFalse($owner->isStopped());
+
+        Claim::stopAuthority($pdo); // Recorded by another registration's lost authority.
+
+        self::assertFalse(Claim::isLeaseCurrent($pdo, $lease), 'The driver gate refuses the current token of a stopped resource.');
+        self::assertTrue($owner->isStopped(), 'The owner observes the stop recorded for its connection by anyone.');
+        self::assertTrue(Claim::releaseLease($pdo, $lease), 'The holder can still end its own possession in memory.');
+        self::assertTrue(Claim::exists($pdo), 'The stop outlives the handback.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testCurrentHolderFinalizingUnderAnExistingStopNeverPublishesClearance(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
+        Claim::stopAuthority($pdo); // The stop was recorded after the last driver call, before finalization.
+
+        $failure = self::refusal(static fn() => self::handOff($attempt, $owner, $pdo, $lease, null));
+
+        self::assertPackageRefusal($failure, TransactionExecutionException::class);
+        $record = self::terminal($attempt);
+        self::assertSame($failure, $record->first);
+        self::assertSame(Disposition::DiscardRequired, $record->settlement->disposition, 'No IdleConfirmed under a stop.');
+        self::assertSame(Effect::Committed, $record->settlement->operationOutcome, 'Acknowledged COMMIT facts stay.');
+        self::assertSame(Transaction::Committed, $record->settlement->transactionOutcome);
+        self::assertFalse(Claim::isLeaseCurrent($pdo, $lease), 'Its own token was ended in memory.');
+        self::assertTrue(Claim::isStopped($pdo), 'The sticky restriction remains after the handback.');
+        self::assertTrue($owner->isStopped());
+        self::assertPackageRefusal(self::refusal(fn() => Claim::acquireLease($pdo, self::registrationOf($owner))), InvalidTransactionConfigurationException::class);
+    }
+
+    public function testCurrentHolderFinalizingUnderAnExistingStopKeepsTheExactFirstThrowable(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
+        Claim::stopAuthority($pdo);
+        $first = new \RuntimeException('first');
+
+        self::handOff($attempt, $owner, $pdo, $lease, $first);
+
+        self::assertSame($first, self::terminal($attempt)->first);
+        self::assertSame(Disposition::DiscardRequired, self::terminal($attempt)->settlement->disposition);
+        self::assertTrue(Claim::isStopped($pdo));
     }
 
     public function testMissingHandoffKeepsTheExactFirstThrowableAndDoesNotReplaceIt(): void

@@ -91,8 +91,9 @@ final class PdoMatchedMutationOwner
 
     /**
      * Read-only observation, never proof that the connection is usable or clear: true when this owner retired
-     * its connection, when an operation of this owner lost its authority without an authentic handoff, or when
-     * the connection no longer exists. False grants no clearance. An opaque claim of another capability is a
+     * its connection, when an operation of this owner lost its authority without an authentic handoff, when a
+     * sticky stop is recorded for this connection object (whichever registration recorded it), or when the
+     * connection no longer exists. False grants no clearance. An opaque claim of another capability is a
      * conflict, not an asserted retirement.
      *
      * @throws TransactionLifecycleException When this object was not created by one of the factories.
@@ -102,7 +103,10 @@ final class PdoMatchedMutationOwner
         $registration = $this->issued();
         $pdo = $registration->connection();
 
-        return $pdo === null || $registration->hasLostAuthority() || TransactionConnectionClaim::isRetiredBy($pdo, $registration);
+        return $pdo === null
+            || $registration->hasLostAuthority()
+            || TransactionConnectionClaim::isRetiredBy($pdo, $registration)
+            || TransactionConnectionClaim::isStopped($pdo);
     }
 
     private static function register(#[SensitiveParameter] PDO $pdo, bool $guardedNonStrict): self

@@ -165,7 +165,9 @@ final class PdoBoundMatchedMutationAttempt
      * transition, publishes the one terminal record, and never lets a normal result escape without that handoff.
      * A missing or stale lease fails closed: confirmed COMMIT/ROLLBACK facts stay, the disposition no longer claims
      * a clear connection, nothing of another participant is touched, the owner and the connection are stopped for
-     * good (also for attempts it issued earlier), and without a first Throwable the call throws one
+     * good (also for attempts it issued earlier). A stop already recorded when finalization starts is treated the
+     * same way even if this attempt's own token is still current: it may end its own possession but never
+     * publishes clearance, and without a first Throwable the call throws one
      * TransactionExecutionException that is also the terminal record's first Throwable.
      */
     private function handOff(
@@ -179,9 +181,13 @@ final class PdoBoundMatchedMutationAttempt
     ): void {
         $handedOff = true;
         if ($lease !== null) {
+            // A stop recorded before finalization (also by another registration's loss) is read first: the holder
+            // may still end its own possession, but the result can never be published as clearance.
+            $stopped = TransactionConnectionClaim::isStopped($pdo);
             $handedOff = ! $retire && ($settlement->disposition === Disposition::IdleConfirmed || $settlement->disposition === Disposition::NoAccess)
                 ? TransactionConnectionClaim::releaseLease($pdo, $lease)
                 : TransactionConnectionClaim::retireLease($pdo, $lease);
+            $handedOff = $handedOff && ! $stopped;
             if (! $handedOff) {
                 $registration->markAuthorityLost();
                 TransactionConnectionClaim::stopAuthority($pdo);

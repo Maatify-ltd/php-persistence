@@ -52,14 +52,20 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
             $last = array_pop($this->owned);
             unset($last);
         }
-        $unsettled = array_values(array_filter($this->unsettledSessions, fn(string $id): bool => !$this->waitForSessionEnd($id)));
-        if ($unsettled === []) {
-            $this->observer->exec('DROP TABLE `' . $this->table . '`');
-        } else {
-            // An unsettled session may still hold locks: send no DDL and leave the table to the disposable database.
-            fwrite(STDERR, "Fixture {$this->table} left for the disposable cleanup: a stopped session is not proven ended.\n");
+        try {
+            $unsettled = array_values(array_filter($this->unsettledSessions, fn(string $id): bool => !$this->waitForSessionEnd($id)));
+            if ($unsettled === []) {
+                $this->observer->exec('DROP TABLE `' . $this->table . '`');
+            } else {
+                // An unsettled session may still hold locks: send no DDL and leave the table to the disposable database.
+                fwrite(STDERR, "Fixture {$this->table} left for the disposable cleanup: a stopped session is not proven ended.\n");
+            }
+        } catch (Throwable $cleanupFailure) {
+            // A secondary cleanup failure is reported, never allowed to hide the test's own failure or to skip the parent cleanup.
+            fwrite(STDERR, "Fixture {$this->table} cleanup failed and is left for the disposable cleanup: " . $cleanupFailure::class . "\n");
+        } finally {
+            parent::tearDown();
         }
-        parent::tearDown();
     }
 
     /** @param class-string<PDO> $class */
@@ -457,18 +463,52 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         $this->owned = array_values(array_filter($this->owned, static fn(PDO $kept): bool => $kept !== $connection));
     }
 
-    /** Bounded wait, never an exception: whether the server ended the disposed session. */
-    private function waitForSessionEnd(string $sessionId): bool
+    /**
+     * Whether the observer positively read that the server ended the session. A failed observer read is no proof:
+     * it answers false at once, without an exception, so a primary failure in flight is never replaced. The wait
+     * is bounded by a number of polls; no absolute duration is claimed.
+     */
+    private function waitForSessionEnd(string $sessionId, ?PDO $observer = null): bool
     {
+        $observer ??= $this->observer;
         for ($attempt = 0; $attempt < 30; ++$attempt) {
             gc_collect_cycles();
-            if ($this->scalar($this->observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $sessionId) === '0') {
+            try {
+                $statement = $observer->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $sessionId);
+                $count = $statement === false ? null : $statement->fetchColumn();
+            } catch (Throwable) {
+                return false;
+            }
+            if ($count === false || $count === null) {
+                return false;
+            }
+            if ((string) $count === '0') {
                 return true;
             }
             usleep(100_000);
         }
 
         return false;
+    }
+
+    public function testFailedObserverReadIsNeverProofOfSessionEndAndNeverReplacesThePrimaryFailure(): void
+    {
+        $unusable = $this->connection();
+        $this->observer->exec('KILL ' . $this->scalar($unusable, 'SELECT CONNECTION_ID()'));
+        usleep(200_000);
+        $primary = new \RuntimeException('primary failure in flight');
+        /** @var \ArrayObject<int, bool> $proofs */
+        $proofs = new \ArrayObject();
+        try {
+            try {
+                throw $primary;
+            } finally {
+                $proofs[] = $this->waitForSessionEnd('1', $unusable);
+            }
+        } catch (Throwable $caught) {
+            self::assertSame($primary, $caught, 'A secondary observer failure never replaces the primary failure.');
+        }
+        self::assertSame([false], $proofs->getArrayCopy(), 'A failed observer read is not proof that a session ended.');
     }
 
     private static function terminalOf(Bound $attempt): MatchedMutationTerminalRecord

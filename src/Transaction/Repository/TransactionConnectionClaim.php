@@ -17,10 +17,13 @@ use WeakReference;
  * until that object is destroyed, so a retained reference cannot attach again.
  *
  * The published exists/acquire/release trio keeps its exact meaning for those legitimate callers. Bound
- * matched mutation participants add three separate facts on the same record: a weak owner registration,
- * one exclusive operation lease, and a sticky retirement. Registration alone claims nothing. An active
- * lease or a retirement is seen by the legacy trio as an existing claim, and the legacy release never
- * drops a lease or a retirement. A record keeps no strong reference to the connection, the registration
+ * matched mutation participants add four separate facts on the same record: a weak owner registration,
+ * one exclusive operation lease, a sticky retirement and a sticky stop for a lost authority. Registration
+ * alone claims nothing. An active lease, a retirement or a stop is seen by the legacy trio as an existing
+ * claim, and the legacy release never drops any of them. Holding the current lease token is ownership of
+ * that token only: while a stop or a retirement is recorded it grants no driver clearance, and the holder
+ * can still hand its own token back in memory. A stop never releases, retires or overwrites another
+ * holder's lease. A record keeps no strong reference to the connection, the registration
  * or any attempt.
  *
  * @internal
@@ -88,12 +91,23 @@ final class TransactionConnectionClaim
         return $state->lease;
     }
 
-    /** In memory only: whether this exact lease is still the connection's active, non-retired lease. */
+    /**
+     * In memory only: whether this exact lease is still the connection's active lease and the connection is
+     * cleared for driver interaction: neither retired nor stopped. Token identity alone is never clearance; a
+     * stopped resource refuses every driver interaction even for the holder of the current token, who can still
+     * end its own possession in memory with {@see self::releaseLease()}.
+     */
     public static function isLeaseCurrent(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
     {
         $state = self::state($pdo);
 
-        return $state !== null && ! $state->retired && $state->lease === $lease;
+        return $state !== null && ! $state->retired && ! $state->stopped && $state->lease === $lease;
+    }
+
+    /** In memory only: whether a sticky stop for a lost authority is recorded for this connection object. */
+    public static function isStopped(#[SensitiveParameter] PDO $pdo): bool
+    {
+        return self::state($pdo)?->stopped === true;
     }
 
     /**
