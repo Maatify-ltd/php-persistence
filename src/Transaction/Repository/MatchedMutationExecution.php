@@ -42,9 +42,13 @@ final class MatchedMutationExecution
     private ?int $driverCode = null;
     private ?MatchedMutationSettlementDTO $receipt = null;
 
-    public function __construct(#[SensitiveParameter] private readonly PDO $pdo)
+    /**
+     * @param (\Closure(): bool)|null $gate Memory-only authority check of a bound attempt, passed to the driver.
+     *     Null is the published unbound behavior.
+     */
+    public function __construct(#[SensitiveParameter] private readonly PDO $pdo, ?\Closure $gate = null)
     {
-        $this->driver = new MatchedMutationDriver($pdo);
+        $this->driver = new MatchedMutationDriver($pdo, $gate);
     }
 
     /**

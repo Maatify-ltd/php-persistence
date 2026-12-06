@@ -118,6 +118,10 @@ The table describes the raw Transaction runners and raw Ordering paths where the
 
 Exceptions: the package defines named exceptions for configuration, execution-control and operation-input errors, all implementing the marker and extending the `maatify/exceptions` hierarchy. `PDOException` and other external `Throwable`s are not wrapped and do not implement the marker.
 
+### 5.1 Bound matched identity authority (Unreleased)
+
+The Unreleased bound matched identity attempt (S1-U1 of #132, [DEC-051](../decisions/DEC-051-bound-matched-identity-attempt.md)) adds a distinct thin facade, `PdoBoundMatchedMutationAttempt`, over the existing `MatchedMutationExecution` and `MatchedMutationDriver`; it adds no second engine. `PdoMatchedMutationOwner` registers one owner per exact PDO. The single `TransactionConnectionClaim` registry keeps three separate facts per connection: a weak registration, one exclusive lease and a sticky retirement. Its published `exists/acquire/release` meaning is unchanged for the other capabilities, and the registry holds no strong reference to the PDO, owner, attempt or Throwable. The matched driver takes an optional memory-only gate that confirms the lease before each driver interaction. The attempt keeps its own terminal record and settles exactly its own lease before it returns or throws. Later units (failure evidence, root and child, resource scope) are design only.
+
 ## 6. Naming and API disposition
 
 - Decided: root namespace, marker, `PageResultDTO`, reuse of `PdoTransactionRunner` and `PdoSavepointTransactionRunner` with Gen2 behavior, omission of `OrderingTransactionException` ([DEC-004](../decisions/DEC-004-package-identity-namespace-and-exception-marker.md), [DEC-007](../decisions/DEC-007-legacy-source-baseline-and-deprecated-retirement.md)).

@@ -28,7 +28,49 @@ final class MatchedMutationDriver
     /** @var array{?string, ?int} */
     private array $driverEvidence = [null, null];
 
-    public function __construct(#[SensitiveParameter] private readonly PDO $pdo) {}
+    /**
+     * @param (Closure(): bool)|null $gate Memory-only authority check of a bound attempt. Null keeps every unbound
+     *     path exactly as published. When set, it runs before each PDO or statement interaction, including attribute
+     *     reads, cursor release and diagnostic reads, and a false answer stops that interaction.
+     */
+    public function __construct(#[SensitiveParameter] private readonly PDO $pdo, private readonly ?Closure $gate = null) {}
+
+    /** Memory-only: no driver call, no SQL, no probe. */
+    private function gate(Stage $stage): void
+    {
+        if ($this->gate !== null && ! ($this->gate)()) {
+            throw new MatchedMutationExecutionException('The matched mutation authority is no longer current.', $stage);
+        }
+    }
+
+    private function pdo(Stage $stage): PDO
+    {
+        $this->gate($stage);
+
+        return $this->pdo;
+    }
+
+    /**
+     * The identity-path driver eligibility, identical to the published identity rules of the unbound attempt.
+     * Every attribute read is gated by the caller's authority.
+     *
+     * @param Closure(): bool $gate
+     */
+    public static function eligibleForIdentity(#[SensitiveParameter] PDO $pdo, Closure $gate): bool
+    {
+        $read = static function (int $attribute) use ($pdo, $gate): mixed {
+            if (! $gate()) {
+                throw new MatchedMutationExecutionException('The matched mutation authority is no longer current.', Stage::Admission);
+            }
+
+            return $pdo->getAttribute($attribute);
+        };
+
+        return ($pdo::class === PDO::class || $pdo::class === \Pdo\Mysql::class)
+            && $read(PDO::ATTR_DRIVER_NAME) === 'mysql'
+            && ! $read(PDO::ATTR_PERSISTENT)
+            && $read(PDO::ATTR_STATEMENT_CLASS) === [PDOStatement::class];
+    }
 
     /**
      * Runs table-free probes and reads the driver state only after cursor release.
@@ -46,7 +88,7 @@ final class MatchedMutationDriver
         // Only the opt-in identity path may interpret PDO's established empty-string conversion.
         // A second, nonempty-valued probe proves that the server mode itself is non-null and empty.
         if (count($row) === 6 && $row[3] === null && $allowGuardedNonStrict
-            && $this->pdo->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING
+            && $this->pdo($stage)->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING
         ) {
             $emptyMode = $this->queryOne('SELECT @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)', $stage);
             if (count($emptyMode) === 2
@@ -94,18 +136,19 @@ final class MatchedMutationDriver
             'readOnly' => (int) $isolation[1],
         ];
 
-        return [$session, $this->pdo->inTransaction()];
+        return [$session, $this->pdo($stage)->inTransaction()];
     }
 
     /** A local hint used only to distinguish a loss of Host activity after a fresh probe. */
     public function activityHint(): bool
     {
-        return $this->pdo->inTransaction();
+        return $this->pdo(Stage::Probe)->inTransaction();
     }
 
     /** Sends package-owned control SQL, recording driver evidence before any later call. */
     public function control(string $sql, Stage $stage): void
     {
+        $this->gate($stage);
         if ($this->driverCall($this->pdo, fn(): int|false => $this->pdo->exec($sql)) === false) {
             throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation transaction command was not acknowledged.');
         }
@@ -132,7 +175,7 @@ final class MatchedMutationDriver
             if ($row === false) {
                 return false;
             }
-            $target->verifyRow($row, !$target->isLegacy() && $this->pdo->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING);
+            $target->verifyRow($row, !$target->isLegacy() && $this->pdo(Stage::Read)->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING);
             if ($this->fetch($statement, Stage::Read) !== false) {
                 throw new MatchedMutationExecutionException('The locking read returned more than one target.', Stage::Read);
             }
@@ -196,6 +239,7 @@ final class MatchedMutationDriver
             }
             $beforeDispatch();
             $this->execute($statement, Stage::Update);
+            $this->gate(Stage::Update);
             if (!in_array($statement->rowCount(), [0, 1], true)) {
                 throw new MatchedMutationExecutionException('The matched UPDATE returned an out-of-contract row count.', Stage::Update);
             }
@@ -250,6 +294,7 @@ final class MatchedMutationDriver
     /** @return list<mixed> */
     private function queryOne(string $sql, Stage $stage): array
     {
+        $this->gate($stage);
         $statement = $this->driverCall($this->pdo, fn(): PDOStatement|false => $this->pdo->query($sql));
         if ($statement === false) {
             throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation session probe was not acknowledged.');
@@ -267,6 +312,7 @@ final class MatchedMutationDriver
 
     private function prepare(string $sql, Stage $stage): PDOStatement
     {
+        $this->gate($stage);
         $statement = $this->driverCall($this->pdo, fn(): PDOStatement|false => $this->pdo->prepare($sql));
         if ($statement === false) {
             throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation statement could not be prepared.');
@@ -290,6 +336,7 @@ final class MatchedMutationDriver
             $value === null => PDO::PARAM_NULL,
         };
 
+        $this->gate($stage);
         if (!$this->driverCall($statement, static fn(): bool => $statement->bindValue($parameter, $value, $type))) {
             throw $this->unacknowledged($statement, $stage, 'The matched mutation parameter could not be bound.');
         }
@@ -297,6 +344,7 @@ final class MatchedMutationDriver
 
     private function execute(#[SensitiveParameter] PDOStatement $statement, Stage $stage): void
     {
+        $this->gate($stage);
         if (!$this->driverCall($statement, static fn(): bool => $statement->execute())) {
             throw $this->unacknowledged($statement, $stage, 'The matched mutation statement was not acknowledged.');
         }
@@ -305,6 +353,7 @@ final class MatchedMutationDriver
     /** @return list<mixed>|false */
     private function fetch(#[SensitiveParameter] PDOStatement $statement, Stage $stage): array|false
     {
+        $this->gate($stage);
         $row = $this->driverCall($statement, static fn(): mixed => $statement->fetch(PDO::FETCH_NUM));
         if ($row === false) {
             if ($statement->errorCode() !== '00000') {
@@ -343,6 +392,7 @@ final class MatchedMutationDriver
         } finally {
             if ($this->transportUsable) {
                 try {
+                    $this->gate($stage);
                     if (!$this->driverCall($statement, static fn(): bool => $statement->closeCursor())) {
                         throw $this->unacknowledged($statement, $stage, 'The matched mutation cursor could not be released.');
                     }
@@ -370,7 +420,7 @@ final class MatchedMutationDriver
     private function driverThrowsExceptions(): bool
     {
         try {
-            return $this->pdo->getAttribute(PDO::ATTR_ERRMODE) === PDO::ERRMODE_EXCEPTION;
+            return $this->pdo(Stage::Probe)->getAttribute(PDO::ATTR_ERRMODE) === PDO::ERRMODE_EXCEPTION;
         } catch (Throwable) {
             return false;
         }
@@ -425,6 +475,8 @@ final class MatchedMutationDriver
     private function readEvidence(#[SensitiveParameter] PDO|PDOStatement $handle): array
     {
         try {
+            $this->gate(Stage::Probe);
+
             return self::sanitizeEvidence($handle->errorInfo());
         } catch (Throwable) {
             // Diagnostic acquisition must not hide the first failure.
