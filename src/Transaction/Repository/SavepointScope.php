@@ -13,7 +13,7 @@ use Throwable;
 /**
  * Savepoint helper for two uses: an operation-local savepoint inside a transaction the caller already owns, and the
  * witness savepoint the transaction attempt opens and releases inside the transaction it owns, before its explicit end,
- * to prove that the transaction it began is still the one it ends (DEC-041 item 3). It issues
+ * to prove that the transaction it began is still the one it ends (DEC-048 item 6, which carries forward DEC-041 item 3). It issues
  * `SAVEPOINT`, `RELEASE SAVEPOINT` and `ROLLBACK TO SAVEPOINT`, with the
  * best-effort cleanup order and exception precedence that
  * {@see PdoSavepointTransactionRunner} characterizes (DEC-011 item 3).

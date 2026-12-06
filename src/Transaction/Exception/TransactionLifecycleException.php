@@ -1,0 +1,29 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Exception;
+
+use Maatify\Exceptions\Contracts\ErrorCodeInterface;
+use Maatify\Exceptions\Enum\ErrorCodeEnum;
+use Maatify\Exceptions\Exception\System\SystemMaatifyException;
+use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
+
+/**
+ * Reports a lifecycle misuse detected by the package: a repeated or reentrant
+ * call of a one-shot transaction attempt, or an explicit serialization or
+ * restoration of a live attempt that is deliberately refused.
+ *
+ * The refusal happens before any I/O and never replaces an earlier receipt. It
+ * is a programming error of the caller, not a database failure and not a
+ * business validation conflict. It is never used for a genuine external
+ * Throwable, which always escapes unchanged, including an external object of
+ * this same type: provenance is the origin of the throw, not the caught type.
+ */
+final class TransactionLifecycleException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
+{
+    protected function defaultErrorCode(): ErrorCodeInterface
+    {
+        return ErrorCodeEnum::MAATIFY_ERROR;
+    }
+}

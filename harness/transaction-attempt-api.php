@@ -9,6 +9,8 @@ use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOperationOutcomeEnum;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
+use Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt;
 use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt;
 
 require __DIR__ . '/vendor/autoload.php';
@@ -22,6 +24,10 @@ $signatures = [
     [PdoTransactionAttempt::class, 'run', 'mixed', $runParameters],
     [PdoTransactionAttempt::class, 'runWithDecision', 'mixed', $runParameters],
     [PdoTransactionAttempt::class, 'settlement', '?' . TransactionAttemptSettlementDTO::class, []],
+    [PdoOneShotTransactionAttempt::class, '__construct', '', []],
+    [PdoOneShotTransactionAttempt::class, 'run', 'mixed', $runParameters],
+    [PdoOneShotTransactionAttempt::class, 'runWithDecision', 'mixed', $runParameters],
+    [PdoOneShotTransactionAttempt::class, 'settlement', '?' . TransactionAttemptSettlementDTO::class, []],
     [TransactionAttemptSettlementDTO::class, 'jsonSerialize', 'array', []],
 ];
 
@@ -40,8 +46,25 @@ if (array_column(TransactionAttemptOwnershipEnum::cases(), 'value') !== ['NOT_AD
     || array_column(TransactionAttemptHostActionEnum::cases(), 'value') !== ['NONE', 'RESOLVE_HOST_SCOPE', 'STOP_AND_RECONCILE_CONNECTION']
     || TransactionDecisionCommand::discard($payload)->payload !== $payload
     || (new PdoTransactionAttempt())->settlement() !== null
+    || (new PdoOneShotTransactionAttempt())->settlement() !== null
 ) {
     throw new RuntimeException('Unexpected installed transaction attempt contract.');
+}
+
+// The legacy facade keeps its native refusal; the replacement refuses with a package exception.
+$refusals = [];
+foreach ([PdoTransactionAttempt::class, PdoOneShotTransactionAttempt::class] as $facade) {
+    try {
+        serialize(new $facade());
+    } catch (Throwable $refusal) {
+        $refusals[$facade] = $refusal;
+    }
+}
+if (! ($refusals[PdoTransactionAttempt::class] ?? null) instanceof LogicException
+    || ($refusals[PdoOneShotTransactionAttempt::class] ?? null) instanceof LogicException
+    || ! ($refusals[PdoOneShotTransactionAttempt::class] ?? null) instanceof TransactionLifecycleException
+) {
+    throw new RuntimeException('Unexpected installed transaction attempt lifecycle refusals.');
 }
 
 echo "TRANSACTION ATTEMPT PUBLIC API OK\n";

@@ -16,4 +16,5 @@ This map is for package consumers. A file that is visible in the repository, or 
 ## Release and support
 
 - [CHANGELOG.md](CHANGELOG.md): release history and changes by version.
+- [DEPRECATIONS.md](DEPRECATIONS.md): deprecated contracts, their replacements and retirement obligations.
 - [SECURITY.md](SECURITY.md): supported versions and the vulnerability-reporting channel.
