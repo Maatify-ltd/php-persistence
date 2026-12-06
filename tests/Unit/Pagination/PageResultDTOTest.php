@@ -108,6 +108,7 @@ final class PageResultDTOTest extends TestCase
         yield 'bad sort key' => [[[], 1, 20, 0, 0, 0, false, false, 'bad-key', SortDirectionEnum::Asc]];
         yield 'bad total pages' => [[[], 1, 20, 20, 20, 2, false, false, 'id', SortDirectionEnum::Asc]];
         yield 'zero filtered non-empty data' => [[[['id' => 1]], 1, 20, 0, 0, 0, false, false, 'id', SortDirectionEnum::Asc]];
+        yield 'zero filtered nonzero pages' => [[[], 1, 20, 0, 0, 1, false, false, 'id', SortDirectionEnum::Asc]];
         yield 'zero filtered page not one' => [[[], 2, 20, 0, 0, 0, false, false, 'id', SortDirectionEnum::Asc]];
         yield 'zero filtered has next' => [[[], 1, 20, 0, 0, 0, true, false, 'id', SortDirectionEnum::Asc]];
         yield 'bad has next' => [[[], 1, 20, 50, 50, 3, false, false, 'id', SortDirectionEnum::Asc]];

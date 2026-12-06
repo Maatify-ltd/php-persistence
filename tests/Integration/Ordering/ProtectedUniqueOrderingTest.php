@@ -571,13 +571,11 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
     public function testLimitedAccountRequiresVisibleRulesForReviewedScopeToAnchorForeignKey(): void
     {
         $this->createProfile(true, false);
-        [$user, $password] = $this->createRestrictedAccount();
+        [$user, $password, $admin] = $this->createRestrictedAccount();
         $this->observer->exec('INSERT INTO ' . self::quoted($this->items) . ' (id, scope_id, pos) VALUES (1, 7, 1), (2, 7, 2)');
         [$schema, $table] = explode('.', $this->items);
         $rulesSql = "SELECT COUNT(*) FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = '$schema'"
             . " AND TABLE_NAME = '$table' AND UPDATE_RULE = 'RESTRICT' AND DELETE_RULE = 'RESTRICT'";
-        $admin = $this->fixtureAdmin;
-        self::assertNotNull($admin);
         self::assertSame('1', $this->scalar($admin, $rulesSql));
 
         $limited = $this->fixtureConnection($user, $password);
@@ -606,9 +604,7 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
     public function testLimitedAccountUsesReceiptWhereDependencyVisibilityIsIncomplete(string $dependency): void
     {
         $this->createProfile(false, false);
-        [$user, $password] = $this->createRestrictedAccount();
-        $admin = $this->fixtureAdmin;
-        self::assertNotNull($admin);
+        [$user, $password, $admin] = $this->createRestrictedAccount();
         [$schema, $table] = explode('.', $this->items);
         if ($dependency === 'incoming-foreign-key') {
             $this->dependencySchema = 'b1_dep_' . bin2hex(random_bytes(6));
@@ -662,7 +658,7 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
         self::assertSame([], $this->orderedIds(null));
     }
 
-    /** @return array{string, string} */
+    /** @return array{string, string, PDO} */
     private function createRestrictedAccount(): array
     {
         $admin = $this->fixtureConnection('root', self::setting('ADMIN_PASSWORD'));
@@ -676,7 +672,7 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
             $admin->exec('GRANT SELECT, UPDATE ON ' . self::quoted($table) . ' TO ' . $this->restrictedAccount);
         }
 
-        return [$user, $password];
+        return [$user, $password, $admin];
     }
 
     private function fixtureConnection(string $user, #[SensitiveParameter] string $password): PDO

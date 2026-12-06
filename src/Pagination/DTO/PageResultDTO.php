@@ -105,7 +105,7 @@ final readonly class PageResultDTO implements JsonSerializable
         if ($this->totalPages !== $expectedTotalPages) {
             throw new PaginationExecutionException('Invalid pagination total pages.');
         }
-        if ($this->filtered === 0 && ($this->data !== [] || $this->page !== 1 || $this->totalPages !== 0 || $this->hasNext || $this->hasPrevious)) {
+        if ($this->filtered === 0 && ($this->data !== [] || $this->page !== 1 || $this->hasNext || $this->hasPrevious)) {
             throw new PaginationExecutionException('Invalid empty pagination result state.');
         }
         if ($this->totalPages > 0 && $this->page > $this->totalPages) {

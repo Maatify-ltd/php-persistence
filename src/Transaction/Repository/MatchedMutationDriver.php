@@ -33,13 +33,29 @@ final class MatchedMutationDriver
     /**
      * Runs table-free probes and reads the driver state only after cursor release.
      *
+     * @param bool $allowGuardedNonStrict Permits only the opt-in identity path to normalize a null-fetched SQL
+     *     mode after proving PDO NULL_EMPTY_STRING and a non-null, zero-length server mode. False preserves
+     *     the published probe interpretation. No unverified mode is accepted or Host attribute changed.
      * @return array{Session, bool}
      */
-    public function inspect(Stage $stage): array
+    public function inspect(Stage $stage, bool $allowGuardedNonStrict = false): array
     {
         $sql = 'SELECT CONNECTION_ID(), @@SESSION.autocommit, VERSION(), @@SESSION.sql_mode, '
             . '@@SESSION.foreign_key_checks, @@SESSION.unique_checks';
         $row = $this->queryOne($sql, $stage);
+        // Only the opt-in identity path may interpret PDO's established empty-string conversion.
+        // A second, nonempty-valued probe proves that the server mode itself is non-null and empty.
+        if (count($row) === 6 && $row[3] === null && $allowGuardedNonStrict
+            && $this->pdo->getAttribute(PDO::ATTR_ORACLE_NULLS) === PDO::NULL_EMPTY_STRING
+        ) {
+            $emptyMode = $this->queryOne('SELECT @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)', $stage);
+            if (count($emptyMode) === 2
+                && in_array($emptyMode[0], [1, '1'], true)
+                && in_array($emptyMode[1], [0, '0'], true)
+            ) {
+                $row[3] = '';
+            }
+        }
         if (count($row) !== 6
             || (!is_int($row[0]) && !is_string($row[0]))
             || preg_match('/\A[1-9][0-9]*\z/', (string) $row[0]) !== 1
@@ -146,6 +162,10 @@ final class MatchedMutationDriver
      *
      * @param non-empty-array<string, int|string|bool|null> $assignments Prevalidated assignments.
      * @param Closure(): void $beforeDispatch Marks the boundary between a known not-sent and a possibly applied UPDATE.
+     * @param bool $guardCountedDiagnostics Requires the immediate zero-count/EOF/cursor-release proof for an
+     *     opted-in non-strict matched UPDATE, holding the precreated diagnostic and UPDATE statements alive.
+     *     False retains the strict path without diagnostic SQL. Nonzero/malformed counts and unacknowledged
+     *     diagnostic returns fail at Update; a first genuine driver/Host Throwable is not replaced.
      */
     public function updateTarget(
         #[SensitiveParameter]
@@ -153,6 +173,7 @@ final class MatchedMutationDriver
         #[SensitiveParameter]
         array $assignments,
         Closure $beforeDispatch,
+        bool $guardCountedDiagnostics = false,
     ): void {
         $setParts = [];
         $bindings = [];
@@ -162,6 +183,9 @@ final class MatchedMutationDriver
             $bindings[$placeholder] = $value;
         }
         $sql = sprintf('UPDATE `%s`.`%s` SET %s WHERE %s', $target->schema, $target->table, implode(', ', $setParts), $target->predicate());
+        // Keep both statements alive until capture: neither late preparation nor workload destruction may
+        // overwrite the execution diagnostics. PDO may internally use text for this constant diagnostic SQL.
+        $diagnostic = $guardCountedDiagnostics ? $this->prepare('SHOW COUNT(*) WARNINGS', Stage::Update) : null;
         $statement = $this->prepare($sql, Stage::Update);
         $this->withinCursor($statement, Stage::Update, function () use ($statement, $bindings, $target, $beforeDispatch): void {
             foreach ($bindings as $parameter => $value) {
@@ -176,6 +200,35 @@ final class MatchedMutationDriver
                 throw new MatchedMutationExecutionException('The matched UPDATE returned an out-of-contract row count.', Stage::Update);
             }
         });
+        if ($diagnostic !== null) {
+            $this->requireZeroDiagnostics($diagnostic);
+        }
+    }
+
+    /** Count only; no details, classification, coercion or invented driver evidence. */
+    private function requireZeroDiagnostics(#[SensitiveParameter] PDOStatement $statement): void
+    {
+        $zero = $this->withinCursor($statement, Stage::Update, function () use ($statement): bool {
+            $this->execute($statement, Stage::Update);
+            $row = $this->fetch($statement, Stage::Update);
+            if ($row === false || count($row) !== 1) {
+                throw new MatchedMutationExecutionException('The matched UPDATE diagnostic count could not be verified.', Stage::Update);
+            }
+            $count = $row[0];
+            if ((!is_int($count) || $count < 0)
+                && (!is_string($count) || preg_match('/\A(?:0|[1-9][0-9]*)\z/', $count) !== 1)
+            ) {
+                throw new MatchedMutationExecutionException('The matched UPDATE diagnostic count could not be verified.', Stage::Update);
+            }
+            if ($this->fetch($statement, Stage::Update) !== false) {
+                throw new MatchedMutationExecutionException('The matched UPDATE diagnostic count returned more than one row.', Stage::Update);
+            }
+
+            return $count === 0 || $count === '0';
+        });
+        if (!$zero) {
+            throw new MatchedMutationExecutionException('The guarded non-strict UPDATE produced counted diagnostics; inspect settlement before further connection use.', Stage::Update);
+        }
     }
 
     /** A closed cursor permits a cleanup probe unless the driver reported transport loss. */

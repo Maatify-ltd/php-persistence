@@ -29,7 +29,8 @@ use Throwable;
  * The integer-key run() also requires native prepares and buffered results;
  * runByIdentity() admits every native or emulated and buffered or unbuffered
  * combination. It attests the effective RC/RR
- * read-write mode, strict SQL, normal uniqueness and foreign-key enforcement,
+ * read-write mode, strict SQL (unless the identity-only factory opts in),
+ * normal uniqueness and foreign-key enforcement,
  * and the absence of pending session effects, alias activity and reconnect.
  * With JoinHost it owns an already-started explicit transaction and all outer
  * settlement. When the receipt requires discard, the Host stops using every
@@ -38,6 +39,29 @@ use Throwable;
 final class PdoSafeMatchedMutationAttempt
 {
     private bool $started = false;
+    private bool $guardedNonStrict = false;
+
+    /**
+     * Creates a fresh one-shot attempt with the Unreleased identity-only non-strict opt-in, absent from 1.1.0.
+     *
+     * Only runByIdentity() may admit an otherwise eligible non-strict session. A matched UPDATE requires zero
+     * counted execution diagnostics and confirmed settlement. Legitimate counted warnings or notes can fail;
+     * zero is neither a lossless-storage proof nor strict-mode equivalence. No connection settings change.
+     * Default attempts, the integer run(), and eligible strict calls retain their established behavior.
+     *
+     * On that guarded identity call, library-detected nonzero/malformed diagnostic counts or an unacknowledged
+     * diagnostic return use MatchedMutationExecutionException at Update. A count alone invents no SQLSTATE
+     * or driver code. When the first failure is a genuine driver/Host Throwable, it escapes unchanged; cleanup never replaces it.
+     * Read the call's settlement() before any later SQL; this factory itself performs no connection work.
+     */
+    public static function withGuardedNonStrict(): self
+    {
+        $attempt = new self();
+        $attempt->guardedNonStrict = true;
+
+        return $attempt;
+    }
+
     private ?MatchedMutationSettlementDTO $receipt = null;
 
     /**
@@ -105,6 +129,11 @@ final class PdoSafeMatchedMutationAttempt
      * SQL on the PDO and take the Host action its disposition names. Never wrap this call in a runner
      * that sends outer cleanup after a retirement.
      *
+     * Unreleased: withGuardedNonStrict() opts this entry point alone into otherwise eligible non-strict
+     * sessions. A matched UPDATE requires zero counted execution diagnostics and confirmed settlement;
+     * legitimate counted diagnostics can fail, and zero proves neither lossless storage nor strict equivalence.
+     * Default/legacy admission and eligible strict execution are unchanged; no Host settings are changed.
+     *
      * @param PDO $pdo Eligible Host PDO. The attempt holds its claim only until confirmed settlement or retirement.
      * @param SafeMatchedIdentityMutationPlan $plan Host-reviewed permanent target, identity domains and allowed columns.
      * @param int|string|array<string, int|string> $identity One value for a single-column plan, or the exact column name => value map in any order. Mixed at runtime so that a bool, float, null or object is refused, never coerced.
@@ -115,8 +144,10 @@ final class PdoSafeMatchedMutationAttempt
      *
      * @throws LogicException If this attempt was already started by either entry point.
      * @throws InvalidTransactionConfigurationException If the connection, identity, assignment or ownership precondition is ineligible.
-     * @throws MatchedMutationExecutionException For an unacknowledged driver return or unconfirmed execution or settlement.
-     * @throws Throwable The first driver or Host throwable is preserved unchanged.
+     * @throws MatchedMutationExecutionException For an unacknowledged driver return or unconfirmed execution/settlement;
+     *     the Unreleased guarded non-strict path also rejects a nonzero/malformed diagnostic count or an
+     *     unacknowledged diagnostic return at Update. A counted refusal alone has no SQLSTATE or driver code.
+     * @throws Throwable When the first failure is a genuine driver/Host Throwable, it escapes unchanged; later cleanup never replaces it.
      */
     public function runByIdentity(
         #[SensitiveParameter]
@@ -146,7 +177,7 @@ final class PdoSafeMatchedMutationAttempt
             self::requireEligibleDriver($pdo, false);
             $execution = new MatchedMutationExecution($pdo);
 
-            return $execution->runTarget(MatchedMutationTarget::identity($plan, $values), $assigned, $ownership);
+            return $execution->runTarget(MatchedMutationTarget::identity($plan, $values), $assigned, $ownership, $this->guardedNonStrict);
         } finally {
             $this->receipt = $execution?->settlement()
                 ?? new MatchedMutationSettlementDTO(Effect::NotRun, Transaction::NotObserved, Disposition::NoAccess, Stage::Admission, null, null);

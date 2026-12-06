@@ -11,10 +11,15 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum;
 
 /**
- * An unacknowledged driver return or inconclusive check in a matched mutation.
+ * A library-detected matched-mutation refusal, unacknowledged driver return or inconclusive check.
  *
- * Driver and Host throwables escape unchanged. The diagnostics here never
- * carry SQL, values or the server error message.
+ * Unreleased: the identity-only guarded non-strict path also rejects nonzero/malformed diagnostic counts
+ * or an unacknowledged diagnostic return at Update. A conclusive nonzero count can reject an acknowledged
+ * UPDATE even with confirmed undo; legitimate counted diagnostics can fail too. A count alone supplies
+ * no SQLSTATE or driver code, and zero is not a lossless-storage proof or strict-mode equivalence.
+ *
+ * When the first failure is a genuine driver/Host Throwable it escapes unchanged; later cleanup never replaces it.
+ * Captured driver evidence follows the existing rules. These diagnostics carry no SQL, values or server text.
  */
 final class MatchedMutationExecutionException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
 {

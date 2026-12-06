@@ -64,6 +64,7 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
         yield 'a read parameter that could not be bound' => [self::readBindFailure(...)];
         yield 'an update parameter that could not be bound' => [self::updateBindFailure(...)];
         yield 'an update that was not acknowledged' => [self::unacknowledgedUpdate(...)];
+        yield 'guarded non-strict counted diagnostics' => [self::guardedCountFailure(...)];
     }
 
     private static function refusedOutOfRange(): Throwable
@@ -108,6 +109,15 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
         });
     }
 
+    private static function guardedCountFailure(): Throwable
+    {
+        return self::failedExecution(static function (MatchedMutationScriptedPdo $pdo): void {
+            $pdo->sqlMode = '';
+            $pdo->rows = [[self::TENANT, self::CODE, self::TOKEN]];
+            $pdo->warningRows = [[1]];
+        }, true);
+    }
+
     private static function unacknowledgedUpdate(): Throwable
     {
         return self::failedExecution(static function (MatchedMutationScriptedPdo $pdo): void {
@@ -146,7 +156,7 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
     }
 
     /** @param Closure(MatchedMutationScriptedPdo): void $arrange */
-    private static function failedExecution(Closure $arrange): Throwable
+    private static function failedExecution(Closure $arrange, bool $guarded = false): Throwable
     {
         $pdo = new MatchedMutationScriptedPdo();
         $arrange($pdo);
@@ -154,7 +164,7 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
         $execution = new Execution($pdo);
 
         try {
-            $execution->runTarget(Target::identity($plan, $plan->normalizeIdentity(self::identity())), ['effect' => self::EFFECT], null);
+            $execution->runTarget(Target::identity($plan, $plan->normalizeIdentity(self::identity())), ['effect' => self::EFFECT], null, $guarded);
         } catch (Throwable $failure) {
             return $failure;
         }
