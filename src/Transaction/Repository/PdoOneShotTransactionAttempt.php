@@ -75,10 +75,11 @@ final class PdoOneShotTransactionAttempt
      * records, and take no recovery or connection-reuse authority from it for
      * any other PDO. The Host must not pass a PDO that another capability has
      * claimed or retired; that is an existing Host precondition, see the
-     * Package Reference section 5.2.4. Only a refusal this class creates is
-     * a TransactionLifecycleException; an external Throwable (including an object of the same type) that the driver or the callback
-     * propagates is not one, so a caught type alone does not prove where a
-     * Throwable came from.
+     * Package Reference section 5.2.4. The lifecycle refusal created here
+     * uses TransactionLifecycleException. A driver or callback Throwable is propagated
+     * unchanged, even if it is itself a TransactionLifecycleException. Such an external
+     * Throwable is not a lifecycle refusal created by this class; the caught
+     * type alone does not establish its origin.
      *
      * @template TResult
      *

@@ -215,12 +215,12 @@ final class PdoOneShotTransactionAttemptTest extends TestCase
     }
 
     /**
-     * The source of the new facade and the shared engine instantiates no native
-     * exception from a finite list of names and imports none of them. This checks
-     * those two files only; it is not a guarantee about every Throwable that can
-     * occur at runtime, such as an engine Error or an external Throwable.
+     * Checks explicit construction of the listed native exception names and
+     * direct imports matching the separate, narrower import pattern in these two
+     * source files. It is a bounded structural check, not exhaustive Throwable
+     * analysis.
      */
-    public function testNewFacadeAndSharedEngineCreateNoNativeException(): void
+    public function testNewFacadeAndSharedEngineAvoidListedNativeExceptionNames(): void
     {
         foreach ([PdoOneShotTransactionAttempt::class, TransactionAttemptExecution::class] as $class) {
             $source = (string) file_get_contents((string) (new ReflectionClass($class))->getFileName());
