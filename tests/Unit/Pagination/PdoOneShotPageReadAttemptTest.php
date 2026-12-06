@@ -6,6 +6,9 @@ namespace Maatify\PhpPersistence\Tests\Unit\Pagination;
 
 use Error;
 use LogicException;
+use Maatify\Exceptions\Contracts\ApiAwareExceptionInterface;
+use Maatify\Exceptions\Enum\ErrorCategoryEnum;
+use Maatify\Exceptions\Enum\ErrorCodeEnum;
 use Maatify\Exceptions\Exception\System\SystemMaatifyException;
 use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 use Maatify\PhpPersistence\Pagination\Config\PaginationConfig;
@@ -79,7 +82,12 @@ final class PdoOneShotPageReadAttemptTest extends TestCase
 
         self::assertInstanceOf(SystemMaatifyException::class, $refusal);
         self::assertInstanceOf(PhpPersistenceExceptionInterface::class, $refusal);
+        self::assertInstanceOf(ApiAwareExceptionInterface::class, $refusal);
         self::assertNotContains(LogicException::class, class_parents(PaginationLifecycleException::class));
+        self::assertSame(ErrorCodeEnum::MAATIFY_ERROR, $refusal->getErrorCode());
+        self::assertSame(ErrorCategoryEnum::SYSTEM, $refusal->getCategory());
+        self::assertSame(500, $refusal->getHttpStatus());
+        self::assertFalse($refusal->isSafe());
         self::assertTrue((new ReflectionClass(PaginationLifecycleException::class))->isFinal());
     }
 
