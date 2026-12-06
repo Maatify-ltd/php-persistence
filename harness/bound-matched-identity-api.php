@@ -53,7 +53,7 @@ function boundValue(PDO $pdo, string $sql): mixed
     return $value;
 }
 
-/** The installed public surface is exactly the Unreleased S1-U1 subset. */
+/** The installed public surface checked here: class finality, private construction and clone, the runByIdentity parameter names, types, ownership default and return type, and the published ownership enum. */
 foreach ([Owner::class, Bound::class] as $class) {
     $reflection = new ReflectionClass($class);
     boundAssert($reflection->isFinal() && $reflection->getConstructor()?->isPrivate() === true && $reflection->getMethod('__clone')->isPrivate(), "$class is final, privately constructed and not cloneable");
@@ -66,6 +66,8 @@ boundAssert(
     'Unexpected installed bound runByIdentity signature',
 );
 boundAssert(array_column(Ownership::cases(), 'name') === ['Owned', 'JoinHost'], 'The published ownership enum must not gain a case');
+$ownershipParameter = $run->getParameters()[4];
+boundAssert($ownershipParameter->isDefaultValueAvailable() && $ownershipParameter->getDefaultValue() === null && $ownershipParameter->allowsNull(), 'The installed ownership default must be null');
 
 $pdo = boundConnection();
 $observer = boundConnection();

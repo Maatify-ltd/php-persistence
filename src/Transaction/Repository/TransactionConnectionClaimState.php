@@ -26,10 +26,17 @@ final class TransactionConnectionClaimState
     /** Sticky while the connection object lives. */
     public bool $retired = false;
 
-    /** Whether any claim, active lease or retirement forbids a new participant. Registration alone never does. */
+    /**
+     * Sticky restriction recorded when an operation lost its authority before an authentic handoff. It is
+     * separate from lease ownership: it forbids new registrations and leases while the connection object lives,
+     * and never releases, retires or overwrites a lease that belongs to someone else.
+     */
+    public bool $stopped = false;
+
+    /** Whether any claim, active lease, retirement or stop forbids a new participant. Registration alone never does. */
     public function blocks(): bool
     {
-        return $this->legacy || $this->lease !== null || $this->retired;
+        return $this->legacy || $this->lease !== null || $this->retired || $this->stopped;
     }
 
     public function liveRegistration(): ?MatchedMutationOwnerRegistration

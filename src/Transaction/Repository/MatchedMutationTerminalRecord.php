@@ -9,8 +9,9 @@ use Throwable;
 
 /**
  * Authentic terminal record of one bound attempt: the receipt it published and the exact first Throwable of
- * the operation, if any. Created only by the attempt's own terminal handoff, before the lease is settled
- * and before the result or the failure leaves the attempt. It holds no connection, owner or attempt.
+ * the operation, if any. Created only by the attempt's own terminal handoff, in one memory-only
+ * finalization with the transition of its lease, and visible before the result returns or the failure escapes. It
+ * holds no connection, owner or attempt, but its first Throwable may reference objects through its own trace.
  *
  * @internal
  */

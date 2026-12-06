@@ -35,6 +35,8 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
     private string $table;
     /** @var list<PDO> */
     private array $owned = [];
+    /** @var list<string> Server sessions of stopped connections that are not yet proven ended. */
+    private array $unsettledSessions = [];
 
     protected function setUp(): void
     {
@@ -50,7 +52,13 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
             $last = array_pop($this->owned);
             unset($last);
         }
-        $this->observer->exec('DROP TABLE `' . $this->table . '`');
+        $unsettled = array_values(array_filter($this->unsettledSessions, fn(string $id): bool => !$this->waitForSessionEnd($id)));
+        if ($unsettled === []) {
+            $this->observer->exec('DROP TABLE `' . $this->table . '`');
+        } else {
+            // An unsettled session may still hold locks: send no DDL and leave the table to the disposable database.
+            fwrite(STDERR, "Fixture {$this->table} left for the disposable cleanup: a stopped session is not proven ended.\n");
+        }
         parent::tearDown();
     }
 
@@ -352,7 +360,7 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
             self::assertSame($transaction, $receipt->transactionOutcome);
             self::assertSame(Disposition::DiscardRequired, $receipt->disposition);
             self::assertSame($stage, $receipt->failureStage);
-            self::assertSame($ledger, $relay->readLine(10.0), 'The command ledger shows what reached the server and what was withheld.');
+            self::assertSame($ledger, $relay->readLine(10.0), 'The relay reports whether the COMMIT reply was withheld or forwarded; it is not a complete command ledger.');
             self::assertSame($first, self::terminalOf($attempt)->first, 'The terminal record holds the exact first Throwable.');
             self::assertTrue($owner->isStopped());
 
@@ -397,41 +405,50 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
     public function testLostAuthorityMidOperationFailsClosedWithoutTouchingAnythingElse(): void
     {
         $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
-        $owner = Owner::strictIdentity($pdo);
         $sessionId = $this->scalar($pdo, 'SELECT CONNECTION_ID()'); // Read before any attempt exists, under the Host's own authority.
-        $attempt = $owner->newAttempt();
-        $claims = (new ReflectionProperty(Claim::class, 'claims'))->getValue();
-        self::assertInstanceOf(\WeakMap::class, $claims);
-        set_error_handler(static function () use ($claims, $pdo): bool {
-            unset($claims[$pdo]); // The authority vanishes while the operation is inside a driver call.
+        $this->unsettledSessions[] = $sessionId; // Until proven ended, no DDL may be sent for this fixture.
+        $ended = false;
+        try {
+            $owner = Owner::strictIdentity($pdo);
+            $attempt = $owner->newAttempt();
+            $claims = (new ReflectionProperty(Claim::class, 'claims'))->getValue();
+            self::assertInstanceOf(\WeakMap::class, $claims);
+            set_error_handler(static function () use ($claims, $pdo): bool {
+                unset($claims[$pdo]); // The authority vanishes while the operation is inside a driver call.
 
-            return true;
-        });
-        try {
-            $attempt->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
-            self::fail('A lost authority is never a normal success.');
-        } catch (Failure) {
+                return true;
+            });
+            try {
+                $attempt->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+                self::fail('A lost authority is never a normal success.');
+            } catch (Failure) {
+            } finally {
+                restore_error_handler();
+            }
+            $receipt = $attempt->settlement();
+            self::assertNotNull($receipt);
+            self::assertSame(Disposition::DiscardRequired, $receipt->disposition, 'Missing handoff never reads as clearance.');
+            self::assertTrue($owner->isStopped(), 'An owner that lost authority during its operation is stopped.');
+            self::assertTrue($pdo->inTransaction(), 'No blind rollback was sent without authority.');
+            $next = $owner->newAttempt();
+            try {
+                $next->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                self::fail('No authority remains for another attempt.');
+            } catch (InvalidTransactionConfigurationException) {
+                self::assertSame(Disposition::NoAccess, $next->settlement()?->disposition);
+            }
+            self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"));
         } finally {
-            restore_error_handler();
+            // No SQL on the stopped connection, whatever happened above: the Host disposes of it and the observer
+            // waits a bounded time for the server to end the session. Nothing here can replace the first failure.
+            $this->forget($pdo);
+            unset($pdo, $owner, $attempt, $next, $receipt, $claims);
+            $ended = $this->waitForSessionEnd($sessionId);
+            if ($ended) {
+                $this->unsettledSessions = array_values(array_diff($this->unsettledSessions, [$sessionId]));
+            }
         }
-        $receipt = $attempt->settlement();
-        self::assertNotNull($receipt);
-        self::assertSame(Disposition::DiscardRequired, $receipt->disposition, 'Missing handoff never reads as clearance.');
-        self::assertTrue($owner->isStopped(), 'An owner that lost authority during its operation is stopped.');
-        self::assertTrue($pdo->inTransaction(), 'No blind rollback was sent without authority.');
-        $next = $owner->newAttempt();
-        try {
-            $next->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
-            self::fail('No authority remains for another attempt.');
-        } catch (InvalidTransactionConfigurationException) {
-            self::assertSame(Disposition::NoAccess, $next->settlement()?->disposition);
-        }
-        self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"));
-        // No SQL on the stopped connection: the Host disposes of it and the observer confirms the session ended
-        // before the fixture teardown sends any DDL.
-        $this->forget($pdo);
-        unset($pdo, $owner, $attempt, $next, $receipt, $claims);
-        $this->confirmSessionEnd($sessionId);
+        self::assertTrue($ended, 'The disposed session must end on the server.');
     }
 
     /** Drops the fixture's own reference to a connection that the Host disposes of. */
@@ -440,17 +457,18 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         $this->owned = array_values(array_filter($this->owned, static fn(PDO $kept): bool => $kept !== $connection));
     }
 
-    /** Waits until the server ended the disposed session, so the teardown DDL never waits on its lock. */
-    private function confirmSessionEnd(string $sessionId): void
+    /** Bounded wait, never an exception: whether the server ended the disposed session. */
+    private function waitForSessionEnd(string $sessionId): bool
     {
-        for ($attempt = 0; $attempt < 50; ++$attempt) {
+        for ($attempt = 0; $attempt < 30; ++$attempt) {
             gc_collect_cycles();
             if ($this->scalar($this->observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $sessionId) === '0') {
-                return;
+                return true;
             }
             usleep(100_000);
         }
-        self::fail('The disposed session did not end on the server.');
+
+        return false;
     }
 
     private static function terminalOf(Bound $attempt): MatchedMutationTerminalRecord

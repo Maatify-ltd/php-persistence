@@ -80,7 +80,7 @@ final class TransactionConnectionClaim
     public static function acquireLease(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): TransactionConnectionLease
     {
         $state = self::state($pdo);
-        if ($state === null || $state->liveRegistration() !== $registration || $state->blocks()) {
+        if ($state === null || $state->liveRegistration() !== $registration || $registration->hasLostAuthority() || $state->blocks()) {
             throw new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
         }
         $state->lease = new TransactionConnectionLease();
@@ -126,6 +126,18 @@ final class TransactionConnectionClaim
         $state->retired = true;
 
         return true;
+    }
+
+    /**
+     * Records the sticky restriction of a lost authority from this same registry, whether or not a record for
+     * the connection still exists. It touches no lease, no retirement and no legacy claim of anyone, so a lease
+     * held by another participant can still be handed back by its holder.
+     */
+    public static function stopAuthority(#[SensitiveParameter] PDO $pdo): void
+    {
+        $state = self::state($pdo) ?? new TransactionConnectionClaimState();
+        $state->stopped = true;
+        self::store($pdo, $state);
     }
 
     /** Whether this owner retired its connection. An opaque legacy claim is a conflict, not a retirement. */

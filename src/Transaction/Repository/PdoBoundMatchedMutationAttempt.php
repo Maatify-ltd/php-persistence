@@ -85,7 +85,7 @@ final class PdoBoundMatchedMutationAttempt
      * @throws TransactionLifecycleException If this attempt already started, or was not issued by an owner.
      * @throws InvalidTransactionConfigurationException If the PDO, owner authority, identity, assignment, ownership or connection state is ineligible.
      * @throws MatchedMutationExecutionException For an unacknowledged driver return, unconfirmed execution or settlement, or a lost authority.
-     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation.
+     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation, or the attempt's lease could not be handed back.
      * @throws Throwable The first driver or Host throwable is preserved unchanged.
      */
     public function runByIdentity(
@@ -164,7 +164,9 @@ final class PdoBoundMatchedMutationAttempt
      * The terminal handoff, memory only. It settles exactly this operation's own lease with an authenticated
      * transition, publishes the one terminal record, and never lets a normal result escape without that handoff.
      * A missing or stale lease fails closed: confirmed COMMIT/ROLLBACK facts stay, the disposition no longer claims
-     * a clear connection, nothing of another participant is touched, and without a first Throwable the call throws.
+     * a clear connection, nothing of another participant is touched, the owner and the connection are stopped for
+     * good (also for attempts it issued earlier), and without a first Throwable the call throws one
+     * TransactionExecutionException that is also the terminal record's first Throwable.
      */
     private function handOff(
         MatchedMutationOwnerRegistration $registration,
@@ -182,6 +184,7 @@ final class PdoBoundMatchedMutationAttempt
                 : TransactionConnectionClaim::retireLease($pdo, $lease);
             if (! $handedOff) {
                 $registration->markAuthorityLost();
+                TransactionConnectionClaim::stopAuthority($pdo);
                 $settlement = new MatchedMutationSettlementDTO(
                     $settlement->operationOutcome,
                     $settlement->transactionOutcome,
@@ -192,10 +195,13 @@ final class PdoBoundMatchedMutationAttempt
                 );
             }
         }
-        // Published once, finally, before the result returns or the failure escapes.
-        $this->terminal = new MatchedMutationTerminalRecord($settlement, $first);
-        if (! $handedOff && $first === null) {
-            throw new TransactionLifecycleException('The bound matched mutation authority was lost before its handoff.');
+        // The package's own failure for a missing handoff after a normal engine result is created once, so the
+        // terminal record and the thrown object are the same exact Throwable. A first Throwable is never replaced.
+        $failure = $first ?? ($handedOff ? null : new TransactionExecutionException('The bound matched mutation could not hand its authority back and the connection is stopped.'));
+        // Published once, finally, in this same memory-only finalization, before the result returns or the failure escapes.
+        $this->terminal = new MatchedMutationTerminalRecord($settlement, $failure);
+        if ($first === null && $failure !== null) {
+            throw $failure;
         }
     }
 
