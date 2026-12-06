@@ -2,6 +2,13 @@
 
 declare(strict_types=1);
 
+/**
+ * Safe matched mutation (integer key). This copy creates its attempts with
+ * PdoSafeMatchedMutationAttempt::withLifecycleFailures(), which is Unreleased and absent from 1.1.0: run it from a
+ * source checkout or a candidate build. A Stable consumer uses the published `new PdoSafeMatchedMutationAttempt()`
+ * (same behavior, LogicException lifecycle refusal) and the example of its tag.
+ */
+
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;

@@ -66,6 +66,13 @@ identityAssert(
     'Unexpected installed runByIdentity signature',
 );
 identityAssert(array_column(Ownership::cases(), 'name') === ['Owned', 'JoinHost'], 'The published ownership enum must not gain a case');
+$attemptClass = new ReflectionClass(Attempt::class);
+identityAssert(
+    str_contains((string) $attemptClass->getConstructor()?->getDocComment(), '@deprecated') && !str_contains((string) $attemptClass->getDocComment(), '@deprecated')
+        && !str_contains((string) $attemptClass->getMethod('withLifecycleFailures')->getDocComment(), '@deprecated')
+        && !str_contains((string) $attemptClass->getMethod('runByIdentity')->getDocComment(), '@deprecated'),
+    'The installed deprecation marker belongs to the constructor only',
+);
 identityAssert((new ReflectionClass(Domain::class))->isFinal() && (new ReflectionClass(SafeMatchedIdentityMutationPlan::class))->isFinal(), 'The identity types are final');
 
 $pdo = identityConnection();

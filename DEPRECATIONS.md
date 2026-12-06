@@ -83,19 +83,19 @@ Consumer identities are neutral and stable. Their names are not published here; 
 
 ### 4. Known consumers and migration status
 
-Consumer identities are those of DEP-001 (neutral identifiers `C-01` to `C-06`); their names are not published here.
+Consumer identities are those of DEP-001 (neutral identifiers `C-01` to `C-06`); their names are not published here. The evidence below is the earlier scoped executor scan recorded for DEP-001 and in the accepted [#136 R2 supplement](https://github.com/Maatify-ltd/php-persistence/issues/136#issuecomment-7454851336); it is reused here, not independently re-executed, and it is not a claim of universal non-use.
 
 | Consumer | Declared requirement | Can its pinned version contain `PdoSafeMatchedMutationAttempt`? | Use of the class | Migration status |
 |---|---|---|---|---|
-| `C-01` | `^1.1` | Yes (admits `1.1.0`) | Not scanned in this unit | `unknown`; adoption on hold per DEP-001 |
+| `C-01` | `^1.1` | Yes (admits `1.1.0`) | None found: zero references to `PdoSafeMatchedMutationAttempt` (and the other two affected classes) in 122 `.php` files at the default-branch snapshot recorded in DEP-001 | No migration identified in that snapshot; adoption on hold (DEP-001) |
 | `C-02` | `1.0.0-rc.2 <=1.0.0-rc.2` | No | Not applicable to the pinned version | Upgrade exposure unknown |
 | `C-03` | `>=1.0.0-rc.2 <=1.0.0-rc.2` | No | Not applicable to the pinned version | Upgrade exposure unknown |
-| `C-04` | `^1.0` (can select `1.0.0` and `1.1.0`) | Yes | Not scanned in this unit | `unknown` |
+| `C-04` | `^1.0` (can select `1.0.0` and `1.1.0`) | Yes | None found: zero references to `PdoSafeMatchedMutationAttempt` (and the other two affected classes) in 179 `.php` files at the default-branch snapshot recorded in DEP-001 | No migration identified in that snapshot |
 | `C-05` | `>=1.0.0-rc.1 <=1.0.0-rc.1` | No | Not applicable to the pinned version | Upgrade exposure unknown |
 | `C-06` | `>=1.0.0-rc.1 <=1.0.0-rc.1` | No | Not applicable to the pinned version | Upgrade exposure unknown |
 
-- **Basis:** the declared requirements recorded for DEP-001, and the source trees of `v1.0.0-rc.1` and `v1.0.0-rc.2`, which do not contain `PdoSafeMatchedMutationAttempt`; `v1.0.0` and `v1.1.0` do. A requirement proves a dependency, not use of the class or a completed migration. The DEP-001 content scans were specific to `PdoTransactionAttempt` and are not evidence about this class.
-- **Limits:** no consumer repository was read or changed for this unit, because consumer repositories are outside its authorization. Use of the class by every consumer, including `C-01` and `C-04`, and by consumers outside the checked set or the organization, is `unknown`. Absence is not presumed. A scan for this class name, if required, needs separate authorization.
+- **Basis:** the declared requirements and the exact default-branch identifiers recorded for DEP-001, the R2 supplement's scan for all three affected class names, and the source trees of `v1.0.0-rc.1` and `v1.0.0-rc.2`, which do not contain `PdoSafeMatchedMutationAttempt`; `v1.0.0` and `v1.1.0` do. A requirement proves a dependency, not use of the class or a completed migration; a pinned release candidate cannot use the class at its pinned version, and its exposure appears only on an upgrade.
+- **Limits:** the scans cover the `.php` files of the default branch of `C-01` and `C-04` at those snapshots and the class names only. Other branches, non-PHP files, later commits, and use by consumers outside the checked set or the organization are `unknown`; absence there is not presumed. No consumer repository was read or changed for this unit and no rescan was run. `DEP-001` is unchanged.
 
 ### 5. Obligation status and authority
 

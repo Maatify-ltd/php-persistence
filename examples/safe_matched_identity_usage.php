@@ -6,6 +6,11 @@ declare(strict_types=1);
  * Matched mutation by a complete unique identity against a disposable database. Added in 1.1.0:
  * this capability is not in the 1.0.0 release.
  *
+ * This copy of the example creates its attempts with PdoSafeMatchedMutationAttempt::withLifecycleFailures(),
+ * which is Unreleased and absent from 1.1.0: run it from a source checkout or a candidate build. A Stable 1.1.0
+ * consumer uses the published `new PdoSafeMatchedMutationAttempt()` (same behavior, LogicException lifecycle
+ * refusal) and should use the example of its tag.
+ *
  * Basic: a table keyed by one textual code. Register a trusted plan once, then pass only the PDO, the
  * identity (a scalar, or the exact column => value map) and the changed values. The ownership is chosen
  * from the connection's proven state: an idle session with autocommit enabled is Owned and the change is

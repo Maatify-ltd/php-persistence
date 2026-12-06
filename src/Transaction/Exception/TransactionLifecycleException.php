@@ -10,9 +10,13 @@ use Maatify\Exceptions\Exception\System\SystemMaatifyException;
 use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 
 /**
- * Reports a lifecycle misuse detected by the package: a repeated or reentrant
- * call of a one-shot transaction attempt, or an explicit serialization or
- * restoration of a live attempt that is deliberately refused.
+ * Reports a lifecycle misuse detected by the package, in two capabilities:
+ *
+ * - PdoOneShotTransactionAttempt: a repeated or reentrant call, and an explicit
+ *   serialization or restoration of a live attempt, which are deliberately refused.
+ * - PdoSafeMatchedMutationAttempt created by withLifecycleFailures() or
+ *   withGuardedNonStrict(): a repeated or reentrant call of either entry point only.
+ *   That class rejects neither clone nor serialization and promises no format.
  *
  * The refusal happens before any I/O and never replaces an earlier receipt. It
  * is a programming error of the caller, not a database failure and not a

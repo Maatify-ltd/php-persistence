@@ -265,10 +265,11 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
         }
     }
 
-    public function testDefaultAndLegacyRefusalsAndAlternatingOneShotEntriesStayUnchanged(): void
+    /** Default and strict profiles refuse non-strict sessions; guarded keeps strict-only run(); each profile has its own lifecycle refusal type (the guarded one is an intentional, unpublished delta). */
+    public function testDefaultAndStrictProfilesRefuseNonStrictAndEachProfileKeepsItsOwnLifecycleRefusal(): void
     {
         $pdo = $this->connection();
-        foreach ([[new Attempt(), false], [Attempt::withGuardedNonStrict(), true]] as [$attempt, $package]) {
+        foreach ([[new Attempt(), false], [Attempt::withLifecycleFailures(), true], [Attempt::withGuardedNonStrict(), true]] as [$attempt, $package]) {
             try {
                 $attempt->run($pdo, new SafeMatchedMutationPlan(self::setting('DATABASE'), $this->table, 'id', ['v']), 1, ['v' => 8], Ownership::Owned);
                 self::fail('Legacy stays strict-only.');
@@ -285,12 +286,14 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
                 self::assertSame($receipt, $attempt->settlement());
             }
         }
-        $default = new Attempt();
-        try {
-            $default->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
-            self::fail('The default identity attempt still refuses non-strict.');
-        } catch (InvalidTransactionConfigurationException) {
-            self::assertSame(Disposition::NoAccess, $default->settlement()?->disposition);
+        foreach ([new Attempt(), Attempt::withLifecycleFailures()] as $strictOnly) {
+            try {
+                $strictOnly->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                self::fail('The default and the strict replacement identity attempts still refuse non-strict.');
+            } catch (InvalidTransactionConfigurationException) {
+                self::assertSame(Disposition::NoAccess, $strictOnly->settlement()?->disposition);
+            }
+            self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"), 'The refused non-strict call changed nothing.');
         }
         $selected = Attempt::withGuardedNonStrict();
         self::assertTrue($selected->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]));

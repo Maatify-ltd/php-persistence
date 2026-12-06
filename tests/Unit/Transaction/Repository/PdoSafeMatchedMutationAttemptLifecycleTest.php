@@ -43,6 +43,14 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
     private const string RELEASED_FRESH = 'Tzo3NToiTWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0IjoyOntzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHN0YXJ0ZWQiO2I6MDtzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHJlY2VpcHQiO047fQ==';
     private const string RELEASED_CONSUMED = 'Tzo3NToiTWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0IjoyOntzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHN0YXJ0ZWQiO2I6MTtzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHJlY2VpcHQiO086Njc6Ik1hYXRpZnlcUGhwUGVyc2lzdGVuY2VcVHJhbnNhY3Rpb25cRFRPXE1hdGNoZWRNdXRhdGlvblNldHRsZW1lbnREVE8iOjY6e3M6MTY6Im9wZXJhdGlvbk91dGNvbWUiO0U6ODI6Ik1hYXRpZnlcUGhwUGVyc2lzdGVuY2VcVHJhbnNhY3Rpb25cRW51bVxNYXRjaGVkTXV0YXRpb25PcGVyYXRpb25PdXRjb21lRW51bTpOb3RSdW4iO3M6MTg6InRyYW5zYWN0aW9uT3V0Y29tZSI7RTo4OToiTWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxFbnVtXE1hdGNoZWRNdXRhdGlvblRyYW5zYWN0aW9uT3V0Y29tZUVudW06Tm90T2JzZXJ2ZWQiO3M6MTE6ImRpc3Bvc2l0aW9uIjtFOjc5OiJNYWF0aWZ5XFBocFBlcnNpc3RlbmNlXFRyYW5zYWN0aW9uXEVudW1cTWF0Y2hlZE11dGF0aW9uRGlzcG9zaXRpb25FbnVtOk5vQWNjZXNzIjtzOjEyOiJmYWlsdXJlU3RhZ2UiO0U6ODE6Ik1hYXRpZnlcUGhwUGVyc2lzdGVuY2VcVHJhbnNhY3Rpb25cRW51bVxNYXRjaGVkTXV0YXRpb25GYWlsdXJlU3RhZ2VFbnVtOkFkbWlzc2lvbiI7czo4OiJzcWxTdGF0ZSI7TjtzOjEwOiJkcml2ZXJDb2RlIjtOO319';
 
+    /**
+     * Serialized bytes of the unpublished pre-U2 D1 class (main at 89bbffb, guardedNonStrict set, no lifecycleFailures
+     * field) for a fresh attempt and one consumed by run() with a non positive key. Intermediate candidate evidence
+     * only, not a published compatibility promise.
+     */
+    private const string BASE_D1_FRESH = 'Tzo3NToiTWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0IjozOntzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHN0YXJ0ZWQiO2I6MDtzOjkzOiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AGd1YXJkZWROb25TdHJpY3QiO2I6MTtzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHJlY2VpcHQiO047fQ==';
+    private const string BASE_D1_CONSUMED = 'Tzo3NToiTWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0IjozOntzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHN0YXJ0ZWQiO2I6MTtzOjkzOiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AGd1YXJkZWROb25TdHJpY3QiO2I6MTtzOjg0OiIATWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxSZXBvc2l0b3J5XFBkb1NhZmVNYXRjaGVkTXV0YXRpb25BdHRlbXB0AHJlY2VpcHQiO086Njc6Ik1hYXRpZnlcUGhwUGVyc2lzdGVuY2VcVHJhbnNhY3Rpb25cRFRPXE1hdGNoZWRNdXRhdGlvblNldHRsZW1lbnREVE8iOjY6e3M6MTY6Im9wZXJhdGlvbk91dGNvbWUiO0U6ODI6Ik1hYXRpZnlcUGhwUGVyc2lzdGVuY2VcVHJhbnNhY3Rpb25cRW51bVxNYXRjaGVkTXV0YXRpb25PcGVyYXRpb25PdXRjb21lRW51bTpOb3RSdW4iO3M6MTg6InRyYW5zYWN0aW9uT3V0Y29tZSI7RTo4OToiTWFhdGlmeVxQaHBQZXJzaXN0ZW5jZVxUcmFuc2FjdGlvblxFbnVtXE1hdGNoZWRNdXRhdGlvblRyYW5zYWN0aW9uT3V0Y29tZUVudW06Tm90T2JzZXJ2ZWQiO3M6MTE6ImRpc3Bvc2l0aW9uIjtFOjc5OiJNYWF0aWZ5XFBocFBlcnNpc3RlbmNlXFRyYW5zYWN0aW9uXEVudW1cTWF0Y2hlZE11dGF0aW9uRGlzcG9zaXRpb25FbnVtOk5vQWNjZXNzIjtzOjEyOiJmYWlsdXJlU3RhZ2UiO0U6ODE6Ik1hYXRpZnlcUGhwUGVyc2lzdGVuY2VcVHJhbnNhY3Rpb25cRW51bVxNYXRjaGVkTXV0YXRpb25GYWlsdXJlU3RhZ2VFbnVtOkFkbWlzc2lvbiI7czo4OiJzcWxTdGF0ZSI7TjtzOjEwOiJkcml2ZXJDb2RlIjtOO319';
+
     private static function pdo(): PDO
     {
         return (new ReflectionClass(PDO::class))->newInstanceWithoutConstructor();
@@ -138,7 +146,8 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
             self::assertSame('A matched mutation attempt can only be started once.', $refusal->getMessage());
         }
         self::assertSame($receipt, $attempt->settlement(), 'The first receipt object is unchanged.');
-        self::assertFalse(TransactionConnectionClaim::exists($pdo), 'No claim, validation or driver access happened.');
+        // A constructor-less PDO would raise an Error on any driver access; the invalid-input test covers validation order.
+        self::assertFalse(TransactionConnectionClaim::exists($pdo), 'The refused call recorded no claim for its PDO.');
     }
 
     #[DataProvider('matrix')]
@@ -151,33 +160,34 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         }
     }
 
-    public function testRefusalPrecedesInputValidationAndTheFirstFailureIsNotReplaced(): void
+    /** Observes: refusal wins over invalid input on both entries and the first receipt object stays; the claim-free state is covered above. */
+    public function testRefusalPrecedesInputValidationAndKeepsTheFirstReceiptForEveryProfile(): void
     {
-        $attempt = Attempt::withLifecycleFailures();
-        $receipt = self::consume($attempt, 'identity');
-        // An invalid key and an invalid identity are never examined once the attempt is consumed.
-        foreach ([
-            static fn(): bool => $attempt->run(self::pdo(), self::legacyPlan(), -5, [], Ownership::Owned),
-            // @phpstan-ignore argument.type (An invalid identity must be refused or ignored, never coerced.)
-            static fn(): bool => $attempt->runByIdentity(self::pdo(), self::identityPlan(), self::invalidIdentity(), []),
-        ] as $call) {
-            try {
-                $call();
-                self::fail('Refusal expected.');
-            } catch (TransactionLifecycleException) {
-                self::assertSame($receipt, $attempt->settlement());
+        foreach (['lifecycle', 'guarded'] as $profile) {
+            $attempt = self::profiles()[$profile]();
+            $receipt = self::consume($attempt, 'identity');
+            // An invalid key and an invalid identity are never examined once the attempt is consumed.
+            foreach ([
+                static fn(): bool => $attempt->run(self::pdo(), self::legacyPlan(), -5, [], Ownership::Owned),
+                // @phpstan-ignore argument.type (An invalid identity must be refused or ignored, never coerced.)
+                static fn(): bool => $attempt->runByIdentity(self::pdo(), self::identityPlan(), self::invalidIdentity(), []),
+            ] as $call) {
+                try {
+                    $call();
+                    self::fail('Refusal expected.');
+                } catch (TransactionLifecycleException) {
+                    self::assertSame($receipt, $attempt->settlement());
+                }
             }
         }
     }
 
-    public function testDefaultLegacyHandlerStillCatchesOnlyTheDefaultAndNotTheNewProfiles(): void
+    public function testLegacyHandlerCatchesOnlyTheDefaultWhileTheMarkerCatchesBothNewProfiles(): void
     {
-        $default = new Attempt();
-        $package = Attempt::withLifecycleFailures();
-        self::consume($default, 'run');
-        self::consume($package, 'run');
         $caught = [];
-        foreach (['default' => $default, 'package' => $package] as $name => $attempt) {
+        foreach (['default', 'lifecycle', 'guarded'] as $name) {
+            $attempt = self::profiles()[$name]();
+            self::consume($attempt, 'run');
             try {
                 $attempt->runByIdentity(self::pdo(), self::identityPlan(), 7, ['effect' => 'deny']);
             } catch (LogicException) {
@@ -186,7 +196,7 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
                 $caught[$name] = 'marker';
             }
         }
-        self::assertSame(['default' => 'legacy', 'package' => 'marker'], $caught);
+        self::assertSame(['default' => 'legacy', 'lifecycle' => 'marker', 'guarded' => 'marker'], $caught);
     }
 
     public function testFactoriesAreIndependentFreshAdditiveSelections(): void
@@ -207,7 +217,8 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         self::assertSame([], $class->getProperties(ReflectionProperty::IS_PUBLIC));
     }
 
-    public function testPublishedSignaturesAreUnchanged(): void
+    /** Observes parameter names, defaults, return types and finality only; the full published shape is covered by the regression classes. */
+    public function testParameterNamesDefaultsReturnTypesAndFinalityAreRetained(): void
     {
         $run = new ReflectionMethod(Attempt::class, 'run');
         self::assertSame(['pdo', 'plan', 'key', 'assignments', 'ownership'], array_map(static fn($p) => $p->getName(), $run->getParameters()));
@@ -221,13 +232,23 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         self::assertSame(0, $constructor->getNumberOfParameters());
     }
 
-    public function testRepeatedConstructorCallNeverResetsStateOrPolicy(): void
+    public function testRepeatedConstructorCallNeverResetsStateOrEitherFlag(): void
     {
         foreach (['default' => false, 'lifecycle' => true, 'guarded' => true] as $profile => $package) {
+            $fresh = self::profiles()[$profile]();
+            $flags = self::flags($fresh);
+            $fresh->__construct();
+            self::assertSame($flags, self::flags($fresh));
+            self::assertNull($fresh->settlement());
+
             $attempt = self::profiles()[$profile]();
             $receipt = self::consume($attempt, 'run');
             $attempt->__construct();
-            self::assertRefused($attempt, self::entries()[1], $package, $receipt);
+            self::assertSame($flags, self::flags($attempt), 'Neither flag is reset, so no guarded or lifecycle opt-in disappears.');
+            self::assertSame($receipt, $attempt->settlement());
+            foreach (self::entries() as $entry) {
+                self::assertRefused($attempt, $entry, $package, $receipt);
+            }
         }
     }
 
@@ -265,6 +286,26 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
             self::assertRefused($clone, $entry, $package, $receipt);
         }
         self::assertSame(self::flags($attempt), self::flags($clone));
+    }
+
+    #[DataProvider('freshProfiles')]
+    public function testFreshCloneKeepsFlagsAndIsAnIndependentAttempt(string $profile): void
+    {
+        $package = $profile !== 'default';
+        $original = self::profiles()[$profile]();
+        $clone = clone($original);
+        self::assertNotSame($original, $clone);
+        self::assertSame(self::flags($original), self::flags($clone));
+        self::assertNull($clone->settlement());
+        $cloneReceipt = self::consume($clone, 'run');
+        // Consuming the clone does not consume the original, and a clone is no reset of a consumed object.
+        self::assertNull($original->settlement());
+        $originalReceipt = self::consume($original, 'identity');
+        self::assertNotSame($cloneReceipt, $originalReceipt);
+        foreach (self::entries() as $entry) {
+            self::assertRefused($clone, $entry, $package, $cloneReceipt);
+            self::assertRefused($original, $entry, $package, $originalReceipt);
+        }
     }
 
     #[DataProvider('matrix')]
@@ -339,5 +380,52 @@ final class PdoSafeMatchedMutationAttemptLifecycleTest extends TestCase
         $again = unserialize(serialize($restored));
         self::assertInstanceOf(Attempt::class, $again);
         self::assertSame([false, false], self::flags($again));
+        $againReceipt = $again->settlement();
+        self::assertInstanceOf(Settlement::class, $againReceipt);
+        self::assertSame(
+            ['NotRun', 'NotObserved', 'NoAccess', 'Admission', null, null],
+            [$againReceipt->operationOutcome->name, $againReceipt->transactionOutcome->name, $againReceipt->disposition->name, $againReceipt->failureStage?->name, $againReceipt->sqlState, $againReceipt->driverCode],
+        );
+        foreach (self::entries() as $entry) {
+            self::assertRefused($again, $entry, false, $againReceipt);
+        }
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function intermediateGuardedPayloads(): iterable
+    {
+        yield 'fresh' => [self::BASE_D1_FRESH, false];
+        yield 'consumed' => [self::BASE_D1_CONSUMED, true];
+    }
+
+    /** Candidate-only boundary: a legitimately serialized pre-U2 guarded object keeps non-strict admission AND the corrected refusal. */
+    #[DataProvider('intermediateGuardedPayloads')]
+    public function testIntermediatePreU2GuardedStateRefusesWithThePackageTypeWhileStayingGuarded(string $payload, bool $consumed): void
+    {
+        $bytes = base64_decode($payload, true);
+        self::assertIsString($bytes);
+        self::assertStringContainsString('guardedNonStrict', $bytes);
+        self::assertStringNotContainsString('lifecycleFailures', $bytes);
+        $restored = unserialize($bytes);
+        self::assertInstanceOf(Attempt::class, $restored);
+        // guardedNonStrict survives; the absent field takes its class default and does not contradict the guarded invariant.
+        self::assertSame([true, false], self::flags($restored));
+        $receipt = $consumed ? $restored->settlement() : self::consume($restored, 'run');
+        self::assertInstanceOf(Settlement::class, $receipt);
+        self::assertSame(Disposition::NoAccess, $receipt->disposition);
+        foreach (self::entries() as $entry) {
+            self::assertRefused($restored, $entry, true, $receipt);
+        }
+    }
+
+    public function testDeprecationMarkerIsOnTheConstructorOnly(): void
+    {
+        $class = new ReflectionClass(Attempt::class);
+        self::assertStringNotContainsString('@deprecated', (string) $class->getDocComment());
+        foreach ($class->getMethods() as $method) {
+            $marked = str_contains((string) $method->getDocComment(), '@deprecated');
+            self::assertSame($method->getName() === '__construct', $marked, $method->getName() . ' deprecation marker');
+        }
+        self::assertStringContainsString('DEP-002', (string) $class->getConstructor()?->getDocComment());
     }
 }
