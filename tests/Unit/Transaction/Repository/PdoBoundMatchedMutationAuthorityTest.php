@@ -420,7 +420,7 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
                     $parameters[] = ($type instanceof ReflectionNamedType ? ($type->allowsNull() && $type->getName() !== 'mixed' ? '?' : '') . $type->getName() : (string) $type)
                         . ' $' . $parameter->getName() . ($parameter->isDefaultValueAvailable() ? ' = null' : '');
                 }
-                $methods[$method->getName()] = ($method->isStatic() ? 'static ' : '') . '(' . implode(', ', $parameters) . '): ' . $method->getReturnType();
+                $methods[$method->getName()] = ($method->isStatic() ? 'static ' : '') . '(' . implode(', ', $parameters) . '): ' . str_replace('self', $class, (string) $method->getReturnType());
             }
         }
         ksort($methods);
