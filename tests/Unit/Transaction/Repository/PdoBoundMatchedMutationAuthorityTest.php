@@ -577,7 +577,8 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         self::assertSame(Disposition::DiscardRequired, $record->settlement->disposition, 'No IdleConfirmed under a stop.');
         self::assertSame(Effect::Committed, $record->settlement->operationOutcome, 'Acknowledged COMMIT facts stay.');
         self::assertSame(Transaction::Committed, $record->settlement->transactionOutcome);
-        self::assertFalse(Claim::isLeaseCurrent($pdo, $lease), 'Its own token was ended in memory.');
+        self::assertFalse(Claim::releaseLease($pdo, $lease), 'The handoff itself ended the possession: no live token is left to release.');
+        self::assertFalse(Claim::isRetiredBy($pdo, self::registrationOf($owner)), 'A stop is not a retirement.');
         self::assertTrue(Claim::isStopped($pdo), 'The sticky restriction remains after the handback.');
         self::assertTrue($owner->isStopped());
         self::assertPackageRefusal(self::refusal(fn() => Claim::acquireLease($pdo, self::registrationOf($owner))), InvalidTransactionConfigurationException::class);
