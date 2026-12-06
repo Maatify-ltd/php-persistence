@@ -8,7 +8,8 @@ use WeakReference;
 
 /**
  * Per-connection authority record kept by {@see TransactionConnectionClaim}. Registration, the active
- * lease and sticky retirement are separate facts. It holds no strong reference to the connection, the
+ * lease, sticky retirement and the sticky stop are separate facts; the retirement and the stop last as
+ * long as the connection object lives. It holds no strong reference to the connection, the
  * owner registration or any attempt.
  *
  * @internal

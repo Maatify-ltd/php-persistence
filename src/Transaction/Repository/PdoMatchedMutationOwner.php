@@ -29,8 +29,8 @@ use SensitiveParameter;
  * One live owner may be registered for an exact PDO object. A second registration, and a registration of a
  * connection that is claimed by another capability, leased or retired, are refused before any driver call.
  * An abandoned idle registration expires with its owner and its attempts. An active lease that was not
- * settled, and a retirement, stay in force while the PDO object lives: destroying the owner, creating a
- * new owner, unwinding or garbage collection never clears them.
+ * settled, a retirement and a sticky stop recorded for a lost authority stay in force while the PDO object
+ * lives: destroying the owner, creating a new owner, unwinding or garbage collection never clears them.
  *
  * Existing unbound capabilities, {@see PdoSafeMatchedMutationAttempt} included, keep their published
  * contract and need no owner. The library cannot fence raw aliases of the same PDO; the Host keeps its

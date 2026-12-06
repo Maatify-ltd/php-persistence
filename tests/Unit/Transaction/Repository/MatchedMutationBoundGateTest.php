@@ -35,11 +35,15 @@ final class MatchedMutationBoundGateTest extends TestCase
         $pdo->rows = [self::ROW];
         $rejectedAt = -1;
         $reads = -1;
-        $gate = static function () use ($pdo, $reject, &$rejectedAt, &$reads): bool {
+        $attributes = -1;
+        $rowCounts = -1;
+        $gate = static function () use ($pdo, $reject, &$rejectedAt, &$reads, &$attributes, &$rowCounts): bool {
             if ($rejectedAt >= 0 || $reject($pdo)) {
                 if ($rejectedAt < 0) {
                     $rejectedAt = count($pdo->trace);
                     $reads = $pdo->diagnosticReads;
+                    $attributes = $pdo->attributeReads;
+                    $rowCounts = $pdo->rowCountReads;
                 }
 
                 return false;
@@ -67,6 +71,8 @@ final class MatchedMutationBoundGateTest extends TestCase
         self::assertGreaterThanOrEqual(0, $rejectedAt, 'The scripted rejection point was reached.');
         self::assertSame($rejectedAt, count($pdo->trace), 'No driver call follows the rejection.');
         self::assertSame($reads, $pdo->diagnosticReads, 'No diagnostic read follows the rejection.');
+        self::assertSame($attributes, $pdo->attributeReads, 'No attribute read follows the rejection.');
+        self::assertSame($rowCounts, $pdo->rowCountReads, 'No rowCount read follows the rejection.');
 
         return [$pdo, $execution, $failure, $rejectedAt, $reads];
     }
@@ -94,7 +100,9 @@ final class MatchedMutationBoundGateTest extends TestCase
 
         self::assertInstanceOf(Failure::class, $failure);
         self::assertSame(0, self::occurrences($pdo, 'execute:update'), 'The UPDATE was never executed.');
-        self::assertNotSame(Effect::Unknown, $execution->settlement()?->operationOutcome, 'No possible dispatch was recorded.');
+        $settlement = $execution->settlement();
+        self::assertNotNull($settlement, 'A receipt was published.');
+        self::assertSame(Effect::NoWrite, $settlement->operationOutcome, 'No possible dispatch was recorded.');
     }
 
     public function testRejectionAfterTheUpdateWasSentIsStillRecordedAsPossibleDispatch(): void
@@ -104,5 +112,6 @@ final class MatchedMutationBoundGateTest extends TestCase
         self::assertInstanceOf(Failure::class, $failure);
         self::assertSame(1, self::occurrences($pdo, 'execute:update'));
         self::assertSame(Effect::Unknown, $execution->settlement()?->operationOutcome);
+        self::assertSame(0, $pdo->rowCountReads, 'rowCount is not read once the authority was refused right after execute.');
     }
 }

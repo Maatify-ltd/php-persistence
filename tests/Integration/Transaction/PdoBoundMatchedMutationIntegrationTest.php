@@ -288,13 +288,21 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         usleep(200_000);
 
         $attempt = $owner->newAttempt();
+        /** @var list<Throwable> $escaped */
+        $escaped = [];
+        $returned = null;
         try {
-            $attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
-            self::fail('A killed connection cannot run the window.');
-        } catch (Throwable $first) {
-            self::assertNotInstanceOf(TransactionLifecycleException::class, $first);
+            $returned = $attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+        } catch (Throwable $caught) {
+            $escaped[] = $caught;
         }
+        // Asserted outside the try block, so a failed assertion can never be mistaken for the expected failure.
+        self::assertNull($returned, 'A killed connection never ends in a normal return.');
+        self::assertCount(1, $escaped, 'The failure escapes the call.');
+        $first = $escaped[0];
+        self::assertNotInstanceOf(TransactionLifecycleException::class, $first);
         self::assertSame(Disposition::DiscardRequired, $attempt->settlement()?->disposition, 'An unconfirmed end never reads as clearance.');
+        self::assertSame($first, self::terminalOf($attempt)->first, 'The escaping Throwable is the terminal record\'s exact first Throwable.');
         self::assertTrue($owner->isStopped());
 
         $next = $owner->newAttempt();

@@ -54,6 +54,8 @@ final class MatchedMutationScriptedStatement extends PDOStatement
 
     public function rowCount(): int
     {
+        ++$this->pdo->rowCountReads;
+
         return $this->count;
     }
 

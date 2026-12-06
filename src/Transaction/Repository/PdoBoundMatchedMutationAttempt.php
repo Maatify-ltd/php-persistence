@@ -39,10 +39,16 @@ use Throwable;
  * diagnostics, first confirms in memory that this exact lease is still current.
  *
  * Before the result returns or the failure escapes, its own terminal handoff settles exactly its own
- * lease: a confirmed idle connection, or a known refusal that sent nothing to settle, releases it; any
- * other outcome, including every uncertain one, retires the connection for as long as the PDO object lives.
- * Nothing releases or retires another participant's claim, and nothing clears a retirement. The first
- * Throwable of the operation is kept by exact identity and escapes unchanged.
+ * lease. While it holds its current lease and no stop or retirement is recorded: a confirmed idle
+ * connection, or its own known refusal that sent nothing to settle, hands the lease back; any other
+ * outcome, including every uncertain one, retires the connection for as long as the PDO object lives.
+ * A known refusal before any lease was taken touches nothing. When the lease is missing or stale, or a
+ * stop is already recorded, the handoff fails closed instead: the stop is recorded, the disposition
+ * becomes DiscardRequired and no normal result is published, but the holder may still end its own token.
+ * The confirmed COMMIT or ROLLBACK facts stay, and a handoff-only failure after an engine result invents
+ * no failure stage, SQLSTATE or driver code (they stay null when none was recorded). Nothing releases or
+ * retires another participant's claim, and nothing clears a retirement or a stop. The first Throwable of
+ * the operation is kept by exact identity and escapes unchanged.
  *
  * {@see self::settlement()} is null before and during the call, then the same immutable receipt, once, even
  * after a failure. Read it, and act on its disposition, before any further SQL on the PDO. The receipt and
