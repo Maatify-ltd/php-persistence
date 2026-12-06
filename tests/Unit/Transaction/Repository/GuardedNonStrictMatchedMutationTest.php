@@ -29,7 +29,7 @@ final class GuardedNonStrictMatchedMutationTest extends TestCase
         self::assertTrue($factory->isStatic() && $factory->isPublic());
         self::assertSame([], $factory->getParameters());
         self::assertContains((string) $factory->getReturnType(), ['self', Attempt::class]);
-        self::assertNull((new ReflectionClass(Attempt::class))->getConstructor());
+        self::assertSame(0, (new ReflectionClass(Attempt::class))->getConstructor()?->getNumberOfParameters(), 'The no-op constructor only carries the DEP-002 marker and takes nothing.');
         $first = Attempt::withGuardedNonStrict();
         $second = Attempt::withGuardedNonStrict();
         self::assertNotSame($first, $second);

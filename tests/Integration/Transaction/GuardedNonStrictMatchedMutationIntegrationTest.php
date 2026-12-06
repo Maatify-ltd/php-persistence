@@ -15,6 +15,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Owne
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException as Failure;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt as Attempt;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
@@ -264,10 +265,11 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
         }
     }
 
-    public function testDefaultAndLegacyRefusalsAndAlternatingOneShotEntriesStayUnchanged(): void
+    /** Default and strict profiles refuse non-strict sessions; guarded keeps strict-only run(); each profile has its own lifecycle refusal type (the guarded one is an intentional, unpublished delta). */
+    public function testDefaultAndStrictProfilesRefuseNonStrictAndEachProfileKeepsItsOwnLifecycleRefusal(): void
     {
         $pdo = $this->connection();
-        foreach ([new Attempt(), Attempt::withGuardedNonStrict()] as $attempt) {
+        foreach ([[new Attempt(), false], [Attempt::withLifecycleFailures(), true], [Attempt::withGuardedNonStrict(), true]] as [$attempt, $package]) {
             try {
                 $attempt->run($pdo, new SafeMatchedMutationPlan(self::setting('DATABASE'), $this->table, 'id', ['v']), 1, ['v' => 8], Ownership::Owned);
                 self::fail('Legacy stays strict-only.');
@@ -278,16 +280,20 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
             try {
                 $attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
                 self::fail('Both entries consume the same attempt.');
-            } catch (LogicException) {
+            } catch (Throwable $refusal) {
+                // DEC-049: the default keeps the published LogicException; the guarded profile uses the package refusal.
+                self::assertSame($package ? TransactionLifecycleException::class : LogicException::class, $refusal::class);
                 self::assertSame($receipt, $attempt->settlement());
             }
         }
-        $default = new Attempt();
-        try {
-            $default->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
-            self::fail('The default identity attempt still refuses non-strict.');
-        } catch (InvalidTransactionConfigurationException) {
-            self::assertSame(Disposition::NoAccess, $default->settlement()?->disposition);
+        foreach ([new Attempt(), Attempt::withLifecycleFailures()] as $strictOnly) {
+            try {
+                $strictOnly->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                self::fail('The default and the strict replacement identity attempts still refuse non-strict.');
+            } catch (InvalidTransactionConfigurationException) {
+                self::assertSame(Disposition::NoAccess, $strictOnly->settlement()?->disposition);
+            }
+            self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"), 'The refused non-strict call changed nothing.');
         }
         $selected = Attempt::withGuardedNonStrict();
         self::assertTrue($selected->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]));

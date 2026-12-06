@@ -9,6 +9,7 @@ Availability follows §8.2(3): `Unreleased` before a change is allocated to a re
 | ID | Deprecated contract | Approved replacement | Status | Available |
 |---|---|---|---|---|
 | `DEP-001` | `Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt` with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: `Unreleased` |
+| `DEP-002` | Default construction and legacy lifecycle contract of `Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt`: `new PdoSafeMatchedMutationAttempt()` and its native `LogicException` repeat refusal (the class itself, `run()`, `runByIdentity()` and `settlement()` are not deprecated) | `PdoSafeMatchedMutationAttempt::withLifecycleFailures()` (same class) with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (`run()` in 1.0.0, `runByIdentity()` in 1.1.0). Replacement and deprecation marking: `Unreleased` |
 
 Later units of the same remediation append their own obligations here, one entry per contract identity.
 
@@ -57,3 +58,47 @@ Consumer identities are neutral and stable. Their names are not published here; 
 - **Status:** `DEPRECATED`. The old contract stays supported with its published guarantees.
 - **Authority:** Project Owner remediation direction and the Technical Lead's accepted design for issue #136; decision [DEC-048](docs/decisions/DEC-048-one-shot-transaction-attempt.md).
 - **Retirement gate (Public Contract Evolution Standard §9):** the obligation is reviewed at each eligible Owner-approved breaking boundary. At the first eligible boundary, and at each later one while the obligation stays open, it is either removed with evidence or explicitly deferred by the Owner with a rationale and a next review boundary. A review boundary is a time for evaluation and does not by itself permit removal. Continuing or unknown consumer usage is not by itself evidence of ineligibility, and no all-consumers-migrated condition or other release gate is added here. Removal is not allowed in a Stable minor or patch release, on an arbitrary date or in a major created only for cleanup.
+
+## DEP-002 — default `PdoSafeMatchedMutationAttempt` construction and lifecycle refusal
+
+### 1. Contract and scope
+
+- **Old contract:** `new PdoSafeMatchedMutationAttempt()` as published in `1.0.0` (`run()`) and `1.1.0` (adds `runByIdentity()`): an implicit zero-argument construction and one shared one-shot state. A second or reentrant call of either entry point throws `LogicException('A matched mutation attempt can only be started once.')` before any validation, claim or I/O and keeps the first receipt. Both releases serialize the same two private fields (`started`, `receipt`) and define no constructor, clone or serialization hook.
+- **Replacement:** `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`, an additive factory of the **same class** that returns a fresh strict-policy attempt with the same admission, defaults, results, receipts and entry points. Its refusal of an already started attempt, through either entry point, is `TransactionLifecycleException` (`SystemMaatifyException`, `PhpPersistenceExceptionInterface`, `MAATIFY_ERROR`), before validation, claim, driver access or I/O, without replacing the first receipt or the first failure. The Unreleased `withGuardedNonStrict()` uses the same refusal.
+- **Scope kept narrow:** what is deprecated is the default construction and its legacy lifecycle contract. The class identity, `run()`, `runByIdentity()`, `settlement()`, the plans, the receipt, the enums, PHP's `LogicException` type and the new factories are not deprecated. A genuine external `LogicException` stays an external failure. The deprecation is marked with `@deprecated` on an explicit no-op constructor that preserves construction and repeated-call semantics and never resets state.
+
+### 2. Why the legacy contract cannot be corrected in place, and the migration
+
+- **Proof of the break:** `MaatifyException` extends `RuntimeException`, while `LogicException` extends `Exception`, so one exception object cannot satisfy both. Replacing the thrown type for default instances would stop `catch (LogicException)` handlers from catching repeated or reentrant use, and an old caller cannot be told apart from a new one at the call. A same-class default therefore has to keep the native type.
+- **Why a same-class factory is sufficient here:** unlike DEP-001, the policy is instance-local data with a default equal to the legacy behavior. Evidence from the actual released classes: the two measured released-state fixtures (fresh, and consumed by an admission refusal with a NoAccess/Admission receipt) have identical serialized bytes across `v1.0.0` and `v1.1.0`; no other receipt shape or real database settlement was measured. Restored under the candidate, they get the default policy and neither opted in nor uninitialized, and a consumed one refuses with the legacy `LogicException`. A constructor-less object is a default attempt. Clone and a supported round trip of a new-profile attempt keep policy, consumption and receipt. A repeated explicit constructor call is a no-op. No global switch, constructor argument, reset method or serialization hook exists. No duplicated engine or facade class is introduced; the conditional facade alternative was not needed.
+- **Migration:** `new PdoSafeMatchedMutationAttempt()` becomes `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`. A `catch (LogicException)` meant for a repeated or reentrant use becomes `catch (TransactionLifecycleException)`. `catch (PhpPersistenceExceptionInterface)` is broader (it also catches ineligibility and execution failures) and is not an equivalent of the lifecycle catch. A deliberately broader `LogicException` catch stays valid. The class identity is unchanged, so no type-hint or `instanceof` migration is needed. See the [usage guide](docs/guides/USAGE_GUIDE.md#matched-mutation-lifecycle-refusals-unreleased) and the [runnable example](examples/safe_matched_identity_usage.php).
+- **Intentional semantic deltas:** supported default invocation and refusal behavior is unchanged. The additive, observable representation differences are the explicit no-op constructor (Reflection and member inventory) and two more private fields than the Stable tags; byte identity and downgrade are not promised ([DEC-049](docs/decisions/DEC-049-matched-mutation-lifecycle-refusals.md) item 3). The new profile differs only in the lifecycle refusal type. The never published `withGuardedNonStrict()` changes its native repeat refusal to the package refusal (an explicit amendment recorded in DEC-049, with no published behavior affected).
+
+### 3. Deprecation start and availability
+
+- **Started in:** `Unreleased`. Recorded in the DocBlock of the constructor and in this file. No release target has been allocated.
+- **Default construction:** Published (`run()` in `1.0.0`, `runByIdentity()` in `1.1.0`) and still supported with its published guarantees.
+- **Replacement:** `Unreleased`; not in `1.1.0` or any earlier version.
+- **Not established:** the next version number and any date. No publication is claimed.
+
+### 4. Known consumers and migration status
+
+Consumer identities are those of DEP-001 (neutral identifiers `C-01` to `C-06`); their names are not published here. The evidence below is the earlier scoped executor scan recorded for DEP-001 and in the accepted [#136 R2 supplement](https://github.com/Maatify-ltd/php-persistence/issues/136#issuecomment-7454851336); it is reused here, not independently re-executed, and it is not a claim of universal non-use.
+
+| Consumer | Declared requirement | Can its pinned version contain `PdoSafeMatchedMutationAttempt`? | Use of the class | Migration status |
+|---|---|---|---|---|
+| `C-01` | `^1.1` | Yes (admits `1.1.0`) | None found: zero references to `PdoSafeMatchedMutationAttempt` (and the other two affected classes) in 122 `.php` files at the default-branch snapshot recorded in DEP-001 | No migration identified in that snapshot; adoption on hold (DEP-001) |
+| `C-02` | `1.0.0-rc.2 <=1.0.0-rc.2` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+| `C-03` | `>=1.0.0-rc.2 <=1.0.0-rc.2` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+| `C-04` | `^1.0` (can select `1.0.0` and `1.1.0`) | Yes | None found: zero references to `PdoSafeMatchedMutationAttempt` (and the other two affected classes) in 179 `.php` files at the default-branch snapshot recorded in DEP-001 | No migration identified in that snapshot |
+| `C-05` | `>=1.0.0-rc.1 <=1.0.0-rc.1` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+| `C-06` | `>=1.0.0-rc.1 <=1.0.0-rc.1` | No | Not applicable to the pinned version | Upgrade exposure unknown |
+
+- **Basis:** the declared requirements and the exact default-branch identifiers recorded for DEP-001, the R2 supplement's scan for all three affected class names, and the source trees of `v1.0.0-rc.1` and `v1.0.0-rc.2`, which do not contain `PdoSafeMatchedMutationAttempt`; `v1.0.0` and `v1.1.0` do. A requirement proves a dependency, not use of the class or a completed migration; a pinned release candidate cannot use the class at its pinned version, and its exposure appears only on an upgrade.
+- **Limits:** the scans cover the `.php` files of the default branch of `C-01` and `C-04` at those snapshots and the class names only. Other branches, non-PHP files, later commits, and use by consumers outside the checked set or the organization are `unknown`; absence there is not presumed. No consumer repository was read or changed for this unit and no rescan was run. `DEP-001` is unchanged.
+
+### 5. Obligation status and authority
+
+- **Status:** `DEPRECATED`. The old contract stays supported with its published guarantees.
+- **Authority:** Project Owner remediation direction and the Technical Lead's accepted design and U2 assignment for issue #136; decision [DEC-049](docs/decisions/DEC-049-matched-mutation-lifecycle-refusals.md).
+- **Retirement gate (Public Contract Evolution Standard §9):** the obligation is reviewed at each eligible Owner-approved breaking boundary. At the first eligible boundary, and at each later one while the obligation stays open, it is either removed with evidence or explicitly deferred by the Owner with a rationale and a next review boundary. A review boundary is a time for evaluation and does not by itself permit removal. Continuing or unknown consumer usage is not by itself evidence of ineligibility, and no all-consumers-migrated condition or other release gate is added here. Removal is not allowed in a Stable minor or patch release, on an arbitrary date or in a major created only for cleanup. No automatic removal and no forced migration are implied.
