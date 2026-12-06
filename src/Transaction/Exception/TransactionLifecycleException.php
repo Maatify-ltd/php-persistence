@@ -17,7 +17,8 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
  * The refusal happens before any I/O and never replaces an earlier receipt. It
  * is a programming error of the caller, not a database failure and not a
  * business validation conflict. It is never used for a genuine external
- * Throwable, which always escapes unchanged.
+ * Throwable, which always escapes unchanged, including an external object of
+ * this same type: provenance is the origin of the throw, not the caught type.
  */
 final class TransactionLifecycleException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
 {

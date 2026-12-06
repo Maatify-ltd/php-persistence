@@ -312,7 +312,14 @@ final class PdoOneShotTransactionAttemptIntegrationTest extends IntegrationTestC
         }
     }
 
-    public function testReentryRepeatCloneAndSerializationUseMaatifyRefusalsWithoutIoOrReceiptChange(): void
+    /**
+     * Reentry from the running callback and a later repeat are library-created
+     * lifecycle refusals, as is serialization. Cloning is rejected by the engine
+     * with an Error, not by the library. This case observes that the work ran
+     * once, the exception types and an unchanged receipt; it does not count
+     * driver round trips.
+     */
+    public function testReentryRepeatAndSerializationAreMaatifyLifecycleRefusalsWhileCloneIsAnEngineError(): void
     {
         $observer = $this->connect();
         $table = $this->createTable($observer);

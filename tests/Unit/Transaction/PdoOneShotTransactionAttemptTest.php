@@ -26,9 +26,12 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Pins the #136 U1 contract: the one-shot attempt refuses lifecycle misuse only
- * with Maatify exceptions, the deprecated facade keeps its LogicException
- * contract, and both are thin facades over one internal engine.
+ * Pins the #136 U1 contract: every lifecycle refusal that the one-shot attempt
+ * itself creates (repeat, serialization, restoration) is a Maatify exception,
+ * the deprecated facade keeps its LogicException contract, and both are thin
+ * facades over one internal engine. The private clone rejection is an
+ * engine-generated Error, not a library-created refusal. Reentry from a running
+ * callback needs a real connection and is covered by the integration suite.
  */
 final class PdoOneShotTransactionAttemptTest extends TestCase
 {
@@ -72,7 +75,7 @@ final class PdoOneShotTransactionAttemptTest extends TestCase
 
     /** @param class-string<PdoOneShotTransactionAttempt>|class-string<PdoTransactionAttempt> $facade */
     #[DataProvider('facades')]
-    public function testRepeatedAndReentrantCallsAreRefusedBeforeAnyDriverCallAndNeverReplaceTheReceipt(string $facade): void
+    public function testRepeatedCallsOfBothEntriesAreRefusedBeforeAnyDriverCallAndNeverReplaceTheReceipt(string $facade): void
     {
         // An uninitialized subclass would fail on any driver call: refusal must come first.
         $subclass = new class extends PDO {
@@ -211,7 +214,12 @@ final class PdoOneShotTransactionAttemptTest extends TestCase
         }
     }
 
-    /** The new facade and the shared engine create no native exception. */
+    /**
+     * The source of the new facade and the shared engine instantiates no native
+     * exception from a finite list of names and imports none of them. This checks
+     * those two files only; it is not a guarantee about every Throwable that can
+     * occur at runtime, such as an engine Error or an external Throwable.
+     */
     public function testNewFacadeAndSharedEngineCreateNoNativeException(): void
     {
         foreach ([PdoOneShotTransactionAttempt::class, TransactionAttemptExecution::class] as $class) {

@@ -59,7 +59,27 @@ final class TransactionAttemptExecution
     }
 
     /**
-     * Runs one claimed attempt and publishes its terminal receipt.
+     * Runs one already claimed attempt and publishes its terminal receipt.
+     *
+     * Internal caller precondition: call this at most once per engine, only
+     * after claim() returned true. The public facade owns the refusal of a
+     * repeated or reentrant call and of any serialization; this method has no
+     * guard of its own, so a second call would execute the attempt again. It
+     * is not for independent use.
+     *
+     * The facade passes only the driver holder, never the PDO. The Host
+     * callback's obligations are those of the public contract: transactional
+     * work only, no end of the transaction, no use of the attempt's savepoints.
+     * With $decision false the callback value is returned unchanged, including
+     * false, null and a TransactionDecisionCommand object. With $decision true
+     * the callback must return a TransactionDecisionCommand; any other value is
+     * a TransactionExecutionException and nothing is committed, otherwise the
+     * command payload is returned unchanged after the requested effect is
+     * confirmed.
+     *
+     * The terminal receipt is published once, when the first invocation exits,
+     * whether it returns or throws. The original driver, callback or library
+     * Throwable keeps precedence: a later cleanup failure never replaces it.
      */
     public function attempt(TransactionAttemptConnection $connection, callable $callback, bool $decision): mixed
     {

@@ -66,6 +66,20 @@ final class PdoOneShotTransactionAttempt
      * lost transaction says nothing about how it ended, and an end whose reply
      * was lost is never followed by a second or blind end.
      *
+     * The receipt and the Host action it names belong only to the first
+     * attempted operation and the PDO that operation used. A repeated or
+     * reentrant call is refused before admission and before any PDO I/O,
+     * possibly with a different PDO; that PDO is never covered by the receipt,
+     * which stays the original one (null while the original call is still
+     * running). Apply the guidance above only to the invocation the receipt
+     * records, and take no recovery or connection-reuse authority from it for
+     * any other PDO. The Host must not pass a PDO that another capability has
+     * claimed or retired; that is an existing Host precondition, see the
+     * Package Reference section 5.2.4. Only a refusal this class creates is
+     * a TransactionLifecycleException; an external Throwable (including an object of the same type) that the driver or the callback
+     * propagates is not one, so a caught type alone does not prove where a
+     * Throwable came from.
+     *
      * @template TResult
      *
      * @param PDO $pdo The Host's connection. The Host keeps ownership and serializes its use during this call.
@@ -102,7 +116,8 @@ final class PdoOneShotTransactionAttempt
      * value is a failure: the work is rolled back or undone where that can
      * be confirmed, and nothing is committed.
      *
-     * Lifecycle, exception and Host action rules are those of run().
+     * Lifecycle, exception and Host action rules are those of run(), including
+     * that the receipt covers only the first attempted operation and its PDO.
      *
      * @template TPayload
      *
