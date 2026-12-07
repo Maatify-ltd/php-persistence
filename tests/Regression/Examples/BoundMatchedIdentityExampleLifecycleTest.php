@@ -96,7 +96,7 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
      *
      * @return array{?Throwable, list<string>, PDOException}
      */
-    private function runDuplicateBlock(Disposition $receipt, bool $verified, bool $stopped = false): array
+    private function runDuplicateBlock(Disposition $receipt, string $evidenceKind, bool $stopped = false): array
     {
         $source = self::source();
         $start = strpos($source, '    // A duplicate key: catch the first Throwable');
@@ -111,10 +111,11 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
         $finally = substr($source, $tail + strlen('} finally {'), $close - $tail - strlen('} finally {'));
         preg_match_all('/^use [^;]+;$/m', substr($source, 0, strpos($source, '$observer = php_persistence_example_connect();') ?: 0), $uses);
 
-        $first = new PDOException('duplicate');
-        $first->errorInfo = ['23000', 1062, 'Duplicate entry'];
+        $injectedFirst = new PDOException('duplicate'); // Never named in the evaluated example code.
+        $injectedFirst->errorInfo = ['23000', 1062, 'Duplicate entry'];
         $settlement = new MatchedMutationSettlementDTO(Effect::Unknown, Transaction::Unknown, $receipt, null, null, null);
-        $evidence = new MatchedMutationFailureEvidenceDTO(
+        $verified = $evidenceKind === 'verified';
+        $evidence = $evidenceKind === 'null' ? null : new MatchedMutationFailureEvidenceDTO(
             Source::ExternalCallThrew,
             Site::TargetUpdateExecute,
             PDO::ERRMODE_EXCEPTION,
@@ -123,7 +124,7 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
             $verified,
             $settlement,
         );
-        $duplicateDouble = new class ($first, $settlement) {
+        $duplicateDouble = new class ($injectedFirst, $settlement) {
             public function __construct(private readonly Throwable $first, private readonly MatchedMutationSettlementDTO $settlement) {}
 
             public function runByIdentity(mixed ...$arguments): bool
@@ -138,7 +139,7 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
         };
         $owner = new class ($evidence, $stopped, $duplicateDouble) {
             public function __construct(
-                private readonly MatchedMutationFailureEvidenceDTO $evidence,
+                private readonly ?MatchedMutationFailureEvidenceDTO $evidence,
                 private readonly bool $stopped,
                 private readonly object $duplicate,
             ) {}
@@ -148,7 +149,7 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
                 return $this->duplicate;
             }
 
-            public function failureOf(object $attempt, Throwable $failure): MatchedMutationFailureEvidenceDTO
+            public function failureOf(object $attempt, Throwable $failure): ?MatchedMutationFailureEvidenceDTO
             {
                 return $this->evidence;
             }
@@ -183,23 +184,25 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
         $code = implode("\n", $uses[0]) . "\ntry {\n" . $block . "\n} catch (Throwable \$caught) {\n\$failure = \$caught;\n\$escaped = \$caught;\n}\n" . $finally;
         eval($code);
 
-        return [$escaped, $observer->calls, $first];
+        return [$escaped, $observer->calls, $injectedFirst];
     }
 
-    /** @return iterable<string, array{Disposition, bool, bool}> Receipt of the duplicate attempt, verified flag, whether DDL is allowed. */
+    /** @return iterable<string, array{Disposition, string, bool}> Receipt of the duplicate attempt, evidence kind (verified, unverified, null), whether DDL is allowed. */
     public static function duplicateEndings(): iterable
     {
-        yield 'verified duplicate but discard required' => [Disposition::DiscardRequired, true, false];
-        yield 'absent evidence and discard required' => [Disposition::DiscardRequired, false, false];
-        yield 'absent evidence on a confirmed idle session' => [Disposition::IdleConfirmed, false, true];
+        yield 'verified duplicate but discard required' => [Disposition::DiscardRequired, 'verified', false];
+        yield 'unverified evidence and discard required' => [Disposition::DiscardRequired, 'unverified', false];
+        yield 'no evidence at all and discard required' => [Disposition::DiscardRequired, 'null', false];
+        yield 'unverified evidence on a confirmed idle session' => [Disposition::IdleConfirmed, 'unverified', true];
+        yield 'no evidence at all on a confirmed idle session' => [Disposition::IdleConfirmed, 'null', true];
     }
 
     #[DataProvider('duplicateEndings')]
-    public function testTheDuplicateBlockRethrowsTheSameThrowableAndTheStaleIdleReceiptNeverClearsDdl(Disposition $receipt, bool $verified, bool $drops): void
+    public function testTheDuplicateBlockRethrowsTheSameThrowableAndTheStaleIdleReceiptNeverClearsDdl(Disposition $receipt, string $evidenceKind, bool $drops): void
     {
-        [$escaped, $calls, $first] = $this->runDuplicateBlock($receipt, $verified);
+        [$escaped, $calls, $injected] = $this->runDuplicateBlock($receipt, $evidenceKind);
 
-        self::assertSame($first, $escaped, 'The exact first Throwable propagates, never an assertion about it.');
+        self::assertSame($injected, $escaped, 'The exact first Throwable propagates, never an assertion about it.');
         self::assertSame($drops ? ['DROP'] : [], $calls);
     }
 
