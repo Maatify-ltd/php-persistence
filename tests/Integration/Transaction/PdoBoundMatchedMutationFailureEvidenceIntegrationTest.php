@@ -22,6 +22,7 @@ use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\HostRaisedPdoException;
 use PDOException;
 use Pdo\Mysql;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -99,10 +100,10 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
     }
 
     /** @param class-string<PDO> $class */
-    private function connection(string $class = PDO::class, bool $emulated = false, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true): PDO
+    private function connection(string $class = PDO::class, bool $emulated = false, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true, bool $buffered = true): PDO
     {
         $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
-        $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_USE_BUFFERED_QUERY => true, Mysql::ATTR_MULTI_STATEMENTS => false]);
+        $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_USE_BUFFERED_QUERY => $buffered, Mysql::ATTR_MULTI_STATEMENTS => false]);
         $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
         $this->owned[] = $pdo;
         $this->sessions[] = $this->scalar($pdo, 'SELECT CONNECTION_ID()'); // Read under the Host's own authority, before any attempt exists.
@@ -164,8 +165,32 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
     #[DataProvider('profiles')]
     public function testARealDuplicateKeyIsVerifiedAtTheIntendedUpdateExecute(string $class, bool $emulated, int $mode): void
     {
-        $pdo = $this->connection($class, $emulated, $mode);
-        $owner = Owner::strictIdentity($pdo);
+        $this->assertRealDuplicate($class, $emulated, $mode, true, false);
+    }
+
+    /** @return iterable<string, array{class-string<PDO>, bool, int, bool, bool}> A small targeted set, not a product of every option. */
+    public static function targetedProfiles(): iterable
+    {
+        yield 'strict native exception unbuffered' => [PDO::class, false, PDO::ERRMODE_EXCEPTION, false, false];
+        yield 'strict emulated warning unbuffered' => [Mysql::class, true, PDO::ERRMODE_WARNING, false, false];
+        yield 'guarded non-strict native exception buffered' => [PDO::class, false, PDO::ERRMODE_EXCEPTION, true, true];
+        yield 'guarded non-strict native exception unbuffered' => [PDO::class, false, PDO::ERRMODE_EXCEPTION, false, true];
+        yield 'guarded non-strict emulated silent unbuffered' => [Mysql::class, true, PDO::ERRMODE_SILENT, false, true];
+        yield 'guarded non-strict emulated warning buffered' => [PDO::class, true, PDO::ERRMODE_WARNING, true, true];
+    }
+
+    /** @param class-string<PDO> $class */
+    #[DataProvider('targetedProfiles')]
+    public function testARealDuplicateKeyIsVerifiedOnTheGuardedAndUnbufferedProfiles(string $class, bool $emulated, int $mode, bool $buffered, bool $guarded): void
+    {
+        $this->assertRealDuplicate($class, $emulated, $mode, $buffered, $guarded);
+    }
+
+    /** @param class-string<PDO> $class */
+    private function assertRealDuplicate(string $class, bool $emulated, int $mode, bool $buffered, bool $guarded): void
+    {
+        $pdo = $this->connection($class, $emulated, $mode, !$guarded, $buffered);
+        $owner = $guarded ? Owner::guardedNonStrictIdentity($pdo) : Owner::strictIdentity($pdo);
         // A WARNING-mode driver also raises E_WARNING; a handler that returns leaves the returned false in place.
         $previous = $mode === PDO::ERRMODE_WARNING ? set_error_handler(static fn(): bool => true) : null;
         try {
@@ -190,6 +215,33 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
         self::assertSame(1062, $evidence->driverCode);
         self::assertTrue($evidence->verifiedTargetExecuteDuplicate);
         self::assertSame(Stage::Update, $evidence->settlement->failureStage);
+        $this->assertRolledBackAndReusable($owner, $pdo, $attempt, $evidence);
+    }
+
+    public function testASecondaryFailureReadingAHostRaisedDiagnosticNeverReplacesTheExactOriginal(): void
+    {
+        $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        // A Host-raised PDOException subclass whose diagnostic property is unset behind a throwing accessor.
+        $hostRaised = new HostRaisedPdoException('Host handler raised its own PDOException subclass.');
+        set_error_handler(static function () use ($pdo, $hostRaised): never {
+            $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION); // The mode drifts before the catch.
+
+            throw $hostRaised;
+        });
+        try {
+            [$attempt, $first, $evidence] = $this->failing($owner, $pdo, ['u' => 20]);
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertSame($hostRaised, $first, 'The caller sees the exact original, never the secondary failure.');
+        self::assertSame(Source::ExternalCallThrew, $evidence->source);
+        self::assertSame(Site::TargetUpdateExecute, $evidence->site);
+        self::assertSame(PDO::ERRMODE_WARNING, $evidence->preCallErrorMode);
+        self::assertNull($evidence->sqlState);
+        self::assertNull($evidence->driverCode);
+        self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
         $this->assertRolledBackAndReusable($owner, $pdo, $attempt, $evidence);
     }
 

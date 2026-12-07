@@ -308,6 +308,78 @@ final class MatchedMutationFailureProofContinuityTest extends TestCase
         }
     }
 
+    public function testAnUnrecognizedPreCallModeDisqualifiesOnlyTheThrownPathAndIsPublishedAsNull(): void
+    {
+        foreach ([true, false] as $thrownCase) {
+            $failure = self::duplicate();
+            [, , $evidence] = self::scenario(static function (MatchedMutationScriptedPdo $pdo) use ($failure, $thrownCase): void {
+                $pdo->faults['execute:update'] = $thrownCase ? $failure : false;
+                $pdo->reportDiagnosticOnThrow = false;
+                $pdo->errorMode = 99; // The mode read before dispatch succeeds with a value PDO does not define.
+                $pdo->onEvent = static function (string $event) use ($pdo): void {
+                    if ($event === 'execute:update:1') {
+                        $pdo->errorMode = PDO::ERRMODE_EXCEPTION; // Exception mode at catch time.
+                        $pdo->statementErrorInfo = ['23000', 1062, 'fresh evidence'];
+                    }
+                };
+            });
+
+            self::assertNotNull($evidence);
+            self::assertNull($evidence->preCallErrorMode, 'An unrecognized value is never published.');
+            self::assertSame(Site::TargetUpdateExecute, $evidence->site);
+            if ($thrownCase) {
+                self::assertSame(Source::ExternalCallThrew, $evidence->source);
+                self::assertFalse($evidence->verifiedTargetExecuteDuplicate, 'The thrown path needs a recognized exception mode read before dispatch.');
+                self::assertNull($evidence->sqlState);
+                self::assertNull($evidence->driverCode);
+            } else {
+                self::assertSame(Source::DriverReturnedFailure, $evidence->source);
+                self::assertTrue($evidence->verifiedTargetExecuteDuplicate, 'The returned-false predicate does not depend on the mode value.');
+                self::assertSame('23000', $evidence->sqlState);
+                self::assertSame(1062, $evidence->driverCode);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{string, Site, bool}> Fault key, expected site and whether the pre-call mode drifts to exception mode. */
+    public static function hostRaisedFailures(): iterable
+    {
+        yield 'update execute' => ['execute:update', Site::TargetUpdateExecute, false];
+        yield 'update execute after a mode drift' => ['execute:update', Site::TargetUpdateExecute, true];
+        yield 'read execute' => ['execute:read', Site::TargetReadExecute, false];
+    }
+
+    #[DataProvider('hostRaisedFailures')]
+    public function testASecondaryFailureWhileReadingTheCaughtDiagnosticNeverReplacesTheFirstThrowable(string $fault, Site $site, bool $drift): void
+    {
+        // A Host-raised subclass whose diagnostic property is unset behind an accessor that throws.
+        $hostRaised = new HostRaisedPdoException('original');
+        [, $thrown, $evidence, $execution] = self::scenario(
+            static function (MatchedMutationScriptedPdo $pdo) use ($fault, $hostRaised, $drift): void {
+                $pdo->faults[$fault] = $hostRaised;
+                $pdo->reportDiagnosticOnThrow = false; // The fixture itself must not read the property first.
+                $pdo->errorMode = $drift ? PDO::ERRMODE_WARNING : PDO::ERRMODE_EXCEPTION;
+                $pdo->onEvent = static function (string $event) use ($pdo, $fault, $drift): void {
+                    if ($event === $fault . ':1') {
+                        $pdo->statementErrorInfo = ['23000', 1062, 'fresh evidence of the emitting handle'];
+                        if ($drift) {
+                            $pdo->errorMode = PDO::ERRMODE_EXCEPTION; // The Host handler changed the mode before the catch.
+                        }
+                    }
+                };
+            },
+        );
+
+        self::assertSame($hostRaised, $thrown, 'The exact original escapes, never the secondary failure.');
+        self::assertNotNull($evidence);
+        self::assertSame(Source::ExternalCallThrew, $evidence->source);
+        self::assertSame($site, $evidence->site);
+        self::assertNull($evidence->sqlState);
+        self::assertNull($evidence->driverCode);
+        self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
+        self::assertSame($execution->settlement(), $evidence->settlement);
+    }
+
     /** @return iterable<string, array{string, string, Site, Site, string}> */
     public static function falseFetches(): iterable
     {

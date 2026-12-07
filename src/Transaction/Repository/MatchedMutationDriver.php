@@ -544,7 +544,7 @@ final class MatchedMutationDriver
             $verified = $failure instanceof PDOException
                 && $this->driverThrowsExceptions()
                 && $evidence !== [null, null]
-                && $evidence === self::sanitizeEvidence($failure->errorInfo ?? []);
+                && $evidence === self::sanitizeEvidence(self::thrownErrorInfo($failure));
             if ($verified) {
                 $this->recordEvidence($failure, $evidence);
             }
@@ -552,6 +552,22 @@ final class MatchedMutationDriver
             $this->recordThrown($failure, $site, $verified && ($this->recorder === null || $this->gateOpen()), $evidence);
 
             throw $failure;
+        }
+    }
+
+    /**
+     * The diagnostic an external PDOException carries, best effort. The property of an extensible Host class may be
+     * unset behind a throwing accessor: a secondary failure while reading it must never replace the first Throwable,
+     * so it only means that the corroboration cannot be obtained safely.
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function thrownErrorInfo(#[SensitiveParameter] PDOException $failure): array
+    {
+        try {
+            return $failure->errorInfo ?? [];
+        } catch (Throwable) {
+            return [];
         }
     }
 
