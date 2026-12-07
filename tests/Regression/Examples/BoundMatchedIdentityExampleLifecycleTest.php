@@ -8,7 +8,11 @@ use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
 use PDO;
+use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -83,6 +87,120 @@ final class BoundMatchedIdentityExampleLifecycleTest extends TestCase
     {
         // The example imports the enum with a file-level alias; the evaluated tail needs the same name in scope.
         return 'use ' . Disposition::class . ' as Disposition;' . "\n" . $code;
+    }
+
+    /**
+     * Executes the example's own duplicate-key block and then its own cleanup tail, extracted from the file, with
+     * duck-typed doubles for the owner and the attempt (the example declares no types). A stale idle receipt of an
+     * earlier operation is in scope when the duplicate attempt starts.
+     *
+     * @return array{?Throwable, list<string>, PDOException}
+     */
+    private function runDuplicateBlock(Disposition $receipt, bool $verified, bool $stopped = false): array
+    {
+        $source = self::source();
+        $start = strpos($source, '    // A duplicate key: catch the first Throwable');
+        $end = strpos($source, "    php_persistence_example_assert(!\$owner->isStopped(), 'The rolled back duplicate");
+        $tail = strrpos($source, '} finally {');
+        $close = strrpos($source, '}');
+        self::assertNotFalse($start);
+        self::assertNotFalse($end);
+        self::assertNotFalse($tail);
+        self::assertNotFalse($close);
+        $block = substr($source, $start, $end - $start);
+        $finally = substr($source, $tail + strlen('} finally {'), $close - $tail - strlen('} finally {'));
+        preg_match_all('/^use [^;]+;$/m', substr($source, 0, strpos($source, '$observer = php_persistence_example_connect();') ?: 0), $uses);
+
+        $first = new PDOException('duplicate');
+        $first->errorInfo = ['23000', 1062, 'Duplicate entry'];
+        $settlement = new MatchedMutationSettlementDTO(Effect::Unknown, Transaction::Unknown, $receipt, null, null, null);
+        $evidence = new MatchedMutationFailureEvidenceDTO(
+            Source::ExternalCallThrew,
+            Site::TargetUpdateExecute,
+            PDO::ERRMODE_EXCEPTION,
+            $verified ? '23000' : null,
+            $verified ? 1062 : null,
+            $verified,
+            $settlement,
+        );
+        $duplicateDouble = new class ($first, $settlement) {
+            public function __construct(private readonly Throwable $first, private readonly MatchedMutationSettlementDTO $settlement) {}
+
+            public function runByIdentity(mixed ...$arguments): bool
+            {
+                throw $this->first;
+            }
+
+            public function settlement(): MatchedMutationSettlementDTO
+            {
+                return $this->settlement;
+            }
+        };
+        $owner = new class ($evidence, $stopped, $duplicateDouble) {
+            public function __construct(
+                private readonly MatchedMutationFailureEvidenceDTO $evidence,
+                private readonly bool $stopped,
+                private readonly object $duplicate,
+            ) {}
+
+            public function newAttempt(): object
+            {
+                return $this->duplicate;
+            }
+
+            public function failureOf(object $attempt, Throwable $failure): MatchedMutationFailureEvidenceDTO
+            {
+                return $this->evidence;
+            }
+
+            public function isStopped(): bool
+            {
+                return $this->stopped;
+            }
+        };
+        $observer = new class extends PDO {
+            /** @var list<string> */
+            public array $calls = [];
+
+            public function __construct() {}
+
+            public function exec(string $statement): int
+            {
+                $this->calls[] = explode(' ', $statement, 2)[0];
+
+                return 0;
+            }
+        };
+        $pdo = new class extends PDO {
+            public function __construct() {}
+        };
+        $plan = new \stdClass();
+        $table = 'owned_fixture';
+        $created = true;
+        $failure = null;
+        $receipt = self::receipt(Disposition::IdleConfirmed); // Stale: the receipt of an earlier confirmed idle operation.
+        $escaped = null;
+        $code = implode("\n", $uses[0]) . "\ntry {\n" . $block . "\n} catch (Throwable \$caught) {\n\$failure = \$caught;\n\$escaped = \$caught;\n}\n" . $finally;
+        eval($code);
+
+        return [$escaped, $observer->calls, $first];
+    }
+
+    /** @return iterable<string, array{Disposition, bool, bool}> Receipt of the duplicate attempt, verified flag, whether DDL is allowed. */
+    public static function duplicateEndings(): iterable
+    {
+        yield 'verified duplicate but discard required' => [Disposition::DiscardRequired, true, false];
+        yield 'absent evidence and discard required' => [Disposition::DiscardRequired, false, false];
+        yield 'absent evidence on a confirmed idle session' => [Disposition::IdleConfirmed, false, true];
+    }
+
+    #[DataProvider('duplicateEndings')]
+    public function testTheDuplicateBlockRethrowsTheSameThrowableAndTheStaleIdleReceiptNeverClearsDdl(Disposition $receipt, bool $verified, bool $drops): void
+    {
+        [$escaped, $calls, $first] = $this->runDuplicateBlock($receipt, $verified);
+
+        self::assertSame($first, $escaped, 'The exact first Throwable propagates, never an assertion about it.');
+        self::assertSame($drops ? ['DROP'] : [], $calls);
     }
 
     public function testEveryOperationBindsItsOwnReceiptBeforeAnythingIsClassified(): void

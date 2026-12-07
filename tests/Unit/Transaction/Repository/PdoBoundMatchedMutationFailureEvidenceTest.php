@@ -211,7 +211,7 @@ final class PdoBoundMatchedMutationFailureEvidenceTest extends TestCase
         }
     }
 
-    public function testAnOwnerFailureAfterTheConnectionWasCollectedStillReadsItsOwnHistory(): void
+    public function testFailureOfReadsItsHistoryAfterTheCreatingScopeEndedWithTraceArgumentsDisabled(): void
     {
         $previous = ini_set('zend.exception_ignore_args', '1');
         try {

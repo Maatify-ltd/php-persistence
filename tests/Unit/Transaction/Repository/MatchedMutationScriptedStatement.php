@@ -77,7 +77,8 @@ final class MatchedMutationScriptedStatement extends PDOStatement
             throw $this->pdo->errorInfoFault;
         }
 
-        return $this->pdo->statementErrorInfo
+        return $this->pdo->statementErrorInfoByName[$this->name]
+            ?? $this->pdo->statementErrorInfo
             ?? $this->pdo->thrownDiagnostic
             ?? ($this->failed ? $this->pdo->failedStatementDiagnostic : ['00000', null, null]);
     }

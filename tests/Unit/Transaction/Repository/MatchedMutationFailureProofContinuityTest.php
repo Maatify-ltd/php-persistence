@@ -279,6 +279,35 @@ final class MatchedMutationFailureProofContinuityTest extends TestCase
         }
     }
 
+    public function testTheIntendedUpdateStatementIsChosenOverAnotherStatementOfTheSameOperation(): void
+    {
+        $update = ['23000', 1062, 'update'];
+        $other = ['HY000', 2006, 'precreated diagnostic'];
+        foreach ([true, false] as $thrownCase) {
+            foreach ([[$update, $other, true], [$other, $update, false]] as [$onUpdate, $onDiagnostic, $expected]) {
+                $failure = self::duplicate();
+                [, , $evidence] = self::scenario(static function (MatchedMutationScriptedPdo $pdo) use ($failure, $thrownCase, $onUpdate, $onDiagnostic): void {
+                    $pdo->faults['execute:update'] = $thrownCase ? $failure : false;
+                    $pdo->reportDiagnosticOnThrow = false;
+                    $previous = $pdo->onEvent;
+                    $pdo->onEvent = static function (string $event) use ($pdo, $onUpdate, $onDiagnostic, $previous): void {
+                        if ($event === 'execute:update:1') {
+                            $pdo->statementErrorInfoByName = ['update' => $onUpdate, 'warnings' => $onDiagnostic];
+                            $pdo->pdoErrorInfo = $onDiagnostic;
+                        }
+                        if ($previous !== null) {
+                            $previous($event);
+                        }
+                    };
+                }, null, true);
+
+                self::assertNotNull($evidence);
+                self::assertSame($expected, $evidence->verifiedTargetExecuteDuplicate, ($thrownCase ? 'thrown' : 'returned false') . ($expected ? ' matching update' : ' conflicting update'));
+                self::assertSame($expected, $evidence->sqlState === '23000', 'The pair of the diagnostic statement is never taken for the update.');
+            }
+        }
+    }
+
     /** @return iterable<string, array{string, string, Site, Site, string}> */
     public static function falseFetches(): iterable
     {
@@ -303,6 +332,25 @@ final class MatchedMutationFailureProofContinuityTest extends TestCase
             self::assertNull($evidence->sqlState);
             self::assertNull($evidence->driverCode);
             self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
+        }
+    }
+
+    #[DataProvider('falseFetches')]
+    public function testASuccessWarningOrNoDataStatusDoesNotProveAFailedFetch(string $fault, string $statement, Site $validation, Site $fetchSite, string $kind): void
+    {
+        foreach (['02000', '01000', '01004', '00001'] as $code) {
+            [, $failure, $evidence] = self::scenario(static function (MatchedMutationScriptedPdo $pdo) use ($fault, $statement, $code): void {
+                $pdo->faults[$fault] = false;
+                $pdo->errorCodeValues[$statement] = $code;
+                $pdo->failedStatementDiagnostic = [$code, 1329, 'status only'];
+            }, null, $kind === 'diagnostic');
+
+            self::assertInstanceOf(MatchedMutationExecutionException::class, $failure, 'The published refusal is unchanged.');
+            self::assertNotNull($evidence);
+            self::assertSame(Source::LibraryDetected, $evidence->source, $code);
+            self::assertSame($validation, $evidence->site);
+            self::assertNull($evidence->sqlState);
+            self::assertNull($evidence->driverCode);
         }
     }
 

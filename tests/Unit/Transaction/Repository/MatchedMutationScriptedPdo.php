@@ -98,6 +98,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var array{string, int|null, string|null}|null Diagnostic reported by every statement handle only. Additive test seam. */
     public ?array $statementErrorInfo = null;
 
+    /** @var array<string, array{string, int|null, string|null}> Diagnostic reported by the statement of this name only. Additive test seam. */
+    public array $statementErrorInfoByName = [];
+
     /** Throws from every errorInfo() read when set. Additive test seam. */
     public ?Throwable $errorInfoFault = null;
 

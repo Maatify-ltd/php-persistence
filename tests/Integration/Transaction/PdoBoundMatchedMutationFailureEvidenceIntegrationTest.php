@@ -240,15 +240,16 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
         $this->assertRolledBackAndReusable($owner, $pdo, $attempt, $evidence);
     }
 
-    public function testOnlyTheExactHandlerThrowableIsAttributedAndOnlyAfterHandoff(): void
+    public function testOnlyTheExactHostRaisedPackageExceptionIsAttributedAndOnlyAfterHandoff(): void
     {
         $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
         $owner = Owner::strictIdentity($pdo);
         $attempt = $owner->newAttempt();
         $during = 'not read';
         $thrown = null;
-        set_error_handler(static function (int $severity, string $message, string $file, int $line) use (&$thrown, &$during, $owner, $attempt): never {
-            $thrown = new ErrorException($message, 0, $severity, $file, $line);
+        set_error_handler(static function () use (&$thrown, &$during, $owner, $attempt): never {
+            // The library's own exception type, with matching-looking stage and codes, raised by the Host handler.
+            $thrown = new Failure('Host handler raised the package exception type.', Stage::Update, '23000', 1062);
             $during = $owner->failureOf($attempt, $thrown); // Reentrant read from inside the run, before any handoff.
 
             throw $thrown;
@@ -269,10 +270,12 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
         self::assertSame(Source::ExternalCallThrew, $evidence->source);
         self::assertSame(Site::TargetUpdateExecute, $evidence->site);
         self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
+        self::assertNull($evidence->sqlState);
+        self::assertNull($evidence->driverCode);
 
-        // An external Throwable of the same package type, message and position is another object and is never attributed.
-        self::assertInstanceOf(ErrorException::class, $first);
-        $twin = new ErrorException($first->getMessage(), 0, $first->getSeverity(), $first->getFile(), $first->getLine());
+        // Another object of the same package type with the same stage and codes is never attributed.
+        self::assertInstanceOf(Failure::class, $first);
+        $twin = new Failure($first->getMessage(), Stage::Update, '23000', 1062);
         self::assertNull($owner->failureOf($attempt, $twin));
 
         // A repeated call is refused with the lifecycle refusal, which is never attributed to the first failure.

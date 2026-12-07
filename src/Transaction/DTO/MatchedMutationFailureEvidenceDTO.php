@@ -14,7 +14,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum;
  * It is evidence, never authority: it grants no retry, reuse, recovery or cleanup right and the connection
  * keeps the disposition of the settlement. The fields are verified facts about this one failure, separate from
  * the coarse diagnostic fields of the settlement. It carries no Throwable, trace, PDO, statement, SQL,
- * binding, errorInfo or driver text, and it defines no serialization.
+ * binding, errorInfo or driver text. It adds no custom serialization or JSON contract; it is not `JsonSerializable`.
  */
 final readonly class MatchedMutationFailureEvidenceDTO
 {

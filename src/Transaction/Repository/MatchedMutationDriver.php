@@ -437,9 +437,10 @@ final class MatchedMutationDriver
             $this->gate($stage);
             $code = $this->external($errorCodeSite, static fn(): ?string => $statement->errorCode());
             if ($code !== '00000') {
-                // Only a well formed SQLSTATE established that the driver reported a failed fetch; a missing or
-                // malformed code proves nothing about the source, so it is a library refusal of unproven EOF.
-                $established = is_string($code) && preg_match('/\A[0-9A-Z]{5}\z/', $code) === 1;
+                // Only a well formed SQLSTATE outside the success, warning and no-data classes (00, 01, 02) establishes
+                // that the driver reported a failed fetch; anything else proves nothing about the source, so it is a
+                // library refusal of unproven EOF.
+                $established = is_string($code) && preg_match('/\A(?!0[0-2])[0-9A-Z]{5}\z/', $code) === 1;
                 throw $this->unacknowledged(
                     $statement,
                     $stage,
