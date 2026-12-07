@@ -121,6 +121,8 @@ final class TransactionConnectionClaim
             return false;
         }
         $state->lease = null;
+        $state->child = null;
+        $state->rootCallback = false;
         self::prune($pdo, $state);
 
         return true;
@@ -137,6 +139,8 @@ final class TransactionConnectionClaim
             return false;
         }
         $state->lease = null;
+        $state->child = null;
+        $state->rootCallback = false;
         $state->retired = true;
 
         return true;
@@ -152,6 +156,111 @@ final class TransactionConnectionClaim
         $state = self::state($pdo) ?? new TransactionConnectionClaimState();
         $state->stopped = true;
         self::store($pdo, $state);
+    }
+
+    /**
+     * Root gate, memory only: this exact lease is current and cleared, no child is pending and the root is not inside
+     * its callback phase. The root performs driver I/O only while this is true.
+     */
+    public static function isRootGateOpen(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
+    {
+        $state = self::state($pdo);
+
+        return $state !== null && ! $state->retired && ! $state->stopped && $state->lease === $lease && $state->child === null && ! $state->rootCallback;
+    }
+
+    /** Opens the callback phase for exactly this current root lease. Returns whether it opened. */
+    public static function enterRootCallback(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || $state->retired || $state->stopped || $state->lease !== $lease || $state->child !== null || $state->rootCallback) {
+            return false;
+        }
+        $state->rootCallback = true;
+
+        return true;
+    }
+
+    /** Ends the callback phase of exactly this root lease; touches nothing else. */
+    public static function leaveRootCallback(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): void
+    {
+        $state = self::state($pdo);
+        if ($state !== null && $state->lease === $lease) {
+            $state->rootCallback = false;
+        }
+    }
+
+    /** In memory only: whether this live owner's root is inside its callback phase on this connection. */
+    public static function isRootCallbackActive(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): bool
+    {
+        $state = self::state($pdo);
+
+        return $state !== null && $state->rootCallback && $state->lease !== null && $state->liveRegistration() === $registration;
+    }
+
+    /**
+     * Grants the one sequential child lease inside the current root callback of this owner. Refused, touching
+     * nothing, when there is no such root, a child is pending, or a stop or retirement is recorded.
+     */
+    public static function acquireChildLease(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): TransactionConnectionLease
+    {
+        $state = self::state($pdo);
+        if ($state === null || $state->liveRegistration() !== $registration || $registration->hasLostAuthority()
+            || ! $state->rootCallback || $state->lease === null || $state->child !== null || $state->retired || $state->stopped
+        ) {
+            throw new InvalidTransactionConfigurationException('The connection has no current root transaction of this owner that can take a child.');
+        }
+        $state->child = new TransactionConnectionLease();
+
+        return $state->child;
+    }
+
+    /** In memory only: this exact child lease is current under a current root and the connection is cleared. */
+    public static function isChildLeaseCurrent(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
+    {
+        $state = self::state($pdo);
+
+        return $state !== null && ! $state->retired && ! $state->stopped && $state->lease !== null && $state->rootCallback && $state->child === $lease;
+    }
+
+    /** Releases exactly this child lease and never the root. Returns whether that exact transition happened. */
+    public static function releaseChildLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || $state->retired || $state->child !== $lease) {
+            return false;
+        }
+        $state->child = null;
+
+        return true;
+    }
+
+    /** Retires the connection on behalf of exactly this child lease. Returns whether that exact transition happened. */
+    public static function retireChildLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || $state->child !== $lease) {
+            return false;
+        }
+        $state->child = null;
+        $state->retired = true;
+
+        return true;
+    }
+
+    /** Keeps the first stop cause weakly: it never replaces an earlier one that is still alive. */
+    public static function noteStopCause(#[SensitiveParameter] PDO $pdo, \Throwable $cause): void
+    {
+        $state = self::state($pdo);
+        if ($state !== null && $state->stopCause?->get() === null) {
+            $state->stopCause = WeakReference::create($cause);
+        }
+    }
+
+    /** The recorded stop cause if it is still alive, else null. */
+    public static function stopCause(#[SensitiveParameter] PDO $pdo): ?\Throwable
+    {
+        return self::state($pdo)?->stopCause?->get();
     }
 
     /** Whether this owner retired its connection. An opaque legacy claim is a conflict, not a retirement. */

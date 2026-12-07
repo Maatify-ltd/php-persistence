@@ -116,6 +116,7 @@ final class PdoBoundMatchedMutationAttempt
         $this->started = true;
 
         $execution = null;
+        $asChild = false;
         $lease = null;
         $knownRefusal = false;
         $retire = false;
@@ -126,8 +127,13 @@ final class PdoBoundMatchedMutationAttempt
             if ($registration->connection() !== $pdo) {
                 throw self::detected($recorder, new InvalidTransactionConfigurationException('The connection is not the owner\'s connection.'), Site::AdmissionAuthority);
             }
-            if ($ownership === MatchedMutationOwnershipEnum::JoinHost) {
-                throw self::detected($recorder, new InvalidTransactionConfigurationException('A bound matched mutation attempt runs Owned only.'), Site::AdmissionValidation);
+            // Memory only: inside the authentic current callback of this owner's root the attempt is a sequential child.
+            $asChild = TransactionConnectionClaim::isRootCallbackActive($pdo, $registration);
+            if ($ownership === MatchedMutationOwnershipEnum::JoinHost && ! $asChild) {
+                throw self::detected($recorder, new InvalidTransactionConfigurationException('A bound matched mutation attempt runs Owned outside a root transaction; JoinHost is refused.'), Site::AdmissionValidation);
+            }
+            if ($ownership === MatchedMutationOwnershipEnum::Owned && $asChild) {
+                throw self::detected($recorder, new InvalidTransactionConfigurationException('Inside a root transaction a bound matched mutation attempt is a child; Owned is refused.'), Site::AdmissionValidation);
             }
             try {
                 $values = $plan->normalizeIdentity($identity);
@@ -137,11 +143,15 @@ final class PdoBoundMatchedMutationAttempt
                 throw self::detected($recorder, $invalid, Site::AdmissionValidation);
             }
             try {
-                $lease = TransactionConnectionClaim::acquireLease($pdo, $registration);
+                $lease = $asChild
+                    ? TransactionConnectionClaim::acquireChildLease($pdo, $registration)
+                    : TransactionConnectionClaim::acquireLease($pdo, $registration);
             } catch (InvalidTransactionConfigurationException $refused) {
                 throw self::detected($recorder, $refused, Site::AdmissionAuthority);
             }
-            $gate = static fn(): bool => TransactionConnectionClaim::isLeaseCurrent($pdo, $lease);
+            $gate = $asChild
+                ? static fn(): bool => TransactionConnectionClaim::isChildLeaseCurrent($pdo, $lease)
+                : static fn(): bool => TransactionConnectionClaim::isLeaseCurrent($pdo, $lease);
             if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate, $recorder)) {
                 $knownRefusal = true;
 
@@ -151,10 +161,10 @@ final class PdoBoundMatchedMutationAttempt
             $matched = $execution->runTarget(
                 MatchedMutationTarget::identity($plan, $values),
                 $assigned,
-                MatchedMutationOwnershipEnum::Owned,
+                $asChild ? MatchedMutationOwnershipEnum::JoinHost : MatchedMutationOwnershipEnum::Owned,
                 $registration->guardedNonStrict,
             );
-            if ($execution->settlement()?->disposition !== Disposition::IdleConfirmed) {
+            if ($execution->settlement()?->disposition !== ($asChild ? Disposition::HostActiveConfirmed : Disposition::IdleConfirmed)) {
                 $retire = true;
 
                 throw self::detected($recorder, new TransactionExecutionException('The bound matched mutation did not end with a confirmed idle connection.'), Site::TerminalHandoff);
@@ -175,7 +185,7 @@ final class PdoBoundMatchedMutationAttempt
                     null,
                     null,
                 );
-            $this->handOff($registration, $pdo, $lease, $retire, $settlement, $first, $recorder);
+            $this->handOff($registration, $pdo, $lease, $retire, $settlement, $first, $recorder, $asChild);
         }
     }
 
@@ -212,16 +222,21 @@ final class PdoBoundMatchedMutationAttempt
         MatchedMutationSettlementDTO $settlement,
         ?Throwable $first,
         ?MatchedMutationFailureRecorder $recorder = null,
+        bool $asChild = false,
     ): void {
         $recorder ??= new MatchedMutationFailureRecorder();
         $handedOff = true;
+        $clean = false;
         if ($lease !== null) {
             // A stop recorded before finalization (also by another registration's loss) is read first: the holder
             // may still end its own possession, but the result can never be published as clearance.
             $stopped = TransactionConnectionClaim::isStopped($pdo);
-            $handedOff = ! $retire && ($settlement->disposition === Disposition::IdleConfirmed || $settlement->disposition === Disposition::NoAccess)
-                ? TransactionConnectionClaim::releaseLease($pdo, $lease)
-                : TransactionConnectionClaim::retireLease($pdo, $lease);
+            // A child is clean when its local window is confirmed usable inside the Host (root) transaction.
+            $clean = ! $retire && ($settlement->disposition === ($asChild ? Disposition::HostActiveConfirmed : Disposition::IdleConfirmed) || $settlement->disposition === Disposition::NoAccess);
+            // A child settles only its own child lease and never the root's.
+            $handedOff = $clean
+                ? ($asChild ? TransactionConnectionClaim::releaseChildLease($pdo, $lease) : TransactionConnectionClaim::releaseLease($pdo, $lease))
+                : ($asChild ? TransactionConnectionClaim::retireChildLease($pdo, $lease) : TransactionConnectionClaim::retireLease($pdo, $lease));
             $handedOff = $handedOff && ! $stopped;
             if (! $handedOff) {
                 $registration->markAuthorityLost();
@@ -239,6 +254,10 @@ final class PdoBoundMatchedMutationAttempt
         // The package's own failure for a missing handoff after a normal engine result is created once, so the
         // terminal record and the thrown object are the same exact Throwable. A first Throwable is never replaced.
         $failure = $first ?? ($handedOff ? null : self::detected($recorder, new TransactionExecutionException('The bound matched mutation could not hand its authority back and the connection is stopped.'), Site::TerminalHandoff));
+        if ($asChild && $lease !== null && $failure !== null && (! $clean || ! $handedOff)) {
+            // Weak, memory only: lets a root whose callback swallowed this failure name its exact stop cause.
+            TransactionConnectionClaim::noteStopCause($pdo, $failure);
+        }
         // Published once, finally, in this same memory-only finalization, before the result returns or the failure escapes.
         // The evidence view is built here, in memory, from the exact first Throwable and the same final receipt.
         $this->terminal = new MatchedMutationTerminalRecord($settlement, $failure, $failure === null ? null : $recorder->evidenceFor($failure, $settlement));

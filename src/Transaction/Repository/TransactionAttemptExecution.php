@@ -38,6 +38,9 @@ final class TransactionAttemptExecution
 
     private ?TransactionAttemptSettlementDTO $settlement = null;
 
+    /** Bound root only: the live evidence, read without mutation by {@see self::liveTransaction()}. */
+    private ?TransactionAttemptEvidence $evidence = null;
+
     /**
      * Consumes the attempt. Returns false, with no other effect, when it was
      * already consumed, so the facade can refuse a repeated or reentrant call.
@@ -90,6 +93,89 @@ final class TransactionAttemptExecution
         } finally {
             $this->settlement = $evidence->settle();
         }
+    }
+
+    /**
+     * Bound root only, read-only: null before the root started, Unknown after START was dispatched without an
+     * acknowledged end, then the acknowledged end or loss, and the settled state after the terminal publication.
+     */
+    public function liveTransaction(): ?Transaction
+    {
+        return $this->settlement !== null ? $this->settlement->transactionOutcome : $this->evidence?->liveTransaction();
+    }
+
+    /**
+     * Bound root only: publishes the receipt of a known refusal that happened before any engine run, with no I/O.
+     * Internal caller precondition: claim() returned true and nothing else ran.
+     */
+    public function refuse(Throwable $failure): void
+    {
+        $evidence = $this->evidence = new TransactionAttemptEvidence();
+        $evidence->enter(Stage::Admission);
+        $evidence->failed($failure, [null, null], false);
+        $evidence->finish(Observation::NotObserved, HostAction::None);
+        $this->settlement = $evidence->settle();
+    }
+
+    /**
+     * Runs one already claimed bound root on the same verified Owned lifecycle: qualified idle admission, START,
+     * same-session and witness proof, the callback, then exactly one COMMIT (or ROLLBACK after a failure), and the
+     * authentic handoff of the root's own lease before the payload returns or the failure escapes.
+     *
+     * The exact first Throwable keeps precedence over every later cleanup or handoff failure. When the authority is
+     * stopped, lost or a child is pending, no outer driver call is made at all. A callback that swallowed a stop
+     * never gets a normal payload or a commit: the recorded stop cause, or a TransactionExecutionException, escapes.
+     *
+     * Same internal caller precondition as {@see self::attempt()}: once, after claim() returned true.
+     */
+    public function root(TransactionAttemptConnection $connection, callable $callback, MatchedMutationRootSeam $seam): mixed
+    {
+        $evidence = $this->evidence = new TransactionAttemptEvidence();
+        $first = null;
+        $refused = false;
+
+        try {
+            return $this->executeRoot($connection, $callback, $seam, $evidence, $refused);
+        } catch (Throwable $failure) {
+            $first = $failure;
+
+            throw $failure;
+        } finally {
+            // Memory-only finalization, also reached when a suspended Fiber is destroyed: nothing is claimed then.
+            $handed = ($seam->handOff)($refused || $evidence->isIdleCleared());
+            if (! $handed) {
+                $evidence->handoffLost();
+            }
+            $failure = $first ?? ($handed ? null : new TransactionExecutionException('The bound transaction could not hand its authority back and the connection is stopped.'));
+            $this->settlement = $evidence->settle();
+            ($seam->publish)($failure);
+            if ($first === null && $failure !== null) {
+                throw $failure;
+            }
+        }
+    }
+
+    private function executeRoot(TransactionAttemptConnection $connection, callable $callback, MatchedMutationRootSeam $seam, TransactionAttemptEvidence $evidence, bool &$refused): mixed
+    {
+        $evidence->enter(Stage::Admission);
+        try {
+            $session = ($seam->admit)();
+        } catch (Throwable $failure) {
+            $evidence->failed($failure, $connection->failureFacts(), false);
+            $evidence->finish(Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
+
+            throw $failure;
+        }
+        if ($session === null) {
+            $refused = true;
+            $failure = new InvalidTransactionConfigurationException('The connection does not qualify for a bound transaction.');
+            $evidence->failed($failure, [null, null], false);
+            $evidence->finish(Observation::NotObserved, HostAction::None);
+
+            throw $failure;
+        }
+
+        return $this->runOwned($connection, $callback, false, $evidence, $session, $seam);
     }
 
     private function execute(TransactionAttemptConnection $connection, callable $callback, bool $decision, TransactionAttemptEvidence $evidence): mixed
@@ -158,11 +244,17 @@ final class TransactionAttemptExecution
         bool $decision,
         TransactionAttemptEvidence $evidence,
         string $session,
+        ?MatchedMutationRootSeam $seam = null,
     ): mixed {
         $evidence->own(Ownership::Owned);
 
         $evidence->enter(Stage::Begin);
-        $evidence->startSent();
+        if ($seam === null) {
+            $evidence->startSent();
+        } else {
+            // A gate refusal before the driver call must never be recorded as a sent START.
+            $connection->beforeNextDispatch(static fn() => $evidence->startSent());
+        }
         $this->step($connection, $evidence, fn() => $this->control($connection, ProtectedTransactionDriver::START));
 
         $evidence->enter(Stage::ConfirmStart);
@@ -177,9 +269,16 @@ final class TransactionAttemptExecution
             throw new TransactionExecutionException('The witness savepoint was not opened.');
         }
 
-        [$apply, $payload] = $this->invoke($connection, $callback, $decision, $evidence, function () use ($connection, $evidence, $session, $witness): void {
+        [$apply, $payload] = $this->invoke($connection, $callback, $decision, $evidence, function () use ($connection, $evidence, $session, $witness, $seam): void {
+            if ($seam !== null && ! ($seam->gate)()) {
+                // Stopped, lost or a child pending: no probe, rollback or other driver call of any kind.
+                $evidence->cleanupUnresolved();
+                $evidence->finish(Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
+
+                return;
+            }
             $this->rollBackOwnedAfterFailure($connection, $evidence, $session, $witness);
-        });
+        }, $seam);
 
         $evidence->enter(Stage::ConfirmBeforeEnd);
         $this->step($connection, $evidence, fn() => $this->requireSession($connection, $evidence, $session, true));
@@ -263,12 +362,27 @@ final class TransactionAttemptExecution
      * @param Closure(): void $cleanup Never throws.
      * @return array{bool, mixed}
      */
-    private function invoke(TransactionAttemptConnection $connection, callable $callback, bool $decision, TransactionAttemptEvidence $evidence, Closure $cleanup): array
+    private function invoke(TransactionAttemptConnection $connection, callable $callback, bool $decision, TransactionAttemptEvidence $evidence, Closure $cleanup, ?MatchedMutationRootSeam $seam = null): array
     {
         $evidence->enter(Stage::Callback);
         $evidence->callbackStarted();
         try {
-            $result = $callback();
+            if ($seam === null) {
+                $result = $callback();
+            } else {
+                if (! ($seam->enterCallback)()) {
+                    throw new TransactionExecutionException('The bound transaction callback phase could not begin.');
+                }
+                try {
+                    $result = $callback();
+                } finally {
+                    ($seam->leaveCallback)();
+                }
+                if (! ($seam->gate)()) {
+                    // A callback that swallowed a stop or left a child pending never returns normally.
+                    throw ($seam->stopCause)() ?? new TransactionExecutionException('The bound transaction authority was lost during the callback.');
+                }
+            }
             if (! $decision) {
                 return [true, $result];
             }
@@ -280,7 +394,8 @@ final class TransactionAttemptExecution
             return [$result->isApply, $result->payload];
         } catch (Throwable $failure) {
             // The callback's own driver errors carry their errorInfo; nothing is read from the connection.
-            $evidence->failed($failure);
+            // A bound root takes no code from a Host or child Throwable: its provenance is not proven here.
+            $evidence->failed($failure, [null, null], $seam === null);
             $cleanup();
 
             throw $failure;

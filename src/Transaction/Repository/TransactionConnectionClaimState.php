@@ -34,6 +34,23 @@ final class TransactionConnectionClaimState
      */
     public bool $stopped = false;
 
+    /**
+     * Bound root transaction only: the root holds {@see self::$lease} across its callback. While true, an authentic
+     * same-owner child may take {@see self::$child}; the root itself performs no driver I/O.
+     */
+    public bool $rootCallback = false;
+
+    /** The one sequential child lease inside a root callback. It never outlives the root lease. */
+    public ?TransactionConnectionLease $child = null;
+
+    /**
+     * Weak, memory-only: the exact first Throwable of a child that stopped or retired the connection, so a root whose
+     * callback swallowed it can name it again. Weak so the registry never keeps a Throwable or its trace alive.
+     *
+     * @var WeakReference<\Throwable>|null
+     */
+    public ?WeakReference $stopCause = null;
+
     /** Whether any claim, active lease, retirement or stop forbids a new participant. Registration alone never does. */
     public function blocks(): bool
     {

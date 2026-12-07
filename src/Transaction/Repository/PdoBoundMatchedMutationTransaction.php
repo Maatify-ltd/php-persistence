@@ -1,0 +1,248 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Repository;
+
+use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as MatchedStage;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum;
+use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
+use PDO;
+use Throwable;
+
+/**
+ * One owner-issued, one-shot root transaction around several bound matched mutations on the owner's exact PDO.
+ * Unreleased, absent from 1.1.0. Obtain it only from {@see PdoMatchedMutationOwner::newTransaction()}; it has no
+ * public constructor, factory, token, reset, release or grant.
+ *
+ *     $root = $owner->newTransaction();
+ *     $result = $root->run(static function (PdoMatchedMutationOwner $context) use ($pdo, $plan, $identity, $assignments): bool {
+ *         return $context->newAttempt()->runByIdentity($pdo, $plan, $identity, $assignments);
+ *     });
+ *
+ * {@see self::run()} consumes this object before any validation or I/O, takes the owner's exclusive lease and
+ * starts one explicit READ WRITE transaction on an idle, eligible connection, on the same verified lifecycle as
+ * {@see PdoOneShotTransactionAttempt}: same-session proof, a witness savepoint, exactly one COMMIT after the
+ * callback returned (ROLLBACK after it threw), never a chain or release, and no blind end after a lost reply.
+ * It passes the owner to the callback exactly once. Inside the callback every attempt created from that same owner
+ * runs as a sequential child: its true is PendingHost, never committed, and its own receipt and E1 view stay
+ * historical. An explicit Owned child is refused; so is any raw, legacy or foreign claim, a nested root or a
+ * reentry. The root itself sends no SQL while the callback runs or a child is pending.
+ *
+ * Eligibility is the one of {@see PdoBoundMatchedMutationAttempt} (exact native class, mysql, non-persistent,
+ * default statement class, same-session stable idle with autocommit, READ-COMMITTED or REPEATABLE-READ, read-write,
+ * foreign key and unique checks on, strict or the owner's guarded non-strict profile), under error mode EXCEPTION,
+ * WARNING or SILENT. Nothing in the Host's attributes or session is changed.
+ *
+ * A callback that throws keeps its exact Throwable. Only while the authority is current and every handoff is
+ * usable does the root roll back; when the authority is stopped, lost or a child is unfinished it sends nothing
+ * more. A callback that swallowed a stop never commits and never returns a payload: the recorded stop cause, or a
+ * {@see TransactionExecutionException}, escapes. A payload of false or null is not a rollback command and no
+ * decision or retry exists. The connection stays the Host's: it keeps serialized use, raw aliases, DDL and open
+ * cursors out of the callback, and this class is not a sandbox for them.
+ *
+ * {@see self::transactionOutcome()} observes the root without mutation; {@see self::settlement()} is null before
+ * and during the call, then one immutable {@see TransactionAttemptSettlementDTO}. Objects of this class are not
+ * cloneable; serialization and restoration are refused with {@see TransactionLifecycleException}.
+ */
+final class PdoBoundMatchedMutationTransaction
+{
+    private ?MatchedMutationOwnerRegistration $registration = null;
+
+    private ?PdoMatchedMutationOwner $owner = null;
+
+    private bool $started = false;
+
+    private ?TransactionAttemptExecution $execution = null;
+
+    /** The exact first Throwable of this root, published once with the receipt. */
+    private ?Throwable $first = null;
+
+    private function __construct(MatchedMutationOwnerRegistration $registration, PdoMatchedMutationOwner $owner)
+    {
+        $this->registration = $registration;
+        $this->owner = $owner;
+    }
+
+    /**
+     * Runs the callback once inside the root transaction and returns its result unchanged after the confirmed
+     * COMMIT and the authentic handoff of this root's own lease.
+     *
+     * @template TResult
+     *
+     * @param callable(PdoMatchedMutationOwner): TResult $work Receives the issuing owner exactly once. Transactional work only.
+     *
+     * @return TResult
+     *
+     * @throws TransactionLifecycleException If this root already ran or reentered, or was not issued by an owner.
+     * @throws InvalidTransactionConfigurationException If the connection is ineligible or claimed by another participant.
+     * @throws MatchedMutationExecutionException For an unconfirmed probe or a lost authority at a matched boundary.
+     * @throws TransactionExecutionException If a transaction control or the terminal handoff could not be confirmed.
+     * @throws Throwable The first callback, driver or Host throwable is preserved unchanged.
+     */
+    public function run(callable $work): mixed
+    {
+        $registration = $this->registration;
+        $owner = $this->owner;
+        if ($registration === null || $owner === null) {
+            throw new TransactionLifecycleException('A bound matched mutation transaction must be created by its owner.');
+        }
+        if ($this->started) {
+            throw new TransactionLifecycleException('A bound matched mutation transaction can only run once.');
+        }
+        $this->started = true;
+        $execution = $this->execution = new TransactionAttemptExecution();
+        $execution->claim();
+
+        $pdo = $registration->connection();
+        if ($pdo === null) {
+            $gone = new InvalidTransactionConfigurationException('The owner\'s connection no longer exists.');
+            $this->first = $gone;
+            $execution->refuse($gone);
+
+            throw $gone;
+        }
+        try {
+            $lease = TransactionConnectionClaim::acquireLease($pdo, $registration);
+        } catch (InvalidTransactionConfigurationException $refused) {
+            // A known refusal before acquisition touches no lease and retires nothing of anyone.
+            $this->first = $refused;
+            $execution->refuse($refused);
+
+            throw $refused;
+        }
+
+        $gate = static fn(): bool => TransactionConnectionClaim::isRootGateOpen($pdo, $lease);
+        $guarded = $registration->guardedNonStrict;
+        $seam = new MatchedMutationRootSeam(
+            static fn(): ?string => self::admit($pdo, $gate, $guarded),
+            static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease),
+            static function () use ($pdo, $lease): void {
+                TransactionConnectionClaim::leaveRootCallback($pdo, $lease);
+            },
+            $gate,
+            static fn(): ?Throwable => TransactionConnectionClaim::stopCause($pdo),
+            static function (bool $clean) use ($registration, $pdo, $lease): bool {
+                // Settles exactly this root's own lease. A stop recorded earlier is never published as clearance.
+                $stopped = TransactionConnectionClaim::isStopped($pdo);
+                $handedOff = $clean
+                    ? TransactionConnectionClaim::releaseLease($pdo, $lease)
+                    : TransactionConnectionClaim::retireLease($pdo, $lease);
+                $handedOff = $handedOff && ! $stopped;
+                if (! $handedOff) {
+                    $registration->markAuthorityLost();
+                    TransactionConnectionClaim::stopAuthority($pdo);
+                }
+
+                return $handedOff;
+            },
+            function (?Throwable $failure): void {
+                $this->first = $failure;
+            },
+        );
+
+        return $execution->root(
+            new TransactionAttemptConnection($pdo, $gate),
+            static fn(): mixed => $work($owner),
+            $seam,
+        );
+    }
+
+    /**
+     * Memory-gated qualified admission on the shared matched driver. Returns the session id of a proven idle,
+     * eligible connection, or null for a known refusal; a probe that cannot be proven throws.
+     *
+     * @param \Closure(): bool $gate
+     */
+    private static function admit(PDO $pdo, \Closure $gate, bool $guarded): ?string
+    {
+        if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate)) {
+            return null;
+        }
+        if (! $gate()) {
+            throw new TransactionExecutionException('The bound transaction authority is no longer current.');
+        }
+        if (! in_array($pdo->getAttribute(PDO::ATTR_ERRMODE), [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true)) {
+            return null;
+        }
+        $driver = new MatchedMutationDriver($pdo, $gate);
+        $prior = $driver->activityHint();
+        [$session, $active] = $driver->inspect(MatchedStage::Probe, $guarded);
+        if ($prior !== $active) {
+            throw new MatchedMutationExecutionException('The transaction state changed while the bound transaction was admitted.', MatchedStage::Probe);
+        }
+        $modes = explode(',', $session['sqlMode']);
+        $strict = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);
+        if ($active
+            || $session['autocommit'] !== 1
+            || ! in_array($session['isolation'], ['READ-COMMITTED', 'REPEATABLE-READ'], true)
+            || (! $strict && ! $guarded)
+            || $session['readOnly'] !== 0
+            || $session['foreignKeys'] !== 1
+            || $session['uniqueChecks'] !== 1
+        ) {
+            return null;
+        }
+
+        return $session['id'];
+    }
+
+    /**
+     * Read-only observation, no I/O: null before the call, NotStarted before START was dispatched, Unknown after
+     * dispatch without an acknowledged end, Lost only for an established loss, and Committed or RolledBack as soon as
+     * that end was acknowledged, staying so through a failed confirmation or handoff. Reading never changes it.
+     */
+    public function transactionOutcome(): ?TransactionAttemptTransactionOutcomeEnum
+    {
+        return $this->execution?->liveTransaction();
+    }
+
+    /**
+     * Null before and during the call, then the one immutable receipt of this root, without I/O. It describes only
+     * this root and the PDO it used, and grants no recovery or reuse authority. Read it, and act on its host action,
+     * before any further SQL on the PDO.
+     */
+    public function settlement(): ?TransactionAttemptSettlementDTO
+    {
+        return $this->execution?->settlement();
+    }
+
+    /**
+     * The receipt of this root, only for the exact first Throwable this root recorded at its terminal handoff.
+     * Memory only and historical: a call before or during the run, a repeated or refused call's exception, a
+     * foreign, wrapped or translated Throwable, and a root without a first failure all give null. It is never
+     * authority and keeps answering after the lease ended, the connection was retired or it was collected.
+     */
+    public function failureOf(Throwable $failure): ?TransactionAttemptSettlementDTO
+    {
+        $settlement = $this->execution?->settlement();
+
+        return $settlement !== null && $this->first === $failure ? $settlement : null;
+    }
+
+    private function __clone() {}
+
+    /**
+     * @return array<array-key, mixed>
+     *
+     * @throws TransactionLifecycleException Always. A root is bound to a live connection and its owner.
+     */
+    public function __serialize(): array
+    {
+        throw new TransactionLifecycleException('A bound matched mutation transaction cannot be serialized.');
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     *
+     * @throws TransactionLifecycleException Always, without reading any serialized field.
+     */
+    public function __unserialize(array $data): void
+    {
+        throw new TransactionLifecycleException('A bound matched mutation transaction cannot be restored from serialized data.');
+    }
+}

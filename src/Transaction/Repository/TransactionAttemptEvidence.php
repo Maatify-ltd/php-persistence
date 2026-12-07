@@ -41,6 +41,7 @@ final class TransactionAttemptEvidence
     private bool $terminal = false;
     private bool $transactionMayExist = false;
     private bool $lost = false;
+    private bool $handoffLost = false;
 
     public function enter(Stage $stage): void
     {
@@ -103,6 +104,30 @@ final class TransactionAttemptEvidence
         }
     }
 
+    /**
+     * Read-only live view for a bound root: Unknown once START was dispatched and no end was acknowledged,
+     * otherwise the recorded state. Never mutates the evidence.
+     */
+    public function liveTransaction(): Transaction
+    {
+        return $this->transactionMayExist ? Transaction::Unknown : $this->transaction;
+    }
+
+    /** Whether a terminal state was recorded and it proves an idle, cleared connection with no Host action. */
+    public function isIdleCleared(): bool
+    {
+        return $this->terminal && $this->observation === Observation::IdleObserved && $this->action === HostAction::None;
+    }
+
+    /**
+     * The terminal authority handoff of a bound root was missing, stale or refused: acknowledged facts stay, the
+     * receipt no longer claims a cleared connection, and no failure stage or driver code is invented for it.
+     */
+    public function handoffLost(): void
+    {
+        $this->handoffLost = true;
+    }
+
     public function isLost(): bool
     {
         return $this->lost;
@@ -113,14 +138,16 @@ final class TransactionAttemptEvidence
      * call. A later failure never replaces it.
      *
      * @param array{?string, ?int} $boundaryFacts Facts recorded at the holder call that reported failure by return value.
+     * @param bool $thrownFacts False for a Throwable whose driver provenance is not proven (a bound root's Host callback
+     *     or admission probe): no code is then taken from it, only from the boundary facts.
      */
-    public function failed(Throwable $failure, array $boundaryFacts = [null, null]): void
+    public function failed(Throwable $failure, array $boundaryFacts = [null, null], bool $thrownFacts = true): void
     {
         if ($this->failureStage !== null) {
             return;
         }
         $this->failureStage = $this->stage;
-        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts);
+        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts, $thrownFacts);
     }
 
     /**
@@ -183,6 +210,12 @@ final class TransactionAttemptEvidence
             }
         }
 
+        if ($this->handoffLost) {
+            // Acknowledged ends and undos stay; only the claim of a cleared connection is withdrawn.
+            $this->observation = $this->observation === Observation::NotObserved ? Observation::NotObserved : Observation::Unconfirmed;
+            $this->action = HostAction::StopAndReconcileConnection;
+        }
+
         return new TransactionAttemptSettlementDTO(
             $this->ownership,
             $this->operation,
@@ -207,9 +240,9 @@ final class TransactionAttemptEvidence
      * @param array{?string, ?int} $boundaryFacts
      * @return array{?string, ?int}
      */
-    private static function facts(Throwable $failure, array $boundaryFacts): array
+    private static function facts(Throwable $failure, array $boundaryFacts, bool $thrownFacts = true): array
     {
-        $info = $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
+        $info = $thrownFacts && $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
         $state = $info[0] ?? null;
         $code = $info[1] ?? null;
 

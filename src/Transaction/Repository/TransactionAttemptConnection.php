@@ -4,22 +4,37 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Transaction\Repository;
 
+use Closure;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use PDO;
 use PDOStatement;
 use Pdo\Mysql;
+use Throwable;
 
 /**
  * @internal Holds the Host PDO for the transaction attempt so library frames
  * carry this holder, not the driver, as an ordinary argument. A call that
  * reports failure by return value records the failing object's SQLSTATE and
  * driver code at that call; every later call clears them.
+ *
+ * A bound root transaction opts in with a memory-only authority gate. The gate
+ * runs before every PDO or statement interaction of this holder, attribute
+ * reads, cursor release and diagnostic reads included, and a closed gate stops
+ * that interaction before it reaches the driver. The same opt-in proves EOF of
+ * a probe through the statement's error code, so a non-throwing error mode
+ * cannot turn a failed fetch into a short result. Without a gate every call is
+ * exactly as before.
  */
 final class TransactionAttemptConnection
 {
     /** @var array{?string, ?int} */
     private array $facts = [null, null];
 
-    public function __construct(private readonly PDO $pdo) {}
+    /** Runs once, right before the next control statement is dispatched to the driver. */
+    private ?Closure $beforeDispatch = null;
+
+    /** @param (Closure(): bool)|null $gate */
+    public function __construct(private readonly PDO $pdo, private readonly ?Closure $gate = null) {}
 
     /** Whether the object is exactly PDO or Pdo\Mysql. No driver call is made. */
     public function isExactNativeClass(): bool
@@ -27,9 +42,21 @@ final class TransactionAttemptConnection
         return $this->pdo::class === PDO::class || $this->pdo::class === Mysql::class;
     }
 
+    /**
+     * Registers a marker that runs once, after the gate and immediately before the next exec() reaches the driver.
+     * A gate refusal therefore never runs it.
+     *
+     * @param Closure(): void $marker
+     */
+    public function beforeNextDispatch(Closure $marker): void
+    {
+        $this->beforeDispatch = $marker;
+    }
+
     public function attribute(int $attribute): mixed
     {
         $this->facts = [null, null];
+        $this->guard();
 
         return $this->pdo->getAttribute($attribute);
     }
@@ -37,6 +64,7 @@ final class TransactionAttemptConnection
     public function inTransaction(): bool
     {
         $this->facts = [null, null];
+        $this->guard();
 
         return $this->pdo->inTransaction();
     }
@@ -44,9 +72,15 @@ final class TransactionAttemptConnection
     public function exec(string $sql): int|false
     {
         $this->facts = [null, null];
+        $this->guard();
+        if ($this->beforeDispatch !== null) {
+            $marker = $this->beforeDispatch;
+            $this->beforeDispatch = null;
+            $marker();
+        }
         $result = $this->pdo->exec($sql);
         if ($result === false) {
-            $this->capture($this->pdo->errorInfo());
+            $this->capture(fn(): array => $this->pdo->errorInfo());
         }
 
         return $result;
@@ -61,15 +95,28 @@ final class TransactionAttemptConnection
     public function rows(string $sql): ?array
     {
         $this->facts = [null, null];
+        $this->guard();
         $statement = $this->pdo->query($sql);
         if (! $statement instanceof PDOStatement) {
-            $this->capture($this->pdo->errorInfo());
+            $this->capture(fn(): array => $this->pdo->errorInfo());
 
             return null;
         }
+        $this->guard();
         $rows = $statement->fetchAll(PDO::FETCH_NUM);
+        if ($this->gate !== null) {
+            // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
+            $this->guard();
+            $code = $statement->errorCode();
+            if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
+                $this->capture(fn(): array => $statement->errorInfo());
+
+                return null;
+            }
+        }
+        $this->guard();
         if (! $statement->closeCursor()) {
-            $this->capture($statement->errorInfo());
+            $this->capture(fn(): array => $statement->errorInfo());
 
             return null;
         }
@@ -88,9 +135,26 @@ final class TransactionAttemptConnection
         return $this->facts;
     }
 
-    /** @param array<mixed> $errorInfo */
-    private function capture(array $errorInfo): void
+    /** Memory only; throws before any driver interaction when the authority is no longer current. */
+    private function guard(): void
     {
+        if ($this->gate !== null && ! ($this->gate)()) {
+            throw new TransactionExecutionException('The bound transaction authority is no longer current.');
+        }
+    }
+
+    /** @param Closure(): array<mixed> $read */
+    private function capture(Closure $read): void
+    {
+        try {
+            if ($this->gate !== null && ! ($this->gate)()) {
+                return;
+            }
+            $errorInfo = $read();
+        } catch (Throwable) {
+            // Diagnostic acquisition never replaces the failure that is being reported.
+            return;
+        }
         $state = $errorInfo[0] ?? null;
         $code = $errorInfo[1] ?? null;
         $this->facts = [is_string($state) ? $state : null, is_int($code) ? $code : null];
