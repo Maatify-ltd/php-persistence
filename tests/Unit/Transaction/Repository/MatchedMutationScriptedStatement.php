@@ -73,18 +73,26 @@ final class MatchedMutationScriptedStatement extends PDOStatement
     public function errorInfo(): array
     {
         ++$this->pdo->diagnosticReads;
+        if ($this->pdo->errorInfoFault !== null) {
+            throw $this->pdo->errorInfoFault;
+        }
 
-        return $this->pdo->thrownDiagnostic
+        return $this->pdo->statementErrorInfo
+            ?? $this->pdo->thrownDiagnostic
             ?? ($this->failed ? $this->pdo->failedStatementDiagnostic : ['00000', null, null]);
     }
 
-    public function errorCode(): string
+    public function errorCode(): ?string
     {
         if ($this->name === 'read') {
             ++$this->pdo->readErrorCodeChecks;
         }
         if (isset($this->pdo->errorCodeFaults[$this->name])) {
             throw $this->pdo->errorCodeFaults[$this->name];
+        }
+
+        if (array_key_exists($this->name, $this->pdo->errorCodeValues)) {
+            return $this->pdo->errorCodeValues[$this->name];
         }
 
         return $this->errorInfo()[0];

@@ -302,13 +302,15 @@ final class MatchedMutationDriver
             foreach ($target->bindings() as $parameter => $value) {
                 $this->bind($statement, $parameter, $value, Stage::Update, Site::TargetUpdateBind);
             }
-            // Gate, then (bound path only) the actual error-mode read, then marker, then execute with no further gate
-            // in between: a rejection or a failed mode read must never be recorded after the possible-dispatch
+            // Gate, then (bound path only) the actual error-mode read and a second gate, then marker, then execute with
+            // no further gate in between: a rejection or a failed mode read must never be recorded after the possible-dispatch
             // marker, and nothing may be marked for a statement that was never sent.
             $this->gate(Stage::Update);
             if ($this->recorder !== null) {
                 $mode = $this->external(Site::TargetUpdateErrorMode, fn(): mixed => $this->pdo->getAttribute(PDO::ATTR_ERRMODE));
                 $this->preUpdateMode = in_array($mode, [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true) ? $mode : null;
+                // The mode read is itself a driver interaction: authority must still be current right before dispatch.
+                $this->gate(Stage::Update);
             }
             $beforeDispatch();
             $this->execute($statement, Stage::Update, Site::TargetUpdateExecute, false);
@@ -433,8 +435,19 @@ final class MatchedMutationDriver
         $row = $this->driverCall($statement, static fn(): mixed => $statement->fetch(PDO::FETCH_NUM), $fetchSite);
         if ($row === false) {
             $this->gate($stage);
-            if ($this->external($errorCodeSite, static fn(): ?string => $statement->errorCode()) !== '00000') {
-                throw $this->unacknowledged($statement, $stage, 'The matched mutation cursor did not reach confirmed EOF.', $fetchSite);
+            $code = $this->external($errorCodeSite, static fn(): ?string => $statement->errorCode());
+            if ($code !== '00000') {
+                // Only a well formed SQLSTATE established that the driver reported a failed fetch; a missing or
+                // malformed code proves nothing about the source, so it is a library refusal of unproven EOF.
+                $established = is_string($code) && preg_match('/\A[0-9A-Z]{5}\z/', $code) === 1;
+                throw $this->unacknowledged(
+                    $statement,
+                    $stage,
+                    'The matched mutation cursor did not reach confirmed EOF.',
+                    $fetchSite,
+                    $established ? null : self::validationSiteOf($fetchSite),
+                    $established ? $code : null,
+                );
             }
 
             return false;
@@ -534,7 +547,8 @@ final class MatchedMutationDriver
             if ($verified) {
                 $this->recordEvidence($failure, $evidence);
             }
-            $this->recordThrown($failure, $site, $verified, $evidence);
+            // The new proof is accepted only if this authority is still current once the capture completed.
+            $this->recordThrown($failure, $site, $verified && ($this->recorder === null || $this->gateOpen()), $evidence);
 
             throw $failure;
         }
@@ -566,31 +580,54 @@ final class MatchedMutationDriver
         );
     }
 
+    /**
+     * @param ?Site $validationSite When set, the failure is a library refusal of unproven evidence at that site, not a driver failure.
+     * @param ?string $reportedState The SQLSTATE the driver reported by its own error code, which fresh evidence must not contradict.
+     */
     private function unacknowledged(
         #[SensitiveParameter]
         PDO|PDOStatement $handle,
         Stage $stage,
         string $message,
         Site $site,
+        ?Site $validationSite = null,
+        ?string $reportedState = null,
     ): MatchedMutationExecutionException {
         $evidence = $this->readEvidence($handle);
         $this->noteTransportEvidence($evidence);
         $exception = new MatchedMutationExecutionException($message, $stage, ...$evidence);
         $this->recordEvidence($exception, $evidence);
         if ($this->recorder !== null) {
+            if ($validationSite !== null) {
+                $this->recorder->record($exception, Source::LibraryDetected, $validationSite);
+
+                return $exception;
+            }
+            // Authority must still be current when the proof completes, and a contradicting code is no proof.
+            $live = $this->gateOpen() && ($reportedState === null || $evidence[0] === $reportedState);
+            $proof = $live ? $evidence : [null, null];
             $isExecute = $site === Site::TargetUpdateExecute;
             $this->recorder->record(
                 $exception,
                 Source::DriverReturnedFailure,
                 $site,
                 $isExecute ? $this->preUpdateMode : null,
-                $evidence[0],
-                $evidence[1],
-                $isExecute && $evidence === ['23000', 1062],
+                $proof[0],
+                $proof[1],
+                $isExecute && $proof === ['23000', 1062],
             );
         }
 
         return $exception;
+    }
+
+    private static function validationSiteOf(Site $fetchSite): Site
+    {
+        return match ($fetchSite) {
+            Site::SessionProbeFetch => Site::SessionProbeValidation,
+            Site::DiagnosticFetch => Site::DiagnosticValidation,
+            default => Site::TargetReadValidation,
+        };
     }
 
     /** @return array{?string, ?int} */

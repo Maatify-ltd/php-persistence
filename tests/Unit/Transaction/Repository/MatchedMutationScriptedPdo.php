@@ -92,6 +92,18 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var array<string, Throwable> Statement errorCode() calls that throw, by statement name. Additive test seam. */
     public array $errorCodeFaults = [];
 
+    /** @var array{string, int|null, string|null}|null Diagnostic reported by the connection handle only. Additive test seam. */
+    public ?array $pdoErrorInfo = null;
+
+    /** @var array{string, int|null, string|null}|null Diagnostic reported by every statement handle only. Additive test seam. */
+    public ?array $statementErrorInfo = null;
+
+    /** Throws from every errorInfo() read when set. Additive test seam. */
+    public ?Throwable $errorInfoFault = null;
+
+    /** @var array<string, string|null> Statement errorCode() answers by statement name. Additive test seam. */
+    public array $errorCodeValues = [];
+
     /** Throws from rowCount() when set. Additive test seam. */
     public ?Throwable $rowCountFault = null;
 
@@ -242,8 +254,11 @@ final class MatchedMutationScriptedPdo extends PDO
     public function errorInfo(): array
     {
         ++$this->diagnosticReads;
+        if ($this->errorInfoFault !== null) {
+            throw $this->errorInfoFault;
+        }
 
-        return $this->thrownDiagnostic ?? ($this->failed ? $this->diagnostic : ['00000', null, null]);
+        return $this->pdoErrorInfo ?? $this->thrownDiagnostic ?? ($this->failed ? $this->diagnostic : ['00000', null, null]);
     }
 
     public function errorCode(): string
