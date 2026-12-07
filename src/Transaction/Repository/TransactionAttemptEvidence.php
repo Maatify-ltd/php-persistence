@@ -42,6 +42,7 @@ final class TransactionAttemptEvidence
     private bool $transactionMayExist = false;
     private bool $lost = false;
     private bool $handoffLost = false;
+    private bool $thrownFacts = true;
 
     public function enter(Stage $stage): void
     {
@@ -128,6 +129,16 @@ final class TransactionAttemptEvidence
         $this->handoffLost = true;
     }
 
+    /**
+     * Bound root: a Throwable that a step or cleanup call threw is never a source of driver codes, whatever its type
+     * or properties (a Host handler can raise a PDOException of its own). Only the fresh same-handle facts that the
+     * holder captured at the failing call, with the authority still current, are used; otherwise they stay null.
+     */
+    public function boundaryFactsOnly(): void
+    {
+        $this->thrownFacts = false;
+    }
+
     public function isLost(): bool
     {
         return $this->lost;
@@ -147,7 +158,7 @@ final class TransactionAttemptEvidence
             return;
         }
         $this->failureStage = $this->stage;
-        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts, $thrownFacts);
+        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts, $thrownFacts && $this->thrownFacts);
     }
 
     /**
@@ -162,7 +173,7 @@ final class TransactionAttemptEvidence
             return;
         }
         $this->cleanupStage = $stage;
-        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $boundaryFacts);
+        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $boundaryFacts, $this->thrownFacts);
     }
 
     /** Owed cleanup could not be attempted or authorized. No stage or facts are invented. */
@@ -242,7 +253,16 @@ final class TransactionAttemptEvidence
      */
     private static function facts(Throwable $failure, array $boundaryFacts, bool $thrownFacts = true): array
     {
-        $info = $thrownFacts && $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
+        $info = $boundaryFacts;
+        if ($thrownFacts && $failure instanceof PDOException) {
+            try {
+                $thrown = $failure->errorInfo;
+                $info = is_array($thrown) ? $thrown : $boundaryFacts;
+            } catch (Throwable) {
+                // An extensible Host class may throw from the diagnostic accessor: it never replaces the first Throwable.
+                $info = $boundaryFacts;
+            }
+        }
         $state = $info[0] ?? null;
         $code = $info[1] ?? null;
 

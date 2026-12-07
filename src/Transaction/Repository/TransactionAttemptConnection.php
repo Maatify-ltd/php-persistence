@@ -78,7 +78,13 @@ final class TransactionAttemptConnection
             $this->beforeDispatch = null;
             $marker();
         }
-        $result = $this->pdo->exec($sql);
+        try {
+            $result = $this->pdo->exec($sql);
+        } catch (Throwable $failure) {
+            $this->captureThrown(fn(): array => $this->pdo->errorInfo());
+
+            throw $failure;
+        }
         if ($result === false) {
             $this->capture(fn(): array => $this->pdo->errorInfo());
         }
@@ -96,29 +102,39 @@ final class TransactionAttemptConnection
     {
         $this->facts = [null, null];
         $this->guard();
-        $statement = $this->pdo->query($sql);
-        if (! $statement instanceof PDOStatement) {
-            $this->capture(fn(): array => $this->pdo->errorInfo());
+        $handle = $this->pdo;
+        try {
+            $statement = $this->pdo->query($sql);
+            if (! $statement instanceof PDOStatement) {
+                $this->capture(fn(): array => $this->pdo->errorInfo());
 
-            return null;
-        }
-        $this->guard();
-        $rows = $statement->fetchAll(PDO::FETCH_NUM);
-        if ($this->gate !== null) {
-            // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
+                return null;
+            }
+            $handle = $statement;
             $this->guard();
-            $code = $statement->errorCode();
-            if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
+            $rows = $statement->fetchAll(PDO::FETCH_NUM);
+            if ($this->gate !== null) {
+                // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
+                $this->guard();
+                $code = $statement->errorCode();
+                if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
+                    $this->capture(fn(): array => $statement->errorInfo());
+
+                    return null;
+                }
+            }
+            $this->guard();
+            if (! $statement->closeCursor()) {
                 $this->capture(fn(): array => $statement->errorInfo());
 
                 return null;
             }
-        }
-        $this->guard();
-        if (! $statement->closeCursor()) {
-            $this->capture(fn(): array => $statement->errorInfo());
+        } catch (Throwable $failure) {
+            if ($this->gate !== null && ! $failure instanceof TransactionExecutionException) {
+                $this->captureThrown(fn(): array => $handle->errorInfo());
+            }
 
-            return null;
+            throw $failure;
         }
 
         return array_values($rows);
@@ -143,20 +159,53 @@ final class TransactionAttemptConnection
         }
     }
 
-    /** @param Closure(): array<mixed> $read */
+    /**
+     * Facts of a call that reported failure by return value. Without a gate the read is exactly as before; a bound
+     * holder reads only while authority is current, and keeps the facts only if it still is when the read completed.
+     *
+     * @param Closure(): array<mixed> $read
+     */
     private function capture(Closure $read): void
+    {
+        if ($this->gate === null) {
+            $this->store($read());
+
+            return;
+        }
+        $this->captureThrown($read);
+    }
+
+    /**
+     * Fresh same-handle facts right after a call threw. Best effort and gated: a secondary failure, a closed gate
+     * before the read or loss of authority while reading yields no facts and never replaces the first Throwable.
+     *
+     * @param Closure(): array<mixed> $read
+     */
+    private function captureThrown(Closure $read): void
     {
         try {
             if ($this->gate !== null && ! ($this->gate)()) {
                 return;
             }
             $errorInfo = $read();
+            if ($this->gate !== null && ! ($this->gate)()) {
+                return;
+            }
         } catch (Throwable) {
-            // Diagnostic acquisition never replaces the failure that is being reported.
             return;
         }
+        $this->store($errorInfo);
+    }
+
+    /** @param array<mixed> $errorInfo */
+    private function store(array $errorInfo): void
+    {
         $state = $errorInfo[0] ?? null;
         $code = $errorInfo[1] ?? null;
+        $valid = is_string($state) && preg_match('/\A[0-9A-Z]{5}\z/', $state) === 1 && $state !== '00000';
         $this->facts = [is_string($state) ? $state : null, is_int($code) ? $code : null];
+        if ($this->gate !== null && ! $valid) {
+            $this->facts = [null, null];
+        }
     }
 }

@@ -1,0 +1,166 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
+
+use LogicException;
+use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptFailureStageEnum as Stage;
+use PDO;
+use PDOException;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Throwable;
+use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationRootSeam;
+use Maatify\PhpPersistence\Transaction\Repository\TransactionAttemptConnection;
+use Maatify\PhpPersistence\Transaction\Repository\TransactionAttemptExecution;
+
+/**
+ * Root step and cleanup diagnostics (#132 S1-U3, F142-01/02) on the shared engine, with a scripted driver
+ * (simulated evidence, not a real engine): the first Throwable keeps its identity when diagnostics fail or are
+ * fabricated, and no driver call follows a closed gate.
+ */
+final class TransactionRootDiagnosticPrecedenceTest extends TestCase
+{
+    /**
+     * @param callable(): mixed $work
+     *
+     * @return array{?Throwable, TransactionAttemptSettlementDTO}
+     */
+    private static function root(MatchedMutationScriptedPdo $pdo, callable $work, ?\Closure $gate = null): array
+    {
+        $open = true;
+        $gate ??= static function () use (&$open): bool {
+            return $open;
+        };
+        $seam = new MatchedMutationRootSeam(
+            static fn(): string => '14',
+            static fn(): bool => true,
+            static function (): void {},
+            $gate,
+            static fn(): ?Throwable => null,
+            static fn(bool $clean): bool => true,
+            static function (?Throwable $failure): void {},
+        );
+        $execution = new TransactionAttemptExecution();
+        $execution->claim();
+        $thrown = null;
+        try {
+            $execution->root(new TransactionAttemptConnection($pdo, $gate), $work, $seam);
+        } catch (Throwable $caught) {
+            $thrown = $caught;
+        }
+        $receipt = $execution->settlement();
+        self::assertNotNull($receipt);
+
+        return [$thrown, $receipt];
+    }
+
+    private static function pdo(): MatchedMutationScriptedPdo
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $pdo->errorMode = PDO::ERRMODE_EXCEPTION;
+
+        return $pdo;
+    }
+
+    public function testASecondaryDiagnosticFailureOnAStepNeverReplacesTheExternalFirstThrowable(): void
+    {
+        $hostRaised = new HostRaisedPdoException('original');
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $hostRaised;
+        $pdo->reportDiagnosticOnThrow = false;
+        [$thrown, $receipt] = self::root($pdo, static fn(): null => null);
+
+        self::assertSame($hostRaised, $thrown);
+        self::assertSame(Stage::Begin, $receipt->failureStage);
+        self::assertNull($receipt->failureSqlState);
+        self::assertNull($receipt->failureDriverCode);
+    }
+
+    public function testASecondaryDiagnosticFailureDuringRollbackNeverReplacesTheEscapingCallbackThrowable(): void
+    {
+        $callbackFailure = new LogicException('callback');
+        $pdo = self::pdo();
+        $pdo->faults['rollback'] = new HostRaisedPdoException('rollback');
+        $pdo->reportDiagnosticOnThrow = false;
+        [$thrown, $receipt] = self::root($pdo, static function () use ($callbackFailure): never {
+            throw $callbackFailure;
+        });
+
+        self::assertSame($callbackFailure, $thrown, 'The cleanup is documented as never throwing.');
+        self::assertSame(Stage::Callback, $receipt->failureStage);
+        self::assertSame(Stage::Rollback, $receipt->cleanupFailureStage);
+        self::assertNull($receipt->cleanupSqlState);
+        self::assertNull($receipt->cleanupDriverCode);
+        self::assertSame('STOP_AND_RECONCILE_CONNECTION', $receipt->hostAction->value);
+    }
+
+    public function testHandlerFabricatedDiagnosticsOfTheSameTypeAreNotDriverFacts(): void
+    {
+        $fabricated = new PDOException('handler');
+        $fabricated->errorInfo = ['23000', 1062, 'fabricated by a Host handler'];
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $fabricated;
+        $pdo->reportDiagnosticOnThrow = false; // The emitting handle reports no failure of its own.
+        [$thrown, $receipt] = self::root($pdo, static fn(): null => null);
+
+        self::assertSame($fabricated, $thrown);
+        self::assertNull($receipt->failureSqlState);
+        self::assertNull($receipt->failureDriverCode);
+    }
+
+    public function testFreshSameHandleEvidenceIsKeptForAThrownAndAReturnedFailure(): void
+    {
+        $thrownFailure = new PDOException('driver');
+        $thrownFailure->errorInfo = ['23000', 1062, 'm'];
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $thrownFailure; // reportDiagnosticOnThrow: the handle itself reports the same failure.
+        [$thrown, $receipt] = self::root($pdo, static fn(): null => null);
+        self::assertSame($thrownFailure, $thrown);
+        self::assertSame(['23000', 1062], [$receipt->failureSqlState, $receipt->failureDriverCode]);
+
+        $returned = self::pdo();
+        $returned->faults['begin'] = false;
+        [$thrown, $receipt] = self::root($returned, static fn(): null => null);
+        self::assertNotNull($thrown);
+        self::assertSame(['HY000', 2013], [$receipt->failureSqlState, $receipt->failureDriverCode]);
+    }
+
+    public function testAFailingSecondaryDiagnosticReadYieldsNoFactsAndKeepsTheFirstThrowable(): void
+    {
+        $first = new PDOException('driver');
+        $first->errorInfo = ['23000', 1062, 'm'];
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $first;
+        $pdo->errorInfoFault = new RuntimeException('diagnostic read failed');
+        [$thrown, $receipt] = self::root($pdo, static fn(): null => null);
+
+        self::assertSame($first, $thrown);
+        self::assertNull($receipt->failureSqlState);
+        self::assertNull($receipt->failureDriverCode);
+    }
+
+    public function testALostAuthorityBeforeCaptureReadsNoDiagnosticsAndSendsNothingMore(): void
+    {
+        $open = true;
+        $first = new PDOException('driver');
+        $first->errorInfo = ['23000', 1062, 'm'];
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $first;
+        $pdo->onEvent = static function (string $event) use (&$open): void {
+            if ($event === 'begin:1') {
+                $open = false; // Authority is lost at the failing call itself.
+            }
+        };
+        [$thrown, $receipt] = self::root($pdo, static fn(): null => null, static function () use (&$open): bool {
+            return $open;
+        });
+
+        self::assertSame($first, $thrown);
+        self::assertSame(0, $pdo->diagnosticReads, 'No diagnostic read after the authority was lost.');
+        self::assertSame(['begin'], $pdo->controls, 'No probe, rollback or other control follows.');
+        self::assertNull($receipt->failureSqlState);
+    }
+}

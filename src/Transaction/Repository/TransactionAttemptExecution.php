@@ -131,6 +131,7 @@ final class TransactionAttemptExecution
     public function root(TransactionAttemptConnection $connection, callable $callback, MatchedMutationRootSeam $seam): mixed
     {
         $evidence = $this->evidence = new TransactionAttemptEvidence();
+        $evidence->boundaryFactsOnly();
         $first = null;
         $refused = false;
 

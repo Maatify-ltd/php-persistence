@@ -208,6 +208,7 @@ final class MatchedMutationScriptedPdo extends PDO
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
         $name = match (true) {
+            $query === 'SELECT CONNECTION_ID()' => 'id',
             str_starts_with($query, 'SELECT CONNECTION_ID(),') => 'probe',
             $query === 'SELECT @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)' => 'empty-mode',
             str_starts_with($query, 'SELECT @@SESSION.transaction_isolation'),
@@ -221,6 +222,7 @@ final class MatchedMutationScriptedPdo extends PDO
         $values = $this->sessionValues["$name:" . $this->occurrences["query:$name"]] ?? match ($name) {
             'probe' => [14, $this->autocommit, $this->version, $this->sqlMode, 1, 1],
             'isolation' => [$this->isolation, $this->readOnly],
+            'id' => [14],
             'empty-mode' => [1, 0],
         };
 
