@@ -6,6 +6,7 @@ namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 
 use LogicException;
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\TraceBoundary;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan as Plan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
@@ -24,7 +25,6 @@ use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt 
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
 use PDOException;
-use PDOStatement;
 use Pdo\Mysql;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionClass;
@@ -41,6 +41,7 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
     private string $table;
     /** @var list<PDO> */
     private array $owned = [];
+    private string|false|null $previousIgnoreArgs = null;
 
     protected function setUp(): void
     {
@@ -52,6 +53,9 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
 
     protected function tearDown(): void
     {
+        if ($this->previousIgnoreArgs !== null) {
+            ini_set('zend.exception_ignore_args', $this->previousIgnoreArgs === false ? '1' : $this->previousIgnoreArgs);
+        }
         while ($this->owned !== []) {
             array_pop($this->owned);
         }
@@ -446,6 +450,9 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
     /** Kills the connection's own server session before the root runs, so its admission probe really fails. */
     private function killedConnection(int $mode): PDO
     {
+        // Argument capture is enabled for the admission witnesses; restored by tearDown.
+        $this->previousIgnoreArgs ??= ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
         $pdo = $this->connection(PDO::class, false, $mode);
         $this->observer->exec('KILL ' . (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()'));
 
@@ -464,20 +471,11 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertSame('7', $this->stored('v', 1));
     }
 
-    private static function assertNoRawDriverObjectInLibraryFrames(Throwable $failure): void
+    /** Library frames of the whole chain carry no driver object, in the existing detector's sense; args must be captured. */
+    private static function assertNoDriverInLibraryFrames(Throwable $failure): void
     {
-        $source = dirname(__DIR__, 3) . '/src/';
-        for ($link = $failure; $link !== null; $link = $link->getPrevious()) {
-            foreach ($link->getTrace() as $frame) {
-                if (! isset($frame['file']) || ! str_starts_with($frame['file'], $source)) {
-                    continue;
-                }
-                foreach ($frame['args'] ?? [] as $argument) {
-                    self::assertNotInstanceOf(PDO::class, $argument, 'A library frame never carries the raw PDO.');
-                    self::assertNotInstanceOf(PDOStatement::class, $argument, 'A library frame never carries a raw statement.');
-                }
-            }
-        }
+        self::assertSame('0', ini_get('zend.exception_ignore_args'), 'The witness only means something when arguments are captured.');
+        self::assertSame([], TraceBoundary::driverFrames($failure));
     }
 
     public function testARealProbeFailureInExceptionModeKeepsTheExactPdoExceptionWithItsOwnProvenFacts(): void
@@ -498,7 +496,7 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
             self::assertNotNull($receipt->failureSqlState, 'The same call proved its own facts under current authority.');
             self::assertSame($driver->errorInfo[0] ?? null, $receipt->failureSqlState);
             self::assertSame($driver->errorInfo[1] ?? null, $receipt->failureDriverCode);
-            self::assertNoRawDriverObjectInLibraryFrames($driver);
+            self::assertNoDriverInLibraryFrames($driver);
         }
         $this->assertAdmissionFailedBeforeAnyStart($root, $owner, $ran);
     }
@@ -522,7 +520,7 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
             self::assertSame($receipt, $root->failureOf($failure));
             self::assertNotNull($receipt->failureSqlState, 'The probe query that returned false proved its own facts.');
             self::assertNotNull($receipt->failureDriverCode);
-            self::assertNoRawDriverObjectInLibraryFrames($failure);
+            self::assertNoDriverInLibraryFrames($failure);
         }
         $this->assertAdmissionFailedBeforeAnyStart($root, $owner, $ran);
     }

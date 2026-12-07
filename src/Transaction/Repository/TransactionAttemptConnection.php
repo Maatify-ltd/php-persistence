@@ -9,7 +9,6 @@ use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use PDO;
 use PDOStatement;
 use Pdo\Mysql;
-use SensitiveParameter;
 use Throwable;
 
 /**
@@ -109,7 +108,7 @@ final class TransactionAttemptConnection
             $this->guard();
             $rows = $this->driver(fn(): array => $statement->fetchAll(PDO::FETCH_NUM), $info);
         } else {
-            $rows = $this->boundRows($statement, $info);
+            $rows = $this->boundRows(static fn(): array|false => $statement->fetch(PDO::FETCH_NUM), static fn(): ?string => $statement->errorCode(), $info);
             if ($rows === null) {
                 return null;
             }
@@ -131,15 +130,17 @@ final class TransactionAttemptConnection
      * A well formed status outside classes 00 to 02 is a reported failed fetch and yields its facts. Every actual
      * call is guarded first; a refusal reads nothing.
      *
+     * @param Closure(): (list<mixed>|false) $fetch The statement's next row, as an exact FETCH_NUM read.
+     * @param Closure(): ?string $status The statement's own error code.
      * @param Closure(): array<mixed> $info
      * @return list<list<mixed>>|null
      */
-    private function boundRows(#[SensitiveParameter] PDOStatement $statement, #[SensitiveParameter] Closure $info): ?array
+    private function boundRows(Closure $fetch, Closure $status, Closure $info): ?array
     {
         $rows = [];
         while (true) {
             $this->guard();
-            $row = $this->driver(fn(): mixed => $statement->fetch(PDO::FETCH_NUM), $info);
+            $row = $this->driver($fetch, $info);
             if ($row !== false) {
                 if ($rows !== []) {
                     return null;
@@ -151,7 +152,7 @@ final class TransactionAttemptConnection
             $this->guard();
             // A status read is not a SQL operation: if it throws, the Throwable is the host's and no other
             // handle fact may be attributed to it; a missing status is an unresolved observation, not a diagnostic.
-            $code = $statement->errorCode();
+            $code = $status();
             if ($code === '00000') {
                 return $rows;
             }

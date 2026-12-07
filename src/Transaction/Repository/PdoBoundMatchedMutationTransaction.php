@@ -122,7 +122,21 @@ final class PdoBoundMatchedMutationTransaction
         $guarded = $registration->guardedNonStrict;
         $admission = new MatchedMutationAdmissionRecord();
         $seam = new MatchedMutationRootSeam(
-            static fn(): ?string => self::admit($pdo, $gate, $guarded, $admission),
+            static function () use ($pdo, $gate, $guarded, $admission): ?string {
+                $recorder = new MatchedMutationFailureRecorder();
+
+                // Only holders and closures cross into the helper: no library frame of the admission carries the raw PDO.
+                return self::admit(
+                    $pdo::class === PDO::class || $pdo::class === \Pdo\Mysql::class,
+                    MatchedMutationDriver::attributeReader($pdo, $gate, $recorder),
+                    static fn(): mixed => $pdo->getAttribute(PDO::ATTR_ERRMODE),
+                    new MatchedMutationDriver($pdo, $gate, $recorder),
+                    $gate,
+                    $guarded,
+                    $recorder,
+                    $admission,
+                );
+            },
             static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease),
             static function () use ($pdo, $lease): void {
                 TransactionConnectionClaim::leaveRootCallback($pdo, $lease);
@@ -164,14 +178,24 @@ final class PdoBoundMatchedMutationTransaction
      * {@see TransactionExecutionException}, with the facts proven at that exact call under current authority. A
      * Throwable of an external call, or any other Throwable, leaves as the exact object, never relabelled.
      *
+     * @param bool $exactClass Whether the connection is exactly PDO or Pdo\Mysql.
+     * @param \Closure(int): mixed $read The gated attribute read of the eligibility predicate.
+     * @param \Closure(): mixed $mode Reads the error mode, a driver call made only after the gate answered.
      * @param \Closure(): bool $gate
      * @param MatchedMutationAdmissionRecord $admission Receives the exact failure and its proven facts for the engine.
      */
-    private static function admit(#[SensitiveParameter] PDO $pdo, \Closure $gate, bool $guarded, MatchedMutationAdmissionRecord $admission): ?string
-    {
-        $recorder = new MatchedMutationFailureRecorder();
+    private static function admit(
+        bool $exactClass,
+        \Closure $read,
+        \Closure $mode,
+        MatchedMutationDriver $driver,
+        \Closure $gate,
+        bool $guarded,
+        MatchedMutationFailureRecorder $recorder,
+        MatchedMutationAdmissionRecord $admission,
+    ): ?string {
         try {
-            return self::qualify($pdo, $gate, $guarded, $recorder);
+            return self::qualify($exactClass, $read, $mode, $driver, $gate, $guarded, $recorder);
         } catch (Throwable $failure) {
             $source = $recorder->sourceOf($failure);
             $out = $source === MatchedFailureSource::LibraryDetected || $source === MatchedFailureSource::DriverReturnedFailure
@@ -183,18 +207,22 @@ final class PdoBoundMatchedMutationTransaction
         }
     }
 
-    private static function qualify(#[SensitiveParameter] PDO $pdo, \Closure $gate, bool $guarded, MatchedMutationFailureRecorder $recorder): ?string
+    /**
+     * @param \Closure(int): mixed $read
+     * @param \Closure(): mixed $mode
+     * @param \Closure(): bool $gate
+     */
+    private static function qualify(bool $exactClass, \Closure $read, \Closure $mode, MatchedMutationDriver $driver, \Closure $gate, bool $guarded, MatchedMutationFailureRecorder $recorder): ?string
     {
-        if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate, $recorder)) {
+        if (! MatchedMutationDriver::eligibleThrough($exactClass, $read)) {
             return null;
         }
         if (! $gate()) {
             throw new TransactionExecutionException('The bound transaction authority is no longer current.');
         }
-        if (! in_array($pdo->getAttribute(PDO::ATTR_ERRMODE), [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true)) {
+        if (! in_array($mode(), [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true)) {
             return null;
         }
-        $driver = new MatchedMutationDriver($pdo, $gate, $recorder);
         $prior = $driver->activityHint();
         [$session, $active] = $driver->inspect(MatchedStage::Probe, $guarded);
         if ($prior !== $active) {
