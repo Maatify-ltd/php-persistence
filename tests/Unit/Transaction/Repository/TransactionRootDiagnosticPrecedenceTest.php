@@ -163,4 +163,28 @@ final class TransactionRootDiagnosticPrecedenceTest extends TestCase
         self::assertSame(['begin'], $pdo->controls, 'No probe, rollback or other control follows.');
         self::assertNull($receipt->failureSqlState);
     }
+
+    public function testAuthorityLostDuringTheDiagnosticReadOfAStepKeepsTheFirstAndSendsNothingMore(): void
+    {
+        foreach (['returned' => false, 'thrown' => new PDOException('driver')] as $kind => $fault) {
+            $open = true;
+            $pdo = self::pdo();
+            $pdo->faults['begin'] = $fault;
+            $pdo->pdoErrorInfo = ['HY000', 2013, 'm'];
+            $pdo->onDiagnostic = static function () use (&$open): void {
+                $open = false;
+            };
+            [$thrown, $receipt] = self::root($pdo, static fn(): null => null, static function () use (&$open): bool {
+                return $open;
+            });
+
+            self::assertNotNull($thrown, $kind);
+            if ($kind === 'thrown') {
+                self::assertSame($fault, $thrown);
+            }
+            self::assertNull($receipt->failureSqlState, $kind);
+            self::assertNull($receipt->failureDriverCode, $kind);
+            self::assertSame(['begin'], $pdo->trace, "$kind: no probe, rollback or hint after the loss.");
+        }
+    }
 }

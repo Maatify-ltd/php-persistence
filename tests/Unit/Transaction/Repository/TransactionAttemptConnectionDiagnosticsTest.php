@@ -1,0 +1,144 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
+
+use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
+use Maatify\PhpPersistence\Transaction\Repository\TransactionAttemptConnection;
+use PDO;
+use PDOException;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Diagnostic capture of the transaction attempt holder (#132 S1-U3, F142-02 A1-b), scripted driver: simulated
+ * evidence of the actual call boundaries, not a native qualification. The ungated holder is the legacy DEC-048 path.
+ */
+final class TransactionAttemptConnectionDiagnosticsTest extends TestCase
+{
+    private static function pdo(): MatchedMutationScriptedPdo
+    {
+        $pdo = new MatchedMutationScriptedPdo();
+        $pdo->errorMode = PDO::ERRMODE_EXCEPTION;
+        $pdo->reportDiagnosticOnThrow = false;
+
+        return $pdo;
+    }
+
+    /** @return array{?Throwable, TransactionAttemptConnection} */
+    private static function attempt(TransactionAttemptConnection $holder, \Closure $call): array
+    {
+        $thrown = null;
+        try {
+            $call($holder);
+        } catch (Throwable $caught) {
+            $thrown = $caught;
+        }
+
+        return [$thrown, $holder];
+    }
+
+    public function testTheUngatedHolderReadsNoDiagnosticsAfterAThrownExecAsInTheBaseline(): void
+    {
+        $failure = new PDOException('driver');
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $failure;
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo), static fn(TransactionAttemptConnection $h) => $h->exec('START TRANSACTION READ WRITE'));
+
+        self::assertSame($failure, $thrown);
+        self::assertSame(0, $pdo->diagnosticReads);
+        self::assertSame([null, null], $holder->failureFacts());
+    }
+
+    public function testTheUngatedHolderKeepsTheBaselineFactsAndDiagnosticSemanticsOnAFalseReturn(): void
+    {
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = false;
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo), static fn(TransactionAttemptConnection $h) => $h->exec('START TRANSACTION READ WRITE'));
+        self::assertNull($thrown);
+        self::assertSame(['HY000', 2013], $holder->failureFacts());
+
+        $failing = self::pdo();
+        $failing->faults['begin'] = false;
+        $failing->errorInfoFault = new RuntimeException('diagnostic read failed');
+        [$thrown] = self::attempt(new TransactionAttemptConnection($failing), static fn(TransactionAttemptConnection $h) => $h->exec('START TRANSACTION READ WRITE'));
+        self::assertSame($failing->errorInfoFault, $thrown, 'The baseline holder propagated a failing diagnostic read.');
+    }
+
+    public function testAnExternalThrowableOfTheGuardTypeIsDecidedByTheCallBoundaryNotByItsType(): void
+    {
+        $host = new TransactionExecutionException('thrown by the Host or driver call');
+        $pdo = self::pdo();
+        $pdo->faults['begin'] = $host;
+        $pdo->pdoErrorInfo = ['HY000', 2006, 'fresh'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->exec('START TRANSACTION READ WRITE'));
+        self::assertSame($host, $thrown, 'The exact external object escapes.');
+        self::assertSame(1, $pdo->diagnosticReads, 'It is an actual driver failure: fresh evidence is read like for any external throw.');
+        self::assertSame(['HY000', 2006], $holder->failureFacts());
+
+        $refused = self::pdo();
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($refused, static fn(): bool => false), static fn(TransactionAttemptConnection $h) => $h->exec('START TRANSACTION READ WRITE'));
+        self::assertInstanceOf(TransactionExecutionException::class, $thrown);
+        self::assertSame([], $refused->trace, 'A guard refusal reaches no driver call and reads nothing.');
+        self::assertSame([null, null], $holder->failureFacts());
+    }
+
+    public function testEachStatementCallUsesItsOwnEmittingHandle(): void
+    {
+        $pdo = self::pdo();
+        $pdo->faults['query:id'] = new PDOException('query');
+        $pdo->pdoErrorInfo = ['HY000', 2006, 'connection handle'];
+        [, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertSame(['HY000', 2006], $holder->failureFacts(), 'A thrown query reads the connection handle.');
+
+        $fetch = self::pdo();
+        $fetch->faults['fetch:id'] = new PDOException('fetch');
+        $fetch->pdoErrorInfo = ['HY000', 2006, 'connection handle'];
+        $fetch->statementErrorInfoByName['id'] = ['23000', 1062, 'statement handle'];
+        [, $holder] = self::attempt(new TransactionAttemptConnection($fetch, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertSame(['23000', 1062], $holder->failureFacts(), 'A thrown fetch reads the statement, never the connection.');
+    }
+
+    public function testADiagnosticThatContradictsTheDriversOwnCodeIsNotAFact(): void
+    {
+        $contradicting = self::pdo();
+        $contradicting->faults['fetch:id'] = false;
+        $contradicting->errorCodeValues['id'] = '08006';
+        $contradicting->statementErrorInfoByName['id'] = ['23000', 1062, 'other statement state'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($contradicting, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertNull($thrown);
+        self::assertSame([null, null], $holder->failureFacts());
+
+        $agreeing = self::pdo();
+        $agreeing->faults['fetch:id'] = false;
+        $agreeing->statementErrorInfoByName['id'] = ['HY000', 2013, 'm'];
+        [, $holder] = self::attempt(new TransactionAttemptConnection($agreeing, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertSame(['HY000', 2013], $holder->failureFacts(), 'Positive control: the same state from both reads is kept.');
+    }
+
+    public function testAuthorityLostWhileTheDiagnosticIsReadYieldsNoFactsAndNoFurtherDriverCall(): void
+    {
+        foreach (['returned' => false, 'thrown' => new PDOException('driver')] as $kind => $fault) {
+            $open = true;
+            $pdo = self::pdo();
+            $pdo->faults['begin'] = $fault;
+            $pdo->pdoErrorInfo = ['HY000', 2013, 'm'];
+            $pdo->onDiagnostic = static function () use (&$open): void {
+                $open = false; // Lost while the read is in flight.
+            };
+            $holder = new TransactionAttemptConnection($pdo, static function () use (&$open): bool {
+                return $open;
+            });
+            [$thrown] = self::attempt($holder, static fn(TransactionAttemptConnection $h) => $h->exec('START TRANSACTION READ WRITE'));
+
+            self::assertSame($kind === 'thrown' ? $fault : null, $thrown, $kind);
+            self::assertSame([null, null], $holder->failureFacts(), $kind);
+            self::assertSame(1, $pdo->diagnosticReads, $kind);
+            [$later] = self::attempt($holder, static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+            self::assertInstanceOf(TransactionExecutionException::class, $later);
+            self::assertSame(['begin'], $pdo->trace, "$kind: nothing reaches the driver after the loss.");
+        }
+    }
+}

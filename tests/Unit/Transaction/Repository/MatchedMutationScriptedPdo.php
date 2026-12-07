@@ -104,6 +104,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** Throws from every errorInfo() read when set. Additive test seam. */
     public ?Throwable $errorInfoFault = null;
 
+    /** @var (\Closure(): void)|null Runs inside every diagnostic read, after it started and before it answers. */
+    public ?\Closure $onDiagnostic = null;
+
     /** @var array<string, string|null> Statement errorCode() answers by statement name. Additive test seam. */
     public array $errorCodeValues = [];
 
@@ -259,6 +262,9 @@ final class MatchedMutationScriptedPdo extends PDO
     public function errorInfo(): array
     {
         ++$this->diagnosticReads;
+        if ($this->onDiagnostic !== null) {
+            ($this->onDiagnostic)();
+        }
         if ($this->errorInfoFault !== null) {
             throw $this->errorInfoFault;
         }

@@ -78,13 +78,7 @@ final class TransactionAttemptConnection
             $this->beforeDispatch = null;
             $marker();
         }
-        try {
-            $result = $this->pdo->exec($sql);
-        } catch (Throwable $failure) {
-            $this->captureThrown(fn(): array => $this->pdo->errorInfo());
-
-            throw $failure;
-        }
+        $result = $this->driver(fn(): int|false => $this->pdo->exec($sql), fn(): array => $this->pdo->errorInfo());
         if ($result === false) {
             $this->capture(fn(): array => $this->pdo->errorInfo());
         }
@@ -102,39 +96,31 @@ final class TransactionAttemptConnection
     {
         $this->facts = [null, null];
         $this->guard();
-        $handle = $this->pdo;
-        try {
-            $statement = $this->pdo->query($sql);
-            if (! $statement instanceof PDOStatement) {
-                $this->capture(fn(): array => $this->pdo->errorInfo());
+        $statement = $this->driver(fn(): PDOStatement|false => $this->pdo->query($sql), fn(): array => $this->pdo->errorInfo());
+        if (! $statement instanceof PDOStatement) {
+            $this->capture(fn(): array => $this->pdo->errorInfo());
+
+            return null;
+        }
+        // Every later call is on the statement: its own handle is the emitting one.
+        $info = static fn(): array => $statement->errorInfo();
+        $this->guard();
+        $rows = $this->driver(fn(): array => $statement->fetchAll(PDO::FETCH_NUM), $info);
+        if ($this->gate !== null) {
+            // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
+            $this->guard();
+            $code = $this->driver(fn(): ?string => $statement->errorCode(), $info);
+            if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
+                $this->capture($info, is_string($code) ? $code : null);
 
                 return null;
             }
-            $handle = $statement;
-            $this->guard();
-            $rows = $statement->fetchAll(PDO::FETCH_NUM);
-            if ($this->gate !== null) {
-                // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
-                $this->guard();
-                $code = $statement->errorCode();
-                if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
-                    $this->capture(fn(): array => $statement->errorInfo());
+        }
+        $this->guard();
+        if (! $this->driver(fn(): bool => $statement->closeCursor(), $info)) {
+            $this->capture($info);
 
-                    return null;
-                }
-            }
-            $this->guard();
-            if (! $statement->closeCursor()) {
-                $this->capture(fn(): array => $statement->errorInfo());
-
-                return null;
-            }
-        } catch (Throwable $failure) {
-            if ($this->gate !== null && ! $failure instanceof TransactionExecutionException) {
-                $this->captureThrown(fn(): array => $handle->errorInfo());
-            }
-
-            throw $failure;
+            return null;
         }
 
         return array_values($rows);
@@ -160,28 +146,54 @@ final class TransactionAttemptConnection
     }
 
     /**
+     * One actual driver call. Without a gate it is exactly the call. A bound holder, when the call itself throws,
+     * captures fresh facts from the emitting handle; the decision rests on where the Throwable came from (this call),
+     * never on its type, and a guard refusal is raised outside this method so it reads nothing.
+     *
+     * @template T
+     * @param Closure(): T $call
+     * @param Closure(): array<mixed> $info The emitting handle's diagnostic read.
+     * @return T
+     */
+    private function driver(Closure $call, Closure $info): mixed
+    {
+        if ($this->gate === null) {
+            return $call();
+        }
+        try {
+            return $call();
+        } catch (Throwable $failure) {
+            $this->captureThrown($info);
+
+            throw $failure;
+        }
+    }
+
+    /**
      * Facts of a call that reported failure by return value. Without a gate the read is exactly as before; a bound
      * holder reads only while authority is current, and keeps the facts only if it still is when the read completed.
      *
      * @param Closure(): array<mixed> $read
+     * @param ?string $reportedState The SQLSTATE the driver reported by its own error code, which the facts must match.
      */
-    private function capture(Closure $read): void
+    private function capture(Closure $read, ?string $reportedState = null): void
     {
         if ($this->gate === null) {
             $this->store($read());
 
             return;
         }
-        $this->captureThrown($read);
+        $this->captureThrown($read, $reportedState);
     }
 
     /**
-     * Fresh same-handle facts right after a call threw. Best effort and gated: a secondary failure, a closed gate
-     * before the read or loss of authority while reading yields no facts and never replaces the first Throwable.
+     * Fresh same-handle facts of a failed call. Best effort and gated: a secondary failure, a closed gate before
+     * the read, loss of authority while reading or a status that contradicts the driver's own code yields no facts
+     * and never replaces the first Throwable.
      *
      * @param Closure(): array<mixed> $read
      */
-    private function captureThrown(Closure $read): void
+    private function captureThrown(Closure $read, ?string $reportedState = null): void
     {
         try {
             if ($this->gate !== null && ! ($this->gate)()) {
@@ -192,6 +204,9 @@ final class TransactionAttemptConnection
                 return;
             }
         } catch (Throwable) {
+            return;
+        }
+        if ($reportedState !== null && ($errorInfo[0] ?? null) !== $reportedState) {
             return;
         }
         $this->store($errorInfo);

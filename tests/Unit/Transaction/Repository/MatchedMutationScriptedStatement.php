@@ -87,6 +87,9 @@ final class MatchedMutationScriptedStatement extends PDOStatement
     public function errorInfo(): array
     {
         ++$this->pdo->diagnosticReads;
+        if ($this->pdo->onDiagnostic !== null) {
+            ($this->pdo->onDiagnostic)();
+        }
         if ($this->pdo->errorInfoFault !== null) {
             throw $this->pdo->errorInfoFault;
         }
