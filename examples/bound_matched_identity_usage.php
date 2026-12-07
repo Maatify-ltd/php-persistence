@@ -8,9 +8,13 @@ declare(strict_types=1);
  * The Host owns this disposable example connection, its SQL mode, its serialized use and its disposal; the library
  * never changes a setting. Owned only: a connection with an active transaction is refused, not joined.
  * Read the receipt before any later SQL. A failed or retired attempt grants no permission for outer cleanup or retry.
+ * After a failure, `$owner->failureOf($attempt, $first)` returns evidence about that exact first Throwable: where it
+ * occurred and, for the intended UPDATE, whether a duplicate key was verified. It is evidence, never authority: this
+ * example only classifies and conservatively rethrows anything it cannot verify. It performs no domain conversion.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 
@@ -30,9 +34,9 @@ $created = false;
 $failure = null;
 $receipt = null;
 try {
-    php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT PRIMARY KEY,v TINYINT NOT NULL) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
+    php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
     $created = true;
-    php_persistence_example_assert($observer->exec("INSERT INTO $table VALUES(1,7),(2,7)") !== false, 'Fixture INSERT must be acknowledged');
+    php_persistence_example_assert($observer->exec("INSERT INTO $table VALUES(1,7,10),(2,7,20)") !== false, 'Fixture INSERT must be acknowledged');
     $scalar = static function (PDO $connection, string $sql): string {
         $statement = php_persistence_example_require_statement($connection->query($sql), 'Fixture query failed');
         $value = php_persistence_example_to_string($statement->fetchColumn());
@@ -43,10 +47,11 @@ try {
 
     // Compose once: the owner registers this exact PDO (memory only, no SQL, no setting change) and the plan is reusable.
     $owner = Owner::strictIdentity($pdo);
-    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v']);
+    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
 
     // Per operation: a fresh attempt. Even when it throws, read its receipt before considering any other SQL.
     foreach ([[1, 8, true], [999, 9, false]] as [$id, $value, $expected]) {
+        $receipt = null; // Never let an earlier operation's receipt stand for this one.
         $attempt = $owner->newAttempt();
         $first = null;
         $matched = false;
@@ -66,9 +71,38 @@ try {
         php_persistence_example_assert($matched === $expected, 'The matched result must follow the identity');
         php_persistence_example_assert(!$owner->isStopped(), 'A confirmed idle handback leaves the owner usable');
     }
+    // A duplicate key: catch the first Throwable, read its evidence, and rethrow anything that is not verified.
+    // Verified here means exactly: the intended UPDATE execute failed with SQLSTATE 23000 and driver code 1062.
+    $receipt = null; // Bound to this operation immediately: no earlier receipt may clear the cleanup below.
+    $duplicate = $owner->newAttempt();
+    $first = null;
+    try {
+        $duplicate->runByIdentity($pdo, $plan, 1, ['u' => 20]);
+    } catch (Throwable $caught) {
+        $first = $caught;
+    }
+    // Read this attempt's receipt on every return or throw, before any classification.
+    $receipt = $duplicate->settlement();
+    if ($first === null) {
+        throw new RuntimeException('The unique key must reject the UPDATE');
+    }
+    $evidence = $owner->failureOf($duplicate, $first);
+    if (
+        $receipt?->disposition !== Disposition::IdleConfirmed
+        || $evidence === null
+        || !$evidence->verifiedTargetExecuteDuplicate
+        || $evidence->site !== Site::TargetUpdateExecute
+    ) {
+        // Conservative: an unsettled end, an unproven origin, another site or another code is not interpreted, and a
+        // verified flag is never proof that the connection is usable. The Host decides what to do.
+        throw $first;
+    }
+    // The original Throwable stays raw driver text for the Host to review; the evidence view carries no message.
+    php_persistence_example_assert(!$owner->isStopped(), 'The rolled back duplicate leaves the owner usable');
+    php_persistence_example_assert($scalar($observer, "SELECT u FROM $table WHERE id=1") === '10', 'The rejected UPDATE changed nothing');
     php_persistence_example_assert($scalar($observer, "SELECT v FROM $table WHERE id=1") === '8', 'The observer sees the durable write');
     php_persistence_example_assert($scalar($observer, "SELECT COUNT(*) FROM $table WHERE id=999") === '0', 'The missing identity stays absent');
-    echo "Bound identity: owner configured once, a fresh attempt per operation, confirmed idle handback, no settings changed by the library.\n";
+    echo "Bound identity: owner configured once, a fresh attempt per operation, confirmed idle handback, verified duplicate evidence, no settings changed by the library.\n";
 } catch (Throwable $caught) {
     $failure = $caught;
     throw $caught;

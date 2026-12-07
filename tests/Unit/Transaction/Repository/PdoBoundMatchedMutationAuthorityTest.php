@@ -584,6 +584,33 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         self::assertPackageRefusal(self::refusal(fn() => Claim::acquireLease($pdo, self::registrationOf($owner))), InvalidTransactionConfigurationException::class);
     }
 
+    public function testAHandoffOnlyFailureCarriesLibraryEvidenceWithTheSameCommittedFacts(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $lease = Claim::acquireLease($pdo, self::registrationOf($owner));
+        Claim::stopAuthority($pdo);
+
+        $failure = self::refusal(static fn() => self::handOff($attempt, $owner, $pdo, $lease, null));
+
+        $record = self::terminal($attempt);
+        $evidence = $record->evidence;
+        self::assertNotNull($evidence);
+        self::assertSame(\Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum::LibraryDetected, $evidence->source);
+        self::assertSame(\Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum::TerminalHandoff, $evidence->site);
+        self::assertNull($evidence->sqlState);
+        self::assertNull($evidence->driverCode);
+        self::assertNull($evidence->preCallErrorMode);
+        self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
+        self::assertSame($record->settlement, $evidence->settlement, 'The same final receipt object.');
+        self::assertSame(Effect::Committed, $evidence->settlement->operationOutcome, 'The acknowledged COMMIT facts stay.');
+        self::assertSame(Transaction::Committed, $evidence->settlement->transactionOutcome);
+        self::assertSame(Disposition::DiscardRequired, $evidence->settlement->disposition);
+        self::assertSame($evidence, $owner->failureOf($attempt, $failure), 'Only the exact handoff Throwable reads it.');
+        self::assertNull($owner->failureOf($attempt, new \RuntimeException('another')));
+    }
+
     public function testCurrentHolderFinalizingUnderAnExistingStopKeepsTheExactFirstThrowable(): void
     {
         $pdo = self::pdo();
@@ -656,11 +683,12 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         return $methods;
     }
 
-    public function testPublicShapeIsExactlyTheApprovedU1Subset(): void
+    public function testPublicShapeIsExactlyTheApprovedBoundSurface(): void
     {
         self::assertSame([
             '__serialize' => '(): array',
             '__unserialize' => '(array $data): void',
+            'failureOf' => '(Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt $attempt, Throwable $failure): ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO',
             'guardedNonStrictIdentity' => 'static (PDO $pdo): Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner',
             'isStopped' => '(): bool',
             'newAttempt' => '(): Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt',

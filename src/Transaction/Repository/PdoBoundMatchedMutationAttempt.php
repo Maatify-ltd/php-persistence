@@ -7,6 +7,8 @@ namespace Maatify\PhpPersistence\Transaction\Repository;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
 use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum;
@@ -118,23 +120,34 @@ final class PdoBoundMatchedMutationAttempt
         $knownRefusal = false;
         $retire = false;
         $first = null;
+        // One recorder per operation, owned by this attempt: it names where the first Throwable occurred.
+        $recorder = new MatchedMutationFailureRecorder();
         try {
             if ($registration->connection() !== $pdo) {
-                throw new InvalidTransactionConfigurationException('The connection is not the owner\'s connection.');
+                throw self::detected($recorder, new InvalidTransactionConfigurationException('The connection is not the owner\'s connection.'), Site::AdmissionAuthority);
             }
             if ($ownership === MatchedMutationOwnershipEnum::JoinHost) {
-                throw new InvalidTransactionConfigurationException('A bound matched mutation attempt runs Owned only.');
+                throw self::detected($recorder, new InvalidTransactionConfigurationException('A bound matched mutation attempt runs Owned only.'), Site::AdmissionValidation);
             }
-            $values = $plan->normalizeIdentity($identity);
-            $assigned = $plan->validateAssignments($assignments);
-            $lease = TransactionConnectionClaim::acquireLease($pdo, $registration);
+            try {
+                $values = $plan->normalizeIdentity($identity);
+                $assigned = $plan->validateAssignments($assignments);
+            } catch (InvalidTransactionConfigurationException $invalid) {
+                // The plan validators run no Host code: their own exception type is a library detection.
+                throw self::detected($recorder, $invalid, Site::AdmissionValidation);
+            }
+            try {
+                $lease = TransactionConnectionClaim::acquireLease($pdo, $registration);
+            } catch (InvalidTransactionConfigurationException $refused) {
+                throw self::detected($recorder, $refused, Site::AdmissionAuthority);
+            }
             $gate = static fn(): bool => TransactionConnectionClaim::isLeaseCurrent($pdo, $lease);
-            if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate)) {
+            if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate, $recorder)) {
                 $knownRefusal = true;
 
-                throw new InvalidTransactionConfigurationException('An eligible non-persistent pdo_mysql connection with the default statement class is required.');
+                throw self::detected($recorder, new InvalidTransactionConfigurationException('An eligible non-persistent pdo_mysql connection with the default statement class is required.'), Site::AdmissionEligibility);
             }
-            $execution = new MatchedMutationExecution($pdo, $gate);
+            $execution = new MatchedMutationExecution($pdo, $gate, $recorder);
             $matched = $execution->runTarget(
                 MatchedMutationTarget::identity($plan, $values),
                 $assigned,
@@ -144,7 +157,7 @@ final class PdoBoundMatchedMutationAttempt
             if ($execution->settlement()?->disposition !== Disposition::IdleConfirmed) {
                 $retire = true;
 
-                throw new TransactionExecutionException('The bound matched mutation did not end with a confirmed idle connection.');
+                throw self::detected($recorder, new TransactionExecutionException('The bound matched mutation did not end with a confirmed idle connection.'), Site::TerminalHandoff);
             }
 
             return $matched;
@@ -162,8 +175,22 @@ final class PdoBoundMatchedMutationAttempt
                     null,
                     null,
                 );
-            $this->handOff($registration, $pdo, $lease, $retire, $settlement, $first);
+            $this->handOff($registration, $pdo, $lease, $retire, $settlement, $first, $recorder);
         }
+    }
+
+    /**
+     * Records a Throwable the library itself created at this actual check and returns it for the throw.
+     *
+     * @template T of Throwable
+     * @param T $failure
+     * @return T
+     */
+    private static function detected(MatchedMutationFailureRecorder $recorder, Throwable $failure, Site $site): Throwable
+    {
+        $recorder->record($failure, Source::LibraryDetected, $site);
+
+        return $failure;
     }
 
     /**
@@ -184,7 +211,9 @@ final class PdoBoundMatchedMutationAttempt
         bool $retire,
         MatchedMutationSettlementDTO $settlement,
         ?Throwable $first,
+        ?MatchedMutationFailureRecorder $recorder = null,
     ): void {
+        $recorder ??= new MatchedMutationFailureRecorder();
         $handedOff = true;
         if ($lease !== null) {
             // A stop recorded before finalization (also by another registration's loss) is read first: the holder
@@ -209,9 +238,10 @@ final class PdoBoundMatchedMutationAttempt
         }
         // The package's own failure for a missing handoff after a normal engine result is created once, so the
         // terminal record and the thrown object are the same exact Throwable. A first Throwable is never replaced.
-        $failure = $first ?? ($handedOff ? null : new TransactionExecutionException('The bound matched mutation could not hand its authority back and the connection is stopped.'));
+        $failure = $first ?? ($handedOff ? null : self::detected($recorder, new TransactionExecutionException('The bound matched mutation could not hand its authority back and the connection is stopped.'), Site::TerminalHandoff));
         // Published once, finally, in this same memory-only finalization, before the result returns or the failure escapes.
-        $this->terminal = new MatchedMutationTerminalRecord($settlement, $failure);
+        // The evidence view is built here, in memory, from the exact first Throwable and the same final receipt.
+        $this->terminal = new MatchedMutationTerminalRecord($settlement, $failure, $failure === null ? null : $recorder->evidenceFor($failure, $settlement));
         if ($first === null && $failure !== null) {
             throw $failure;
         }

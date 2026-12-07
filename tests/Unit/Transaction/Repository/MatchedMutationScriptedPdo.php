@@ -80,6 +80,44 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var array{string, int, string|null}|null */
     public ?array $thrownDiagnostic = null;
 
+    /** @var array<int, Throwable> Attribute reads that throw, by PDO attribute constant. Additive test seam. */
+    public array $attributeFaults = [];
+
+    /** @var list<int> Every attribute read, in order. Additive test seam. */
+    public array $attributeLog = [];
+
+    /** @var array{string, int, string|null} What a failed workload statement reports through errorInfo (default: duplicate key). */
+    public array $failedStatementDiagnostic = ['23000', 1062, 'statement diagnostic must not leak'];
+
+    /** @var array<string, Throwable> Statement errorCode() calls that throw, by statement name. Additive test seam. */
+    public array $errorCodeFaults = [];
+
+    /** @var array{string, int|null, string|null}|null Diagnostic reported by the connection handle only. Additive test seam. */
+    public ?array $pdoErrorInfo = null;
+
+    /** @var array{string, int|null, string|null}|null Diagnostic reported by every statement handle only. Additive test seam. */
+    public ?array $statementErrorInfo = null;
+
+    /** @var array<string, array{string, int|null, string|null}> Diagnostic reported by the statement of this name only. Additive test seam. */
+    public array $statementErrorInfoByName = [];
+
+    /** Throws from every errorInfo() read when set. Additive test seam. */
+    public ?Throwable $errorInfoFault = null;
+
+    /** @var array<string, string|null> Statement errorCode() answers by statement name. Additive test seam. */
+    public array $errorCodeValues = [];
+
+    /** Throws from rowCount() when set. Additive test seam. */
+    public ?Throwable $rowCountFault = null;
+
+    /** Throws from inTransaction() on the given 1-based hint occurrence. Additive test seam. */
+    public ?Throwable $hintFault = null;
+    public int $hintFaultAt = 0;
+
+    /** @var (callable(string): void)|null Runs when an event is reached, before its fault is applied. Additive test seam. */
+    public $onEvent = null;
+
+    private int $hints = 0;
     private bool $failed = false;
     private ?string $latestControl = null;
 
@@ -92,6 +130,10 @@ final class MatchedMutationScriptedPdo extends PDO
     public function getAttribute(int $attribute): array|bool|int|string
     {
         ++$this->attributeReads;
+        $this->attributeLog[] = $attribute;
+        if (isset($this->attributeFaults[$attribute])) {
+            throw $this->attributeFaults[$attribute];
+        }
 
         return match ($attribute) {
             PDO::ATTR_DRIVER_NAME => 'mysql',
@@ -107,6 +149,9 @@ final class MatchedMutationScriptedPdo extends PDO
     public function inTransaction(): bool
     {
         $this->trace[] = 'hint';
+        if ($this->hintFault !== null && ++$this->hints === $this->hintFaultAt) {
+            throw $this->hintFault;
+        }
 
         return $this->active;
     }
@@ -212,8 +257,11 @@ final class MatchedMutationScriptedPdo extends PDO
     public function errorInfo(): array
     {
         ++$this->diagnosticReads;
+        if ($this->errorInfoFault !== null) {
+            throw $this->errorInfoFault;
+        }
 
-        return $this->thrownDiagnostic ?? ($this->failed ? $this->diagnostic : ['00000', null, null]);
+        return $this->pdoErrorInfo ?? $this->thrownDiagnostic ?? ($this->failed ? $this->diagnostic : ['00000', null, null]);
     }
 
     public function errorCode(): string
@@ -229,6 +277,9 @@ final class MatchedMutationScriptedPdo extends PDO
         $this->thrownDiagnostic = null;
         $occurrence = $this->occurrences[$name] = ($this->occurrences[$name] ?? 0) + 1;
         $event = "$name:$occurrence";
+        if ($this->onEvent !== null) {
+            ($this->onEvent)($event);
+        }
         if (in_array($event, $this->hostLossAt, true)) {
             $this->active = false;
         }
