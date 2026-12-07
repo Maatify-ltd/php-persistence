@@ -17,6 +17,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Owne
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException as Failure;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Bound;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
@@ -38,6 +39,8 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
     private string $table;
     /** @var list<PDO> */
     private array $owned = [];
+    /** @var list<string> Server sessions of the fixture's connections that are not yet proven ended. */
+    private array $sessions = [];
 
     protected function setUp(): void
     {
@@ -49,15 +52,50 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
 
     protected function tearDown(): void
     {
+        while ($this->owned !== []) {
+            $last = array_pop($this->owned);
+            unset($last);
+        }
         try {
-            while ($this->owned !== []) {
-                $last = array_pop($this->owned);
-                unset($last);
+            $unsettled = array_values(array_filter($this->sessions, fn(string $id): bool => !$this->waitForSessionEnd($id)));
+            if ($unsettled === []) {
+                $this->observer->exec('DROP TABLE `' . $this->table . '`');
+            } else {
+                // A session whose end is not proven may still hold locks: send no DDL and leave the table to the disposable database.
+                fwrite(STDERR, "Fixture {$this->table} left for the disposable cleanup: a session is not proven ended.\n");
             }
-            $this->observer->exec('DROP TABLE `' . $this->table . '`');
+        } catch (Throwable $cleanupFailure) {
+            // A secondary cleanup failure is reported, never allowed to hide the test's own failure or to skip the parent cleanup.
+            fwrite(STDERR, "Fixture {$this->table} cleanup failed and is left for the disposable cleanup: " . $cleanupFailure::class . "\n");
         } finally {
             parent::tearDown();
         }
+    }
+
+    /**
+     * Whether the observer positively read that the server ended the session. A failed observer read is no proof and
+     * answers false without an exception. The wait is bounded by a number of polls; no absolute duration is claimed.
+     */
+    private function waitForSessionEnd(string $sessionId): bool
+    {
+        for ($attempt = 0; $attempt < 30; ++$attempt) {
+            gc_collect_cycles();
+            try {
+                $statement = $this->observer->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $sessionId);
+                $count = $statement === false ? null : $statement->fetchColumn();
+            } catch (Throwable) {
+                return false;
+            }
+            if ($count === false || $count === null) {
+                return false;
+            }
+            if ((string) $count === '0') {
+                return true;
+            }
+            usleep(100_000);
+        }
+
+        return false;
     }
 
     /** @param class-string<PDO> $class */
@@ -67,6 +105,7 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
         $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_USE_BUFFERED_QUERY => true, Mysql::ATTR_MULTI_STATEMENTS => false]);
         $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
         $this->owned[] = $pdo;
+        $this->sessions[] = $this->scalar($pdo, 'SELECT CONNECTION_ID()'); // Read under the Host's own authority, before any attempt exists.
 
         return $pdo;
     }
@@ -198,6 +237,53 @@ final class PdoBoundMatchedMutationFailureEvidenceIntegrationTest extends Integr
         self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
         self::assertNull($evidence->sqlState);
         self::assertNull($evidence->driverCode);
+        $this->assertRolledBackAndReusable($owner, $pdo, $attempt, $evidence);
+    }
+
+    public function testOnlyTheExactHandlerThrowableIsAttributedAndOnlyAfterHandoff(): void
+    {
+        $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        $during = 'not read';
+        $thrown = null;
+        set_error_handler(static function (int $severity, string $message, string $file, int $line) use (&$thrown, &$during, $owner, $attempt): never {
+            $thrown = new ErrorException($message, 0, $severity, $file, $line);
+            $during = $owner->failureOf($attempt, $thrown); // Reentrant read from inside the run, before any handoff.
+
+            throw $thrown;
+        });
+        try {
+            $attempt->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+            self::fail('A failure was expected.');
+        } catch (Throwable $first) {
+            // Handled below, after the handler is restored.
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertNull($during, 'Nothing is published while the operation is still running.');
+        self::assertSame($thrown, $first);
+        $evidence = $owner->failureOf($attempt, $first);
+        self::assertNotNull($evidence);
+        self::assertSame(Source::ExternalCallThrew, $evidence->source);
+        self::assertSame(Site::TargetUpdateExecute, $evidence->site);
+        self::assertFalse($evidence->verifiedTargetExecuteDuplicate);
+
+        // An external Throwable of the same package type, message and position is another object and is never attributed.
+        self::assertInstanceOf(ErrorException::class, $first);
+        $twin = new ErrorException($first->getMessage(), 0, $first->getSeverity(), $first->getFile(), $first->getLine());
+        self::assertNull($owner->failureOf($attempt, $twin));
+
+        // A repeated call is refused with the lifecycle refusal, which is never attributed to the first failure.
+        try {
+            $attempt->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+            self::fail('A repeated call must be refused.');
+        } catch (TransactionLifecycleException $repeat) {
+            self::assertNull($owner->failureOf($attempt, $repeat));
+        }
+        self::assertSame($evidence, $owner->failureOf($attempt, $first), 'The first record is unchanged by the refusal.');
+        self::assertSame($attempt->settlement(), $evidence->settlement);
         $this->assertRolledBackAndReusable($owner, $pdo, $attempt, $evidence);
     }
 

@@ -182,17 +182,33 @@ final class PdoBoundMatchedMutationFailureEvidenceTest extends TestCase
 
     public function testTheRecordIsHistoricalAndNeedsNoConnectionNoIoAndNoLiveAuthority(): void
     {
-        $pdo = self::pdo();
-        $owner = Owner::strictIdentity($pdo);
-        $attempt = $owner->newAttempt();
-        $first = self::failure(fn() => $attempt->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
-        unset($pdo);
-        gc_collect_cycles();
+        if (function_exists('xdebug_info') && in_array('develop', (array) xdebug_info('mode'), true)) {
+            // Xdebug's develop mode collects call arguments into every Throwable trace, which keeps the PDO alive.
+            // That is the known debugger boundary of this proof; run with XDEBUG_MODE=off (CI has no debugger).
+            self::markTestSkipped('The Xdebug develop mode retains the connection through the Throwable trace.');
+        }
+        $previous = ini_set('zend.exception_ignore_args', '1');
+        try {
+            [$owner, $attempt, $first, $weakPdo] = (static function (): array {
+                $pdo = self::pdo();
+                $owner = Owner::strictIdentity($pdo);
+                $attempt = $owner->newAttempt();
+                $first = self::failure(fn() => $attempt->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
 
-        // The constructor-less PDO raises an Error on any use, so this read performed no I/O. The connection may be gone.
-        $evidence = $owner->failureOf($attempt, $first);
-        self::assertNotNull($evidence);
-        self::assertSame($evidence, $owner->failureOf($attempt, $first), 'Reading again is repeatable.');
+                return [$owner, $attempt, $first, WeakReference::create($pdo)];
+            })();
+            gc_collect_cycles();
+
+            // The owner, the attempt and the first Throwable stay held; only the connection object is gone.
+            self::assertNull($weakPdo->get(), 'The PDO object was actually collected.');
+            // The constructor-less PDO raised an Error on any use, so this read performs no I/O and has no PDO to use.
+            $evidence = $owner->failureOf($attempt, $first);
+            self::assertNotNull($evidence);
+            self::assertSame($evidence, $owner->failureOf($attempt, $first), 'Reading again is repeatable.');
+            self::assertSame($attempt->settlement(), $evidence->settlement, 'The same exact receipt is still read.');
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '0' : $previous);
+        }
     }
 
     public function testAnOwnerFailureAfterTheConnectionWasCollectedStillReadsItsOwnHistory(): void
@@ -222,18 +238,16 @@ final class PdoBoundMatchedMutationFailureEvidenceTest extends TestCase
         self::assertTrue($class->isFinal());
         self::assertTrue($class->isReadOnly());
         self::assertFalse($class->implementsInterface(JsonSerializable::class), 'No new serialization contract.');
-        self::assertSame(
-            [
-                'source' => Source::class,
-                'site' => '?' . Site::class,
-                'preCallErrorMode' => '?int',
-                'sqlState' => '?string',
-                'driverCode' => '?int',
-                'verifiedTargetExecuteDuplicate' => 'bool',
-                'settlement' => MatchedMutationSettlementDTO::class,
-            ],
-            self::fields($class),
-        );
+        $expected = [
+            'source' => Source::class,
+            'site' => '?' . Site::class,
+            'preCallErrorMode' => '?int',
+            'sqlState' => '?string',
+            'driverCode' => '?int',
+            'verifiedTargetExecuteDuplicate' => 'bool',
+            'settlement' => MatchedMutationSettlementDTO::class,
+        ];
+        self::assertSame($expected, self::fields($class));
         $constructor = $class->getConstructor();
         self::assertNotNull($constructor);
         self::assertSame(['source', 'site', 'preCallErrorMode', 'sqlState', 'driverCode', 'verifiedTargetExecuteDuplicate', 'settlement'], array_map(static fn($p): string => $p->getName(), $constructor->getParameters()));
@@ -263,14 +277,44 @@ final class PdoBoundMatchedMutationFailureEvidenceTest extends TestCase
     {
         self::assertSame(['LIBRARY_DETECTED', 'DRIVER_RETURNED_FAILURE', 'EXTERNAL_CALL_THREW', 'UNATTRIBUTED'], array_map(static fn(Source $s): string => $s->value, Source::cases()));
         $names = array_map(static fn(Site $s): string => $s->name, Site::cases());
-        self::assertSame([
-            'AdmissionValidation', 'AdmissionAuthority', 'AdmissionDriverAttribute', 'AdmissionEligibility', 'AuthorityGate',
-            'SessionProbeQuery', 'SessionProbeFetch', 'SessionProbeErrorCode', 'SessionProbeCursorRelease', 'SessionProbeValidation', 'SessionProbeAttribute', 'SessionProbeActivity',
-            'TargetReadPrepare', 'TargetReadBind', 'TargetReadExecute', 'TargetReadFetch', 'TargetReadErrorCode', 'TargetReadAttribute', 'TargetReadCursorRelease', 'TargetReadValidation',
-            'TargetUpdatePrepare', 'TargetUpdateBind', 'TargetUpdateErrorMode', 'TargetUpdateExecute', 'TargetUpdateRowCount', 'TargetUpdateCursorRelease',
-            'DiagnosticPrepare', 'DiagnosticExecute', 'DiagnosticFetch', 'DiagnosticErrorCode', 'DiagnosticCursorRelease', 'DiagnosticValidation',
-            'TransactionControl', 'Confirmation', 'TerminalHandoff',
-        ], $names);
+        $expectedNames = [
+            'AdmissionValidation',
+            'AdmissionAuthority',
+            'AdmissionDriverAttribute',
+            'AdmissionEligibility',
+            'AuthorityGate',
+            'SessionProbeQuery',
+            'SessionProbeFetch',
+            'SessionProbeErrorCode',
+            'SessionProbeCursorRelease',
+            'SessionProbeValidation',
+            'SessionProbeAttribute',
+            'SessionProbeActivity',
+            'TargetReadPrepare',
+            'TargetReadBind',
+            'TargetReadExecute',
+            'TargetReadFetch',
+            'TargetReadErrorCode',
+            'TargetReadAttribute',
+            'TargetReadCursorRelease',
+            'TargetReadValidation',
+            'TargetUpdatePrepare',
+            'TargetUpdateBind',
+            'TargetUpdateErrorMode',
+            'TargetUpdateExecute',
+            'TargetUpdateRowCount',
+            'TargetUpdateCursorRelease',
+            'DiagnosticPrepare',
+            'DiagnosticExecute',
+            'DiagnosticFetch',
+            'DiagnosticErrorCode',
+            'DiagnosticCursorRelease',
+            'DiagnosticValidation',
+            'TransactionControl',
+            'Confirmation',
+            'TerminalHandoff',
+        ];
+        self::assertSame($expectedNames, $names);
         foreach (Site::cases() as $case) {
             self::assertSame(strtoupper((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $case->name)), $case->value, 'The value is the UPPER_SNAKE_CASE of the case.');
         }

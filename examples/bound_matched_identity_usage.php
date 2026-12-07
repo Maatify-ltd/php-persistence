@@ -51,6 +51,7 @@ try {
 
     // Per operation: a fresh attempt. Even when it throws, read its receipt before considering any other SQL.
     foreach ([[1, 8, true], [999, 9, false]] as [$id, $value, $expected]) {
+        $receipt = null; // Never let an earlier operation's receipt stand for this one.
         $attempt = $owner->newAttempt();
         $first = null;
         $matched = false;
@@ -72,23 +73,32 @@ try {
     }
     // A duplicate key: catch the first Throwable, read its evidence, and rethrow anything that is not verified.
     // Verified here means exactly: the intended UPDATE execute failed with SQLSTATE 23000 and driver code 1062.
+    $receipt = null; // Bound to this operation immediately: no earlier receipt may clear the cleanup below.
     $duplicate = $owner->newAttempt();
-    $verifiedDuplicate = false;
+    $first = null;
     try {
         $duplicate->runByIdentity($pdo, $plan, 1, ['u' => 20]);
-        php_persistence_example_assert(false, 'The unique key must reject the UPDATE');
-    } catch (Throwable $first) {
-        $evidence = $owner->failureOf($duplicate, $first);
-        if ($evidence === null || !$evidence->verifiedTargetExecuteDuplicate || $evidence->site !== Site::TargetUpdateExecute) {
-            // Conservative: unproven origin, another site or another code is not interpreted. The Host decides what to do.
-            throw $first;
-        }
-        // The original Throwable stays raw driver text for the Host to review; the evidence view carries no message.
-        $verifiedDuplicate = true;
-        $receipt = $evidence->settlement;
+    } catch (Throwable $caught) {
+        $first = $caught;
     }
-    php_persistence_example_assert($verifiedDuplicate, 'A real duplicate key is verified at the intended UPDATE execute');
-    php_persistence_example_assert($receipt?->disposition === Disposition::IdleConfirmed && !$owner->isStopped(), 'The rolled back duplicate leaves a confirmed idle connection');
+    // Read this attempt's receipt on every return or throw, before any classification.
+    $receipt = $duplicate->settlement();
+    if ($first === null) {
+        throw new RuntimeException('The unique key must reject the UPDATE');
+    }
+    $evidence = $owner->failureOf($duplicate, $first);
+    if (
+        $receipt?->disposition !== Disposition::IdleConfirmed
+        || $evidence === null
+        || !$evidence->verifiedTargetExecuteDuplicate
+        || $evidence->site !== Site::TargetUpdateExecute
+    ) {
+        // Conservative: an unsettled end, an unproven origin, another site or another code is not interpreted, and a
+        // verified flag is never proof that the connection is usable. The Host decides what to do.
+        throw $first;
+    }
+    // The original Throwable stays raw driver text for the Host to review; the evidence view carries no message.
+    php_persistence_example_assert(!$owner->isStopped(), 'The rolled back duplicate leaves the owner usable');
     php_persistence_example_assert($scalar($observer, "SELECT u FROM $table WHERE id=1") === '10', 'The rejected UPDATE changed nothing');
     php_persistence_example_assert($scalar($observer, "SELECT v FROM $table WHERE id=1") === '8', 'The observer sees the durable write');
     php_persistence_example_assert($scalar($observer, "SELECT COUNT(*) FROM $table WHERE id=999") === '0', 'The missing identity stays absent');
