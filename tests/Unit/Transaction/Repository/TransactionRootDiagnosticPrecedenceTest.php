@@ -6,7 +6,11 @@ namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
 
 use LogicException;
 use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptCleanupStatusEnum as Cleanup;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum as HostAction;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOperationOutcomeEnum as Operation;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum as Ownership;
 use PDO;
 use PDOException;
 use PHPUnit\Framework\TestCase;
@@ -33,7 +37,7 @@ final class TransactionRootDiagnosticPrecedenceTest extends TestCase
      *
      * @return array{?Throwable, TransactionAttemptSettlementDTO}
      */
-    private static function root(MatchedMutationScriptedPdo $pdo, callable $work, ?\Closure $gate = null): array
+    private static function root(MatchedMutationScriptedPdo $pdo, callable $work, ?\Closure $gate = null, ?\Closure $enter = null): array
     {
         $open = true;
         $gate ??= static function () use (&$open): bool {
@@ -41,7 +45,7 @@ final class TransactionRootDiagnosticPrecedenceTest extends TestCase
         };
         $seam = new MatchedMutationRootSeam(
             static fn(): string => '14',
-            static fn(): bool => true,
+            $enter ?? static fn(): bool => true,
             static function (): void {},
             $gate,
             static fn(): ?Throwable => null,
@@ -283,5 +287,58 @@ final class TransactionRootDiagnosticPrecedenceTest extends TestCase
         $thrown = new RuntimeException('thrown');
         $unproven->record($thrown, Source::ExternalCallThrew, Site::SessionProbeQuery, null, 'HY000', null);
         self::assertSame([null, null], $unproven->factsOf($thrown), 'A state without its code is no proof.');
+    }
+
+    public function testACallbackIsMarkedStartedOnlyAfterItsPhaseWasEnteredAndRunsExactlyOnce(): void
+    {
+        $calls = 0;
+        $pdo = self::pdo();
+        [$thrown, $receipt] = self::root($pdo, static function () use (&$calls): string {
+            ++$calls;
+
+            return 'payload';
+        });
+
+        self::assertNull($thrown);
+        self::assertSame(1, $calls);
+        self::assertSame(Outcome::Committed, $receipt->transactionOutcome);
+        self::assertNull($receipt->failureStage);
+    }
+
+    public function testARefusedCallbackPhaseEntryNeverRunsTheWorkAndStaysNotRunWithNoDriverCallAfterIt(): void
+    {
+        $open = true;
+        $calls = 0;
+        $pdo = self::pdo();
+        $traceAtRefusal = null;
+        $readsAtRefusal = null;
+        [$thrown, $receipt] = self::root(
+            $pdo,
+            static function () use (&$calls): void {
+                ++$calls;
+            },
+            static function () use (&$open): bool {
+                return $open;
+            },
+            static function () use (&$open, $pdo, &$traceAtRefusal, &$readsAtRefusal): bool {
+                $open = false; // The authority is really gone when the phase entry is refused.
+                $traceAtRefusal = $pdo->trace;
+                $readsAtRefusal = $pdo->diagnosticReads;
+
+                return false;
+            },
+        );
+
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException::class, $thrown);
+        self::assertSame(0, $calls, 'The work never ran.');
+        self::assertSame(Operation::NotRun, $receipt->operationOutcome, 'No callback was dispatched.');
+        self::assertSame(Stage::Callback, $receipt->failureStage);
+        self::assertSame(Ownership::Owned, $receipt->ownership);
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'START was acknowledged and no end was.');
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertSame(Cleanup::Unconfirmed, $receipt->cleanupStatus);
+        self::assertNotNull($traceAtRefusal);
+        self::assertSame($traceAtRefusal, $pdo->trace, 'No probe, control, rollback or diagnostic followed the refusal.');
+        self::assertSame($readsAtRefusal, $pdo->diagnosticReads, 'No diagnostic read followed the refusal.');
     }
 }

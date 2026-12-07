@@ -366,14 +366,17 @@ final class TransactionAttemptExecution
     private function invoke(TransactionAttemptConnection $connection, callable $callback, bool $decision, TransactionAttemptEvidence $evidence, Closure $cleanup, ?MatchedMutationRootSeam $seam = null): array
     {
         $evidence->enter(Stage::Callback);
-        $evidence->callbackStarted();
         try {
             if ($seam === null) {
+                $evidence->callbackStarted();
                 $result = $callback();
             } else {
                 if (! ($seam->enterCallback)()) {
+                    // The callback never ran: the operation stays NotRun.
                     throw new TransactionExecutionException('The bound transaction callback phase could not begin.');
                 }
+                // Marked only once the phase was entered, immediately before the actual invocation.
+                $evidence->callbackStarted();
                 try {
                     $result = $callback();
                 } finally {
