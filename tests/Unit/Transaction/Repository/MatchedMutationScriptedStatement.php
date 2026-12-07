@@ -54,6 +54,8 @@ final class MatchedMutationScriptedStatement extends PDOStatement
 
     public function rowCount(): int
     {
+        ++$this->pdo->rowCountReads;
+
         return $this->count;
     }
 
@@ -67,12 +69,18 @@ final class MatchedMutationScriptedStatement extends PDOStatement
     /** @return array{string, int|null, string|null} */
     public function errorInfo(): array
     {
+        ++$this->pdo->diagnosticReads;
+
         return $this->pdo->thrownDiagnostic
             ?? ($this->failed ? ['23000', 1062, 'statement diagnostic must not leak'] : ['00000', null, null]);
     }
 
     public function errorCode(): string
     {
+        if ($this->name === 'read') {
+            ++$this->pdo->readErrorCodeChecks;
+        }
+
         return $this->errorInfo()[0];
     }
 }

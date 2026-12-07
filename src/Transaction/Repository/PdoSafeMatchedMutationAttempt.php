@@ -17,7 +17,6 @@ use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfiguration
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use PDO;
-use PDOStatement;
 use Pdo\Mysql;
 use SensitiveParameter;
 use Throwable;
@@ -278,10 +277,7 @@ final class PdoSafeMatchedMutationAttempt
      */
     private static function requireEligibleDriver(#[SensitiveParameter] PDO $pdo, bool $legacy = true): void
     {
-        if (($pdo::class !== PDO::class && $pdo::class !== Mysql::class)
-            || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
-            || $pdo->getAttribute(PDO::ATTR_PERSISTENT)
-            || $pdo->getAttribute(PDO::ATTR_STATEMENT_CLASS) !== [PDOStatement::class]
+        if (! MatchedMutationDriver::eligibleForIdentity($pdo)
             || ($legacy && ($pdo->getAttribute(PDO::ATTR_EMULATE_PREPARES) || !$pdo->getAttribute(Mysql::ATTR_USE_BUFFERED_QUERY)))
         ) {
             throw new InvalidTransactionConfigurationException($legacy

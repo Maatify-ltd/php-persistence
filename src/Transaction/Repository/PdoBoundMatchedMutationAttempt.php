@@ -1,0 +1,252 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Transaction\Repository;
+
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
+use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
+use PDO;
+use SensitiveParameter;
+use Throwable;
+
+/**
+ * One fresh, one-shot matched identity mutation bound to its {@see PdoMatchedMutationOwner} and that
+ * owner's exact PDO object. Unreleased, absent from 1.1.0. Obtain it only from
+ * {@see PdoMatchedMutationOwner::newAttempt()}; it has no public constructor and no other source of
+ * authority.
+ *
+ * It runs the same matched window as {@see PdoSafeMatchedMutationAttempt::runByIdentity()}, on the same
+ * engine, with the same plans, domains, admission rules, strict or guarded non-strict profile, result and
+ * {@see MatchedMutationSettlementDTO}. It is Owned only: it starts its own transaction on an idle
+ * connection with autocommit enabled and ends it explicitly. An explicit JoinHost, and any connection that
+ * already has an active transaction, are refused; there is no hidden join and no fallback. It adds no
+ * integer-key entry point.
+ *
+ * Its first call is consumed before any library validation, binding or authority check. It then checks,
+ * in memory and without any driver call, that the PDO is exactly the owner's PDO and that no other
+ * participant holds, has retired or has claimed the connection. Only then does it take the owner's
+ * exclusive lease. Every driver interaction after that, including attribute reads, cursor release and
+ * diagnostics, first confirms in memory that this exact lease is still current.
+ *
+ * Before the result returns or the failure escapes, its own terminal handoff settles exactly its own
+ * lease. While it holds its current lease and no stop or retirement is recorded: a confirmed idle
+ * connection, or its own known refusal that sent nothing to settle, hands the lease back; any other
+ * outcome, including every uncertain one, retires the connection for as long as the PDO object lives.
+ * A known refusal before any lease was taken touches nothing. When the lease is missing or stale, or a
+ * stop is already recorded, the handoff fails closed instead: the stop is recorded, the disposition
+ * becomes DiscardRequired and no normal result is published, but the holder may still end its own token.
+ * The confirmed COMMIT or ROLLBACK facts stay, and a handoff-only failure after an engine result invents
+ * no failure stage, SQLSTATE or driver code (they stay null when none was recorded). Nothing releases or
+ * retires another participant's claim, and nothing clears a retirement or a stop. The first Throwable of
+ * the operation is kept by exact identity and escapes unchanged.
+ *
+ * {@see self::settlement()} is null before and during the call, then the same immutable receipt, once, even
+ * after a failure. Read it, and act on its disposition, before any further SQL on the PDO. The receipt and
+ * the Host action it names belong only to the first invocation and the PDO it used.
+ *
+ * A repeated or reentrant call, and a call on an object that was not issued by an owner, are refused with
+ * {@see TransactionLifecycleException} before any driver access, without touching the receipt or any lease.
+ * An external Throwable, even of that type, is never reclassified by its type. Objects of this class are not
+ * cloneable and are refused on serialization and restoration.
+ */
+final class PdoBoundMatchedMutationAttempt
+{
+    private ?MatchedMutationOwnerRegistration $registration = null;
+
+    private bool $started = false;
+
+    /**
+     * Authentic terminal record, kept by this attempt only: the one receipt and the exact first Throwable.
+     * Published once, by the terminal handoff, before the result returns or the failure escapes.
+     */
+    private ?MatchedMutationTerminalRecord $terminal = null;
+
+    private function __construct(MatchedMutationOwnerRegistration $registration)
+    {
+        $this->registration = $registration;
+    }
+
+    /**
+     * Reads one complete unique identity under a lock before issuing at most one UPDATE, in an owned
+     * transaction. Register the trusted plan once and pass only the identity and the changed values.
+     *
+     * @param PDO $pdo Must be the exact PDO object of the owner. Another object is refused before any I/O.
+     * @param SafeMatchedIdentityMutationPlan $plan Host-reviewed permanent target, identity domains and allowed columns.
+     * @param int|string|array<string, int|string> $identity One value for a single-column plan, or the exact column name => value map in any order. Mixed at runtime so that a bool, float, null or object is refused, never coerced.
+     * @param array<array-key, mixed> $assignments Non-empty exact registered names mapped to int, string, bool or null.
+     * @param MatchedMutationOwnershipEnum|null $ownership Null or Owned. JoinHost is refused.
+     *
+     * @return bool True for an accepted UPDATE of a matched row, including a no-op, after the confirmed commit. False for a confirmed absence and a settled window.
+     *
+     * @throws TransactionLifecycleException If this attempt already started, or was not issued by an owner.
+     * @throws InvalidTransactionConfigurationException If the PDO, owner authority, identity, assignment, ownership or connection state is ineligible.
+     * @throws MatchedMutationExecutionException For an unacknowledged driver return, unconfirmed execution or settlement, or a lost authority.
+     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation, or the attempt's lease could not be handed back.
+     * @throws Throwable The first driver or Host throwable is preserved unchanged.
+     */
+    public function runByIdentity(
+        #[SensitiveParameter]
+        PDO $pdo,
+        SafeMatchedIdentityMutationPlan $plan,
+        #[SensitiveParameter]
+        mixed $identity,
+        #[SensitiveParameter]
+        array $assignments,
+        ?MatchedMutationOwnershipEnum $ownership = null,
+    ): bool {
+        $registration = $this->registration;
+        if ($registration === null) {
+            throw new TransactionLifecycleException('A bound matched mutation attempt must be created by its owner.');
+        }
+        if ($this->started) {
+            throw new TransactionLifecycleException('A bound matched mutation attempt can only be started once.');
+        }
+        $this->started = true;
+
+        $execution = null;
+        $lease = null;
+        $knownRefusal = false;
+        $retire = false;
+        $first = null;
+        try {
+            if ($registration->connection() !== $pdo) {
+                throw new InvalidTransactionConfigurationException('The connection is not the owner\'s connection.');
+            }
+            if ($ownership === MatchedMutationOwnershipEnum::JoinHost) {
+                throw new InvalidTransactionConfigurationException('A bound matched mutation attempt runs Owned only.');
+            }
+            $values = $plan->normalizeIdentity($identity);
+            $assigned = $plan->validateAssignments($assignments);
+            $lease = TransactionConnectionClaim::acquireLease($pdo, $registration);
+            $gate = static fn(): bool => TransactionConnectionClaim::isLeaseCurrent($pdo, $lease);
+            if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate)) {
+                $knownRefusal = true;
+
+                throw new InvalidTransactionConfigurationException('An eligible non-persistent pdo_mysql connection with the default statement class is required.');
+            }
+            $execution = new MatchedMutationExecution($pdo, $gate);
+            $matched = $execution->runTarget(
+                MatchedMutationTarget::identity($plan, $values),
+                $assigned,
+                MatchedMutationOwnershipEnum::Owned,
+                $registration->guardedNonStrict,
+            );
+            if ($execution->settlement()?->disposition !== Disposition::IdleConfirmed) {
+                $retire = true;
+
+                throw new TransactionExecutionException('The bound matched mutation did not end with a confirmed idle connection.');
+            }
+
+            return $matched;
+        } catch (Throwable $failure) {
+            $first = $failure;
+
+            throw $failure;
+        } finally {
+            $settlement = $execution?->settlement()
+                ?? new MatchedMutationSettlementDTO(
+                    Effect::NotRun,
+                    Transaction::NotObserved,
+                    $lease !== null && ! $knownRefusal ? Disposition::DiscardRequired : Disposition::NoAccess,
+                    Stage::Admission,
+                    null,
+                    null,
+                );
+            $this->handOff($registration, $pdo, $lease, $retire, $settlement, $first);
+        }
+    }
+
+    /**
+     * The terminal handoff, memory only. It settles exactly this operation's own lease with an authenticated
+     * transition, publishes the one terminal record, and never lets a normal result escape without that handoff.
+     * A missing or stale lease fails closed: confirmed COMMIT/ROLLBACK facts stay, the disposition no longer claims
+     * a clear connection, nothing of another participant is touched, the owner and the connection are stopped for
+     * good (also for attempts it issued earlier). A stop already recorded when finalization starts is treated the
+     * same way even if this attempt's own token is still current: it may end its own possession but never
+     * publishes clearance, and without a first Throwable the call throws one
+     * TransactionExecutionException that is also the terminal record's first Throwable.
+     */
+    private function handOff(
+        MatchedMutationOwnerRegistration $registration,
+        #[SensitiveParameter]
+        PDO $pdo,
+        ?TransactionConnectionLease $lease,
+        bool $retire,
+        MatchedMutationSettlementDTO $settlement,
+        ?Throwable $first,
+    ): void {
+        $handedOff = true;
+        if ($lease !== null) {
+            // A stop recorded before finalization (also by another registration's loss) is read first: the holder
+            // may still end its own possession, but the result can never be published as clearance.
+            $stopped = TransactionConnectionClaim::isStopped($pdo);
+            $handedOff = ! $retire && ($settlement->disposition === Disposition::IdleConfirmed || $settlement->disposition === Disposition::NoAccess)
+                ? TransactionConnectionClaim::releaseLease($pdo, $lease)
+                : TransactionConnectionClaim::retireLease($pdo, $lease);
+            $handedOff = $handedOff && ! $stopped;
+            if (! $handedOff) {
+                $registration->markAuthorityLost();
+                TransactionConnectionClaim::stopAuthority($pdo);
+                $settlement = new MatchedMutationSettlementDTO(
+                    $settlement->operationOutcome,
+                    $settlement->transactionOutcome,
+                    Disposition::DiscardRequired,
+                    $settlement->failureStage,
+                    $settlement->sqlState,
+                    $settlement->driverCode,
+                );
+            }
+        }
+        // The package's own failure for a missing handoff after a normal engine result is created once, so the
+        // terminal record and the thrown object are the same exact Throwable. A first Throwable is never replaced.
+        $failure = $first ?? ($handedOff ? null : new TransactionExecutionException('The bound matched mutation could not hand its authority back and the connection is stopped.'));
+        // Published once, finally, in this same memory-only finalization, before the result returns or the failure escapes.
+        $this->terminal = new MatchedMutationTerminalRecord($settlement, $failure);
+        if ($first === null && $failure !== null) {
+            throw $failure;
+        }
+    }
+
+    /**
+     * Returns the same terminal receipt without I/O, or null before and during the attempt.
+     *
+     * It describes only the first attempted invocation and the PDO that invocation used. A later refused call
+     * neither changes it nor is covered by it, and it grants no recovery or reuse authority over any PDO.
+     */
+    public function settlement(): ?MatchedMutationSettlementDTO
+    {
+        return $this->terminal?->settlement;
+    }
+
+    private function __clone() {}
+
+    /**
+     * @return array<array-key, mixed>
+     *
+     * @throws TransactionLifecycleException Always. An attempt is bound to a live connection and its owner.
+     */
+    public function __serialize(): array
+    {
+        throw new TransactionLifecycleException('A bound matched mutation attempt cannot be serialized.');
+    }
+
+    /**
+     * @param array<array-key, mixed> $data
+     *
+     * @throws TransactionLifecycleException Always, without reading any serialized field.
+     */
+    public function __unserialize(array $data): void
+    {
+        throw new TransactionLifecycleException('A bound matched mutation attempt cannot be restored from serialized data.');
+    }
+}

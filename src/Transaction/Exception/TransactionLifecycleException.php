@@ -17,6 +17,11 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
  * - PdoSafeMatchedMutationAttempt created by withLifecycleFailures() or
  *   withGuardedNonStrict(): a repeated or reentrant call of either entry point only.
  *   That class rejects neither clone nor serialization and promises no format.
+ * - PdoBoundMatchedMutationAttempt (one-shot): a repeated or reentrant call, and an
+ *   attempt no owner issued. PdoMatchedMutationOwner (reusable, it issues many
+ *   attempts): an owner no factory created. Both refuse an explicit serialization or
+ *   restoration. A lost handoff is not a lifecycle misuse and uses
+ *   TransactionExecutionException.
  *
  * The refusal happens before any I/O and never replaces an earlier receipt. It
  * is a programming error of the caller, not a database failure and not a

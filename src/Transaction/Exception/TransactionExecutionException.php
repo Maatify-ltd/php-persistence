@@ -16,7 +16,9 @@ use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
  * operation boundary that requires it to remain active. The transaction
  * attempt also uses it when it cannot confirm a session, savepoint,
  * transaction state or control operation, and when runWithDecision()
- * receives a value that is not a TransactionDecisionCommand.
+ * receives a value that is not a TransactionDecisionCommand. The bound matched
+ * identity attempt also uses it for a non-idle terminal end and for a normal engine
+ * result whose own lease could not be handed back.
  */
 final class TransactionExecutionException extends SystemMaatifyException implements PhpPersistenceExceptionInterface
 {
