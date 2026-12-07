@@ -228,4 +228,125 @@ final class TransactionAttemptConnectionDiagnosticsTest extends TestCase
         self::assertSame(0, $atStatement->diagnosticReads);
         self::assertSame([null, null], $holder->failureFacts());
     }
+
+    /** @return array{?list<mixed>, ?Throwable, TransactionAttemptConnection} */
+    private static function probe(MatchedMutationScriptedPdo $pdo, ?\Closure $gate = null): array
+    {
+        $result = null;
+        [$thrown, $holder] = self::attempt(
+            new TransactionAttemptConnection($pdo, $gate ?? static fn(): bool => true),
+            static function (TransactionAttemptConnection $h) use (&$result): void {
+                $result = $h->rows('SELECT CONNECTION_ID()');
+            },
+        );
+
+        return [$result, $thrown, $holder];
+    }
+
+    public function testACompleteOneRowResultWithConfirmedEofAndAcknowledgedReleaseIsAccepted(): void
+    {
+        $pdo = self::pdo();
+        [$rows, $thrown, $holder] = self::probe($pdo);
+
+        self::assertNull($thrown);
+        self::assertSame([[14]], $rows);
+        self::assertSame(['query:id', 'fetch:id', 'fetch:id', 'close:id'], $pdo->trace, 'Row, then an actual EOF fetch, then the release.');
+        self::assertSame([null, null], $holder->failureFacts());
+    }
+
+    public function testAnExtraOrMissingRowIsNeverAnAcceptedCompleteResult(): void
+    {
+        $extra = self::pdo();
+        $extra->queryRows['id'] = [[14], [15]];
+        [$rows, , $holder] = self::probe($extra);
+        self::assertNull($rows, 'A second row is not a one-row probe result.');
+        self::assertNotContains('close:id', $extra->trace);
+        self::assertSame([null, null], $holder->failureFacts());
+
+        $none = self::pdo();
+        $none->queryRows['id'] = [];
+        [$rows] = self::probe($none);
+        self::assertSame([], $rows, 'A proven empty result is returned as empty for the engine to refuse by cardinality.');
+    }
+
+    /** @return iterable<string, array{?string}> */
+    public static function nonAffirmativeEofStatuses(): iterable
+    {
+        yield 'null' => [null];
+        yield 'empty' => [''];
+        yield 'warning class' => ['01000'];
+        yield 'no-data class' => ['02000'];
+        yield 'success-class variant' => ['00001'];
+        yield 'malformed' => ['xx'];
+        yield 'lowercase' => ['hy000'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('nonAffirmativeEofStatuses')]
+    public function testOnlyAnExplicit00000IsAffirmativeEofAndNothingElseInventsDiagnostics(?string $status): void
+    {
+        $pdo = self::pdo();
+        $pdo->errorCodeValues['id'] = $status;
+        $pdo->statementErrorInfoByName['id'] = ['23000', 1062, 'unrelated independent handle facts'];
+        [$rows, $thrown, $holder] = self::probe($pdo);
+
+        self::assertNull($thrown);
+        self::assertNull($rows);
+        self::assertSame([null, null], $holder->failureFacts());
+        self::assertSame(0, $pdo->diagnosticReads);
+        self::assertNotContains('close:id', $pdo->trace, 'An unconfirmed EOF is not released as if it were complete.');
+    }
+
+    public function testAGenuineFailedFetchOutsideTheNonErrorClassesYieldsItsCorrelatedFactsOnly(): void
+    {
+        $failed = self::pdo();
+        $failed->faults['fetch:id:2'] = false;
+        $failed->errorCodeValues['id'] = '08006';
+        $failed->statementErrorInfoByName['id'] = ['08006', 2013, 'm'];
+        [$rows, , $holder] = self::probe($failed);
+        self::assertNull($rows);
+        self::assertSame(['08006', 2013], $holder->failureFacts());
+
+        $contradicted = self::pdo();
+        $contradicted->faults['fetch:id:2'] = false;
+        $contradicted->errorCodeValues['id'] = '08006';
+        $contradicted->statementErrorInfoByName['id'] = ['23000', 1062, 'other'];
+        [$rows, , $holder] = self::probe($contradicted);
+        self::assertNull($rows);
+        self::assertSame([null, null], $holder->failureFacts());
+    }
+
+    public function testAnUnacknowledgedCursorReleaseAndThrownCallsAreNotAccepted(): void
+    {
+        $close = self::pdo();
+        $close->faults['close:id'] = false;
+        $close->statementErrorInfoByName['id'] = ['HY000', 2013, 'm'];
+        [$rows, , $holder] = self::probe($close);
+        self::assertNull($rows);
+        self::assertSame(['HY000', 2013], $holder->failureFacts());
+
+        $eof = new PDOException('eof fetch');
+        $thrown = self::pdo();
+        $thrown->faults['fetch:id:2'] = $eof;
+        $thrown->statementErrorInfoByName['id'] = ['HY000', 2006, 'statement'];
+        [, $caught, $holder] = self::probe($thrown);
+        self::assertSame($eof, $caught);
+        self::assertSame(['HY000', 2006], $holder->failureFacts());
+        self::assertSame(['query:id', 'fetch:id', 'fetch:id'], $thrown->trace);
+    }
+
+    public function testAClosedGateBeforeTheEofStatusOrReleaseReadsAndSendsNothingMore(): void
+    {
+        foreach ([4 => ['query:id', 'fetch:id', 'fetch:id'], 5 => ['query:id', 'fetch:id', 'fetch:id']] as $refusedAt => $trace) {
+            $calls = 0;
+            $pdo = self::pdo();
+            $pdo->errorCodeValues['id'] = '00000';
+            [$rows, $thrown] = self::probe($pdo, static function () use (&$calls, $refusedAt): bool {
+                return ++$calls < $refusedAt;
+            });
+            self::assertNull($rows);
+            self::assertInstanceOf(TransactionExecutionException::class, $thrown);
+            self::assertSame($trace, $pdo->trace, "Refused at guard $refusedAt.");
+            self::assertSame(0, $pdo->diagnosticReads);
+        }
+    }
 }

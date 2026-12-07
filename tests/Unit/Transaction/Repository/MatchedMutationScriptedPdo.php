@@ -110,6 +110,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** @var array<string, string|null> Statement errorCode() answers by statement name. Additive test seam. */
     public array $errorCodeValues = [];
 
+    /** @var array<string, list<list<mixed>>> Rows a table-free probe returns, by probe name. Additive test seam. */
+    public array $queryRows = [];
+
     /** Throws from rowCount() when set. Additive test seam. */
     public ?Throwable $rowCountFault = null;
 
@@ -229,7 +232,7 @@ final class MatchedMutationScriptedPdo extends PDO
             'empty-mode' => [1, 0],
         };
 
-        return new MatchedMutationScriptedStatement($this, $name, [$values]);
+        return new MatchedMutationScriptedStatement($this, $name, $this->queryRows[$name] ?? [$values]);
     }
 
     /** @param array<int, mixed> $options */

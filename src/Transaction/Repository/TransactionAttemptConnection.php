@@ -104,19 +104,12 @@ final class TransactionAttemptConnection
         }
         // Every later call is on the statement: its own handle is the emitting one.
         $info = static fn(): array => $statement->errorInfo();
-        $this->guard();
-        $rows = $this->driver(fn(): array => $statement->fetchAll(PDO::FETCH_NUM), $info);
-        if ($this->gate !== null) {
-            // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
+        if ($this->gate === null) {
             $this->guard();
-            // A status read is not a SQL operation: if it throws, the Throwable is the host's and no other
-            // handle fact may be attributed to it; a missing status is an unresolved observation, not a diagnostic.
-            $code = $statement->errorCode();
-            if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
-                if (is_string($code)) {
-                    $this->capture($info, $code);
-                }
-
+            $rows = $this->driver(fn(): array => $statement->fetchAll(PDO::FETCH_NUM), $info);
+        } else {
+            $rows = $this->boundRows($statement, $info);
+            if ($rows === null) {
                 return null;
             }
         }
@@ -128,6 +121,45 @@ final class TransactionAttemptConnection
         }
 
         return array_values($rows);
+    }
+
+    /**
+     * Bound path: a probe is at most one row, and its result is complete only after a fetch that returned false
+     * with the statement's own status exactly 00000. Anything else, an extra row, a missing or
+     * noncanonical status (including success-class 01 and no-data 02), is incomplete, never a shorter result.
+     * A well formed status outside classes 00 to 02 is a reported failed fetch and yields its facts. Every actual
+     * call is guarded first; a refusal reads nothing.
+     *
+     * @param Closure(): array<mixed> $info
+     * @return list<list<mixed>>|null
+     */
+    private function boundRows(PDOStatement $statement, Closure $info): ?array
+    {
+        $rows = [];
+        while (true) {
+            $this->guard();
+            $row = $this->driver(fn(): mixed => $statement->fetch(PDO::FETCH_NUM), $info);
+            if ($row !== false) {
+                if ($rows !== []) {
+                    return null;
+                }
+                $rows[] = $row;
+
+                continue;
+            }
+            $this->guard();
+            // A status read is not a SQL operation: if it throws, the Throwable is the host's and no other
+            // handle fact may be attributed to it; a missing status is an unresolved observation, not a diagnostic.
+            $code = $statement->errorCode();
+            if ($code === '00000') {
+                return $rows;
+            }
+            if (is_string($code) && preg_match('/\A(?!0[0-2])[0-9A-Z]{5}\z/', $code) === 1) {
+                $this->capture($info, $code);
+            }
+
+            return null;
+        }
     }
 
     /**

@@ -10,6 +10,7 @@ use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan 
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptConnectionObservationEnum as Observation;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum as HostAction;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum as RootOwnership;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
@@ -393,16 +394,24 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         $session = (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()');
         $external = $make();
         $handled = 0;
-        set_error_handler(static function (int $level) use ($external, &$handled): never {
-            ++$handled;
+        $handledAtKill = null;
+        $childDone = $killAcknowledged = false;
+        $origin = null;
+        set_error_handler(static function (int $level, string $message) use ($external, &$handled, &$origin): never {
+            if ($handled++ === 0) {
+                $origin = [$level, $message];
+            }
 
             throw $external;
         });
         try {
-            $root->run(function (Owner $context) use ($pdo, $session): string {
+            $root->run(function (Owner $context) use ($pdo, $session, &$childDone, &$killAcknowledged, &$handledAtKill, &$handled): string {
                 $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
-                // The session really dies: the root's own COMMIT is the first call to fail.
+                $childDone = true;
+                $handledAtKill = $handled;
+                // The session really dies; the first later call is the root's own session confirmation.
                 $this->observer->exec('KILL ' . $session);
+                $killAcknowledged = true;
 
                 return 'done';
             });
@@ -413,9 +422,16 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
             restore_error_handler();
         }
 
-        self::assertGreaterThanOrEqual(1, $handled, 'The failure came from a real driver warning in WARNING mode.');
+        self::assertTrue($childDone, 'The child completed before the failure.');
+        self::assertTrue($killAcknowledged, 'The server acknowledged the KILL before the failure.');
+        self::assertSame(0, $handledAtKill, 'No warning had fired before the KILL.');
+        self::assertGreaterThanOrEqual(1, $handled);
+        self::assertNotNull($origin);
+        self::assertSame(E_WARNING, $origin[0], 'The failure is a real native PDO warning in WARNING mode.');
+        self::assertStringStartsWith('PDO', $origin[1], 'The warning was raised by the PDO driver itself.');
         $receipt = $root->settlement();
         self::assertNotNull($receipt);
+        self::assertSame(Stage::ConfirmBeforeEnd, $receipt->failureStage, 'The first call after the KILL is the session confirmation before the end, not COMMIT; no lost commit reply is claimed.');
         self::assertNotSame(Outcome::Committed, $receipt->transactionOutcome);
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
         self::assertNotSame(1062, $receipt->failureDriverCode, 'No code is copied from the external object.');
