@@ -141,4 +141,91 @@ final class TransactionAttemptConnectionDiagnosticsTest extends TestCase
             self::assertSame(['begin'], $pdo->trace, "$kind: nothing reaches the driver after the loss.");
         }
     }
+
+    public function testAMissingStatusIsAnUnresolvedObservationNotADiagnosticFact(): void
+    {
+        $pdo = self::pdo();
+        $pdo->faults['fetch:id'] = false;
+        $pdo->errorCodeValues['id'] = null;
+        $pdo->statementErrorInfoByName['id'] = ['23000', 1062, 'unrelated independent handle facts'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+
+        self::assertNull($thrown);
+        self::assertSame([null, null], $holder->failureFacts());
+        self::assertSame(0, $pdo->diagnosticReads, 'No other diagnostic is read to invent a proof.');
+        self::assertNotContains('close:id', $pdo->trace, 'The unresolved result is not read as complete.');
+    }
+
+    public function testAFailingStatusReadKeepsTheExactThrowableAndAttributesNothingToIt(): void
+    {
+        $host = new TransactionExecutionException('thrown by the status accessor');
+        $pdo = self::pdo();
+        $pdo->errorCodeFaults['id'] = $host;
+        $pdo->statementErrorInfoByName['id'] = ['23000', 1062, 'facts of the preceding operation'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+
+        self::assertSame($host, $thrown);
+        self::assertSame([null, null], $holder->failureFacts());
+        self::assertSame(0, $pdo->diagnosticReads);
+    }
+
+    public function testAnAgreeingFailedStatusStillYieldsTheFactsAsTheControl(): void
+    {
+        $pdo = self::pdo();
+        $pdo->faults['fetch:id'] = false;
+        $pdo->errorCodeValues['id'] = 'HY000';
+        $pdo->statementErrorInfoByName['id'] = ['HY000', 2013, 'm'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+
+        self::assertNull($thrown);
+        self::assertSame(['HY000', 2013], $holder->failureFacts());
+    }
+
+    public function testAnExternalSamePackageThrowableAtTheQueryAndStatementBoundariesIsDecidedByTheEmittingCall(): void
+    {
+        $query = new TransactionExecutionException('external at query');
+        $pdo = self::pdo();
+        $pdo->faults['query:id'] = $query;
+        $pdo->pdoErrorInfo = ['HY000', 2006, 'connection handle'];
+        $pdo->statementErrorInfo = ['23000', 1062, 'must not be read'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertSame($query, $thrown);
+        self::assertSame(['HY000', 2006], $holder->failureFacts(), 'The query throw reads the connection handle.');
+        self::assertSame(1, $pdo->diagnosticReads);
+
+        $fetch = new TransactionExecutionException('external at fetch');
+        $pdo = self::pdo();
+        $pdo->faults['fetch:id'] = $fetch;
+        $pdo->pdoErrorInfo = ['HY000', 2006, 'must not be read'];
+        $pdo->statementErrorInfoByName['id'] = ['23000', 1062, 'statement handle'];
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($pdo, static fn(): bool => true), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertSame($fetch, $thrown);
+        self::assertSame(['23000', 1062], $holder->failureFacts(), 'The statement throw reads the statement handle.');
+        self::assertSame(1, $pdo->diagnosticReads);
+    }
+
+    public function testAGuardRefusalAtTheQueryAndStatementBoundariesReadsNoDiagnostic(): void
+    {
+        $atQuery = self::pdo();
+        [$thrown, $holder] = self::attempt(new TransactionAttemptConnection($atQuery, static fn(): bool => false), static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'));
+        self::assertInstanceOf(TransactionExecutionException::class, $thrown);
+        self::assertSame([], $atQuery->trace);
+        self::assertSame(0, $atQuery->diagnosticReads);
+        self::assertSame([null, null], $holder->failureFacts());
+
+        $calls = 0;
+        $atStatement = self::pdo();
+        $atStatement->pdoErrorInfo = ['HY000', 2006, 'independent'];
+        $atStatement->statementErrorInfo = ['23000', 1062, 'independent'];
+        [$thrown, $holder] = self::attempt(
+            new TransactionAttemptConnection($atStatement, static function () use (&$calls): bool {
+                return ++$calls === 1;
+            }),
+            static fn(TransactionAttemptConnection $h) => $h->rows('SELECT CONNECTION_ID()'),
+        );
+        self::assertInstanceOf(TransactionExecutionException::class, $thrown);
+        self::assertSame(['query:id'], $atStatement->trace, 'The refusal precedes the statement call.');
+        self::assertSame(0, $atStatement->diagnosticReads);
+        self::assertSame([null, null], $holder->failureFacts());
+    }
 }

@@ -109,9 +109,13 @@ final class TransactionAttemptConnection
         if ($this->gate !== null) {
             // Bound path: a fetch that failed without throwing must not read as a complete, shorter result.
             $this->guard();
-            $code = $this->driver(fn(): ?string => $statement->errorCode(), $info);
+            // A status read is not a SQL operation: if it throws, the Throwable is the host's and no other
+            // handle fact may be attributed to it; a missing status is an unresolved observation, not a diagnostic.
+            $code = $statement->errorCode();
             if ($code !== '00000' && (! is_string($code) || preg_match('/\A0[0-2][0-9A-Z]{3}\z/', $code) !== 1)) {
-                $this->capture($info, is_string($code) ? $code : null);
+                if (is_string($code)) {
+                    $this->capture($info, $code);
+                }
 
                 return null;
             }

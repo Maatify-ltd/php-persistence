@@ -369,4 +369,59 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertTrue($owner->isStopped());
         self::assertSame($receipt, $root->failureOf($escaped));
     }
+
+    /** @return iterable<string, array{callable(): Throwable}> */
+    public static function externalHandlerThrowables(): iterable
+    {
+        yield 'same package type' => [static fn(): Throwable => new TransactionExecutionException('thrown by the Host error handler')];
+        $mismatching = static function (): Throwable {
+            $external = new PDOException('thrown by the Host error handler');
+            $external->errorInfo = ['23000', 1062, 'external, unrelated to the failing call'];
+
+            return $external;
+        };
+        yield 'mismatching PDOException' => [$mismatching];
+    }
+
+    /** @param callable(): Throwable $make */
+    #[DataProvider('externalHandlerThrowables')]
+    public function testARealWarningModeRootFailureTurnedIntoAnExternalThrowableKeepsItsIdentityAndCopiesNoCodes(callable $make): void
+    {
+        $pdo = $this->connection(PDO::class, false, PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $session = (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+        $external = $make();
+        $handled = 0;
+        set_error_handler(static function (int $level) use ($external, &$handled): never {
+            ++$handled;
+
+            throw $external;
+        });
+        try {
+            $root->run(function (Owner $context) use ($pdo, $session): string {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                // The session really dies: the root's own COMMIT is the first call to fail.
+                $this->observer->exec('KILL ' . $session);
+
+                return 'done';
+            });
+            self::fail('A root whose end call failed never returns normally.');
+        } catch (Throwable $escaped) {
+            self::assertSame($external, $escaped, 'The exact external object escapes; the root neither wraps nor replaces it.');
+        } finally {
+            restore_error_handler();
+        }
+
+        self::assertGreaterThanOrEqual(1, $handled, 'The failure came from a real driver warning in WARNING mode.');
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertNotSame(Outcome::Committed, $receipt->transactionOutcome);
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertNotSame(1062, $receipt->failureDriverCode, 'No code is copied from the external object.');
+        self::assertNotSame('23000', $receipt->failureSqlState, 'No state is copied from the external object.');
+        self::assertSame($receipt, $root->failureOf($escaped));
+        self::assertSame('7', $this->stored('v', 1), 'Nothing was committed.');
+        self::assertTrue($owner->isStopped());
+    }
 }
