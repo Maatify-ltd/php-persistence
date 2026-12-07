@@ -656,11 +656,12 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
         return $methods;
     }
 
-    public function testPublicShapeIsExactlyTheApprovedU1Subset(): void
+    public function testPublicShapeIsExactlyTheApprovedBoundSurface(): void
     {
         self::assertSame([
             '__serialize' => '(): array',
             '__unserialize' => '(array $data): void',
+            'failureOf' => '(Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt $attempt, Throwable $failure): ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO',
             'guardedNonStrictIdentity' => 'static (PDO $pdo): Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner',
             'isStopped' => '(): bool',
             'newAttempt' => '(): Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt',

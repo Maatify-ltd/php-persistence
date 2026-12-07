@@ -7,6 +7,8 @@ namespace Maatify\PhpPersistence\Transaction\Repository;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
 use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
@@ -45,10 +47,30 @@ final class MatchedMutationExecution
     /**
      * @param (\Closure(): bool)|null $gate Memory-only authority check of a bound attempt, passed to the driver.
      *     Null is the published unbound behavior.
+     * @param MatchedMutationFailureRecorder|null $recorder Bound path only: records where the first Throwable of this
+     *     operation occurred. Null is the published unbound behavior.
      */
-    public function __construct(#[SensitiveParameter] private readonly PDO $pdo, ?\Closure $gate = null)
+    public function __construct(
+        #[SensitiveParameter]
+        private readonly PDO $pdo,
+        ?\Closure $gate = null,
+        private readonly ?MatchedMutationFailureRecorder $recorder = null,
+    ) {
+        $this->driver = new MatchedMutationDriver($pdo, $gate, $recorder);
+    }
+
+    /**
+     * Records a Throwable the library itself created at this actual check, on the bound path only.
+     *
+     * @template T of \Throwable
+     * @param T $failure
+     * @return T
+     */
+    private function detected(\Throwable $failure, Site $site): \Throwable
     {
-        $this->driver = new MatchedMutationDriver($pdo, $gate);
+        $this->recorder?->record($failure, Source::LibraryDetected, $site);
+
+        return $failure;
     }
 
     /**
@@ -164,7 +186,7 @@ final class MatchedMutationExecution
             $this->transaction = Transaction::NotObserved;
             $this->disposition = Disposition::NoAccess;
 
-            throw new InvalidTransactionConfigurationException('Connection settings or transaction state are ineligible for the selected ownership.');
+            throw $this->detected(new InvalidTransactionConfigurationException('Connection settings or transaction state are ineligible for the selected ownership.'), Site::AdmissionEligibility);
         }
 
         $this->guardCountedDiagnostics = !$strictSql;
@@ -205,7 +227,7 @@ final class MatchedMutationExecution
         if ($priorActivity !== $active) {
             $this->transaction = $priorActivity ? Transaction::HostLost : Transaction::Unknown;
 
-            throw new MatchedMutationExecutionException('The transaction state changed while the matched mutation was admitted.', Stage::Probe);
+            throw $this->detected(new MatchedMutationExecutionException('The transaction state changed while the matched mutation was admitted.', Stage::Probe), Site::AdmissionEligibility);
         }
         if ($this->automatic) {
             $this->host = $active;
@@ -235,14 +257,14 @@ final class MatchedMutationExecution
         $this->stage = $stage;
         [$session, $observedActivity] = $this->driver->inspect($stage, $this->allowGuardedNonStrict);
         if ($session !== $this->session) {
-            throw new MatchedMutationExecutionException('The matched mutation session or its settings could not be confirmed.', $stage);
+            throw $this->detected(new MatchedMutationExecutionException('The matched mutation session or its settings could not be confirmed.', $stage), Site::Confirmation);
         }
         if ($observedActivity !== $active) {
             if ($this->host && !$observedActivity) {
                 $this->transaction = Transaction::HostLost;
             }
 
-            throw new MatchedMutationExecutionException('The expected matched mutation transaction state could not be confirmed.', $stage);
+            throw $this->detected(new MatchedMutationExecutionException('The expected matched mutation transaction state could not be confirmed.', $stage), Site::Confirmation);
         }
     }
 

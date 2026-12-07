@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO as Evidence;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
@@ -69,16 +73,33 @@ boundAssert(array_column(Ownership::cases(), 'name') === ['Owned', 'JoinHost'], 
 $ownershipParameter = $run->getParameters()[4];
 boundAssert($ownershipParameter->isDefaultValueAvailable() && $ownershipParameter->getDefaultValue() === null && $ownershipParameter->allowsNull(), 'The installed ownership default must be null');
 
+// The U2 evidence surface: failureOf(), the readonly data-only view and its two enums, exactly as approved.
+$failureOf = new ReflectionMethod(Owner::class, 'failureOf');
+boundAssert(
+    array_map(static fn(ReflectionParameter $parameter): array => [$parameter->getName(), (string) $parameter->getType()], $failureOf->getParameters()) === [['attempt', Bound::class], ['failure', Throwable::class]]
+        && (string) $failureOf->getReturnType() === '?' . Evidence::class,
+    'Unexpected installed failureOf signature',
+);
+$view = new ReflectionClass(Evidence::class);
+boundAssert($view->isFinal() && $view->isReadOnly() && !$view->implementsInterface(JsonSerializable::class), 'The evidence view is final readonly and defines no serialization');
+boundAssert(
+    array_map(static fn(ReflectionProperty $property): array => [$property->getName(), (string) $property->getType(), $property->isPublic() && $property->isReadOnly()], $view->getProperties())
+        === [['source', Source::class, true], ['site', '?' . Site::class, true], ['preCallErrorMode', '?int', true], ['sqlState', '?string', true], ['driverCode', '?int', true], ['verifiedTargetExecuteDuplicate', 'bool', true], ['settlement', MatchedMutationSettlementDTO::class, true]],
+    'Unexpected installed evidence view fields',
+);
+boundAssert(array_column(Source::cases(), 'value') === ['LIBRARY_DETECTED', 'DRIVER_RETURNED_FAILURE', 'EXTERNAL_CALL_THREW', 'UNATTRIBUTED'], 'Unexpected failure source values');
+boundAssert(count(Site::cases()) === 35 && Site::TargetUpdateExecute->value === 'TARGET_UPDATE_EXECUTE' && Site::TargetUpdateErrorMode->value === 'TARGET_UPDATE_ERROR_MODE', 'Unexpected failure site cases');
+
 $pdo = boundConnection();
 $observer = boundConnection();
 $table = 'consumer_bound_' . bin2hex(random_bytes(5));
 $schema = boundEnvironment('DATABASE');
-$observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL, u INT NOT NULL, UNIQUE KEY uq (u)) ENGINE=InnoDB");
 
 $completed = false;
 try {
-    $observer->exec("INSERT INTO $table VALUES (1,7),(2,7)");
-    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v']);
+    $observer->exec("INSERT INTO $table VALUES (1,7,10),(2,7,20)");
+    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
     $owner = Owner::strictIdentity($pdo);
 
     $attempt = $owner->newAttempt();
@@ -128,11 +149,61 @@ try {
     $pdo->rollBack();
     boundAssert(boundValue($observer, "SELECT v FROM $table WHERE id = 1") == 8, 'No refused call wrote');
     boundAssert($owner->newAttempt()->runByIdentity($pdo, $plan, 1, ['v' => 9]), 'Known refusals leave the owner usable');
+
+    // E1, positive: a real persisted duplicate key is verified at the intended UPDATE execute, and the original
+    // exact PDOException is kept. Evidence is classification only: nothing is converted and nothing is retried.
+    boundAssert($attempt->settlement() === $receipt && $owner->failureOf($attempt, new RuntimeException('not its failure')) === null, 'A normal return and an unrelated Throwable have no evidence');
+    $duplicate = $owner->newAttempt();
+    $original = null;
+    try {
+        $duplicate->runByIdentity($pdo, $plan, 1, ['u' => 20]);
+        boundAssert(false, 'The unique key must reject the UPDATE');
+    } catch (PDOException $original) {
+    }
+    $evidence = $owner->failureOf($duplicate, $original);
+    boundAssert(
+        $evidence instanceof Evidence
+            && $evidence->source === Source::ExternalCallThrew
+            && $evidence->site === Site::TargetUpdateExecute
+            && $evidence->preCallErrorMode === PDO::ERRMODE_EXCEPTION
+            && $evidence->sqlState === '23000'
+            && $evidence->driverCode === 1062
+            && $evidence->verifiedTargetExecuteDuplicate === true
+            && $evidence->settlement === $duplicate->settlement()
+            && $evidence->settlement->disposition === Disposition::IdleConfirmed,
+        'A real duplicate key must be verified with the exact evidence',
+    );
+    boundAssert($owner->failureOf($duplicate, new PDOException('translated', 0, $original)) === null && boundValue($observer, "SELECT u FROM $table WHERE id = 1") == 10, 'A translated Throwable has no evidence and the rejected UPDATE changed nothing');
+    try {
+        $evidence->settlement = $evidence->settlement;
+        boundAssert(false, 'The evidence view is readonly');
+    } catch (Error $readonly) {
+        boundAssert(str_contains($readonly->getMessage(), 'readonly'), 'The evidence view is immutable');
+    }
+
+    // E1, negative: another real server failure keeps its verified codes but is never classified as a duplicate.
+    $range = $owner->newAttempt();
+    $rangeFailure = null;
+    try {
+        $range->runByIdentity($pdo, $plan, 1, ['v' => 500]);
+        boundAssert(false, 'An out of range value must be rejected in strict mode');
+    } catch (PDOException $rangeFailure) {
+    }
+    $rangeEvidence = $owner->failureOf($range, $rangeFailure);
+    boundAssert(
+        $rangeEvidence instanceof Evidence
+            && $rangeEvidence->site === Site::TargetUpdateExecute
+            && $rangeEvidence->sqlState === '22003'
+            && $rangeEvidence->driverCode === 1264
+            && $rangeEvidence->verifiedTargetExecuteDuplicate === false,
+        'A non-duplicate server failure is never the duplicate classification',
+    );
+    boundAssert(!$owner->isStopped() && $owner->newAttempt()->runByIdentity($pdo, $plan, 1, ['v' => 9]), 'Rolled back failures leave the owner usable');
     $completed = true;
 } finally {
     // Release every alias, including the loop variables. A failed run keeps its first error and sends no DDL: the
     // session end is not confirmed and the fixture belongs to the disposable consumer database.
-    unset($owner, $attempt, $missing, $joined, $refusedAttempt, $connection, $foreign, $pdo);
+    unset($owner, $attempt, $missing, $joined, $refusedAttempt, $connection, $foreign, $duplicate, $original, $evidence, $range, $rangeFailure, $rangeEvidence, $pdo);
     if ($completed) {
         $observer->exec("DROP TABLE IF EXISTS $table");
     } else {

@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Transaction\Repository;
 
 use Closure;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use PDO;
 use SensitiveParameter;
+use Throwable;
 
 /**
  * The logical authority for the bound matched identity mutations of one exact Host PDO object. Unreleased,
@@ -107,6 +109,42 @@ final class PdoMatchedMutationOwner
             || $registration->hasLostAuthority()
             || TransactionConnectionClaim::isRetiredBy($pdo, $registration)
             || TransactionConnectionClaim::isStopped($pdo);
+    }
+
+    /**
+     * Evidence about the first Throwable of one finished attempt of this owner, or null. Memory only: no I/O, no
+     * probe, no cleanup, and it is a historical record, not a current permit or a last-error lookup. It remains
+     * readable after later work, after the connection was retired or collected, and after the attempt's lease ended.
+     *
+     * It returns the evidence only for an authentic, completed first invocation of an attempt this owner issued,
+     * and only for the exact first Throwable object that invocation recorded. A different, older, wrapped,
+     * translated, repeated or foreign Throwable, an attempt of another owner, an attempt that was not issued by an
+     * owner, a call before or during the run, and a normal return all give null. A first Throwable whose origin
+     * was not proven yields Unattributed evidence without a site, never another operation's facts.
+     *
+     * The evidence is never authority: it grants no retry, reuse, recovery or cleanup right. The original Throwable
+     * can contain raw driver text, SQL fragments or bound values in its message and trace; keep it away from
+     * logs and responses unless the Host has reviewed that exposure.
+     *
+     * @param PdoBoundMatchedMutationAttempt $attempt An attempt of this owner.
+     * @param Throwable $failure The exact Throwable the attempt's first invocation threw.
+     *
+     * @throws TransactionLifecycleException When this object was not created by one of the factories.
+     */
+    public function failureOf(PdoBoundMatchedMutationAttempt $attempt, Throwable $failure): ?MatchedMutationFailureEvidenceDTO
+    {
+        $registration = $this->issued();
+        $read = Closure::bind(
+            static fn(PdoBoundMatchedMutationAttempt $bound): array => [$bound->registration, $bound->terminal],
+            null,
+            PdoBoundMatchedMutationAttempt::class,
+        );
+        [$owner, $terminal] = $read($attempt);
+        if ($owner !== $registration || ! $terminal instanceof MatchedMutationTerminalRecord || $terminal->first !== $failure) {
+            return null;
+        }
+
+        return $terminal->evidence;
     }
 
     private static function register(#[SensitiveParameter] PDO $pdo, bool $guardedNonStrict): self
