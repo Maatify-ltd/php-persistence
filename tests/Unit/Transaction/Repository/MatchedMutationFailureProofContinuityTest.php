@@ -159,8 +159,9 @@ final class MatchedMutationFailureProofContinuityTest extends TestCase
 
     public function testAuthorityLostWhileTheReturnedFailureProofIsBeingReadPublishesNoPair(): void
     {
-        $mark = new \stdClass();
-        $mark->base = null;
+        $mark = new class {
+            public ?int $base = null;
+        };
         [, $thrown, $evidence] = self::scenario(
             static function (MatchedMutationScriptedPdo $pdo) use ($mark): void {
                 $pdo->faults['execute:update'] = false;
