@@ -108,10 +108,10 @@ final class PdoBoundMatchedMutationTransaction
 
             throw $gone;
         }
-        try {
-            $lease = TransactionConnectionClaim::acquireLease($pdo, $registration);
-        } catch (InvalidTransactionConfigurationException $refused) {
-            // A known refusal before acquisition touches no lease and retires nothing of anyone.
+        // A known refusal is raised here, in a frame without the PDO, and touches no lease or retirement of anyone.
+        $lease = TransactionConnectionClaim::tryAcquireLease($pdo, $registration);
+        if ($lease === null) {
+            $refused = new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
             $this->first = $refused;
             $execution->refuse($refused);
 

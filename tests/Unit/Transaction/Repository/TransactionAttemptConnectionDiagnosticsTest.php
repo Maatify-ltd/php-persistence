@@ -349,4 +349,49 @@ final class TransactionAttemptConnectionDiagnosticsTest extends TestCase
             self::assertSame(0, $pdo->diagnosticReads);
         }
     }
+
+    /** @return iterable<string, array{string}> */
+    public static function boundRowsBoundaries(): iterable
+    {
+        yield 'row fetch' => ['fetch'];
+        yield 'EOF status read' => ['status'];
+        yield 'cursor release' => ['close'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('boundRowsBoundaries')]
+    public function testAThrowAtABoundRowsBoundaryKeepsItsIdentityAndNoLibraryFrameCarriesTheDriver(string $boundary): void
+    {
+        $previous = ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
+        try {
+            $pdo = self::pdo();
+            $created = null;
+            $throwHere = static function () use (&$created): void {
+                $created = new PDOException('driver threw at the boundary');
+
+                throw $created;
+            };
+            match ($boundary) {
+                'fetch' => $pdo->onEvent = static function (string $event) use ($throwHere): void {
+                    if ($event === 'fetch:id:1') {
+                        $throwHere();
+                    }
+                },
+                'close' => $pdo->onEvent = static function (string $event) use ($throwHere): void {
+                    if ($event === 'close:id:1') {
+                        $throwHere();
+                    }
+                },
+                default => $pdo->onDiagnostic = $throwHere,
+            };
+            [$rows, $thrown] = self::probe($pdo);
+
+            self::assertNull($rows);
+            self::assertNotNull($created);
+            self::assertSame($created, $thrown, 'The exact driver exception escapes.');
+            self::assertSame([], TraceBoundary::driverFrames($thrown), 'The holder and its closures carry no PDO or statement.');
+        } finally {
+            ini_set('zend.exception_ignore_args', $previous === false ? '1' : $previous);
+        }
+    }
 }

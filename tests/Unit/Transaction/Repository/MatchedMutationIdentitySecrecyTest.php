@@ -63,6 +63,8 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
         yield 'a locked row that is not the exact identity' => [self::lockedRowMismatch(...)];
         yield 'a read parameter that could not be bound' => [self::readBindFailure(...)];
         yield 'an update parameter that could not be bound' => [self::updateBindFailure(...)];
+        yield 'a read parameter whose bind threw' => [self::thrownBind('read')];
+        yield 'an update parameter whose bind threw' => [self::thrownBind('update')];
         yield 'an update that was not acknowledged' => [self::unacknowledgedUpdate(...)];
         yield 'guarded non-strict counted diagnostics' => [self::guardedCountFailure(...)];
     }
@@ -109,6 +111,20 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
         });
     }
 
+    /** @return Closure(): Throwable */
+    private static function thrownBind(string $statement): Closure
+    {
+        return static fn(): Throwable => self::failedExecution(static function (MatchedMutationScriptedPdo $pdo) use ($statement): void {
+            $pdo->rows = [[self::TENANT, self::CODE, self::TOKEN]];
+            // Created at the failing call, so its trace holds the frames that were on the stack there.
+            $pdo->onEvent = static function (string $event) use ($statement): void {
+                if ($event === 'bind:' . $statement . ':1') {
+                    throw new \PDOException('driver threw while binding');
+                }
+            };
+        });
+    }
+
     private static function guardedCountFailure(): Throwable
     {
         return self::failedExecution(static function (MatchedMutationScriptedPdo $pdo): void {
@@ -138,7 +154,11 @@ final class MatchedMutationIdentitySecrecyTest extends TestCase
         $rendered = '';
         for ($link = $failure; $link !== null; $link = $link->getPrevious()) {
             foreach ($link->getTrace() as $frame) {
-                if (isset($frame['file']) && str_starts_with($frame['file'], $source)) {
+                // The library's own frames only: the callee frames of the native driver and of the scripted fixture are not.
+                $class = $frame['class'] ?? '';
+                if (isset($frame['file']) && str_starts_with($frame['file'], $source)
+                    && str_starts_with($class, 'Maatify\\PhpPersistence\\') && ! str_starts_with($class, 'Maatify\\PhpPersistence\\Tests\\')
+                ) {
                     // Bound closures and the scripted connection print their owner's state, which is not an argument of the library.
                     $rendered .= print_r(array_map(
                         static fn(mixed $argument): mixed => $argument instanceof Closure || $argument instanceof PDO || $argument instanceof PDOStatement ? $argument::class : $argument,

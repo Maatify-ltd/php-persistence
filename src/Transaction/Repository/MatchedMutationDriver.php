@@ -24,7 +24,7 @@ use Throwable;
  */
 final class MatchedMutationDriver
 {
-    private readonly MatchedMutationHandle $pdoHandle;
+    private readonly MatchedMutationConnectionHandle $pdoHandle;
     private bool $cursorReleased = true;
     private bool $transportUsable = true;
     private ?Throwable $diagnosedFailure = null;
@@ -44,7 +44,7 @@ final class MatchedMutationDriver
         private readonly ?Closure $gate = null,
         private readonly ?MatchedMutationFailureRecorder $recorder = null,
     ) {
-        $this->pdoHandle = MatchedMutationHandle::of($pdo);
+        $this->pdoHandle = new MatchedMutationConnectionHandle($pdo);
     }
 
     /** Memory-only: no driver call, no SQL, no probe. */
@@ -350,7 +350,7 @@ final class MatchedMutationDriver
     }
 
     /** Count only; no details, classification, coercion or invented driver evidence. */
-    private function requireZeroDiagnostics(#[SensitiveParameter] MatchedMutationHandle $statement): void
+    private function requireZeroDiagnostics(#[SensitiveParameter] MatchedMutationStatementHandle $statement): void
     {
         $zero = $this->withinCursor($statement, Stage::Update, Site::DiagnosticCursorRelease, function () use ($statement): bool {
             $this->execute($statement, Stage::Update, Site::DiagnosticExecute);
@@ -400,7 +400,7 @@ final class MatchedMutationDriver
             throw $this->unacknowledged($this->pdoHandle, $stage, 'The matched mutation session probe was not acknowledged.', Site::SessionProbeQuery);
         }
 
-        $statement = MatchedMutationHandle::of($statement);
+        $statement = new MatchedMutationStatementHandle($statement);
 
         return $this->withinCursor($statement, $stage, Site::SessionProbeCursorRelease, function () use ($statement, $stage): array {
             $row = $this->fetch($statement, $stage, Site::SessionProbeFetch, Site::SessionProbeErrorCode);
@@ -412,7 +412,7 @@ final class MatchedMutationDriver
         });
     }
 
-    private function prepare(string $sql, Stage $stage, Site $site): MatchedMutationHandle
+    private function prepare(string $sql, Stage $stage, Site $site): MatchedMutationStatementHandle
     {
         $this->gate($stage);
         $statement = $this->driverCall($this->pdoHandle, fn(): PDOStatement|false => $this->pdo->prepare($sql), $site);
@@ -420,12 +420,12 @@ final class MatchedMutationDriver
             throw $this->unacknowledged($this->pdoHandle, $stage, 'The matched mutation statement could not be prepared.', $site);
         }
 
-        return MatchedMutationHandle::of($statement);
+        return new MatchedMutationStatementHandle($statement);
     }
 
     private function bind(
         #[SensitiveParameter]
-        MatchedMutationHandle $statement,
+        MatchedMutationStatementHandle $statement,
         string $parameter,
         #[SensitiveParameter]
         int|string|bool|null $value,
@@ -445,7 +445,7 @@ final class MatchedMutationDriver
         }
     }
 
-    private function execute(#[SensitiveParameter] MatchedMutationHandle $statement, Stage $stage, Site $site, bool $gated = true): void
+    private function execute(#[SensitiveParameter] MatchedMutationStatementHandle $statement, Stage $stage, Site $site, bool $gated = true): void
     {
         if ($gated) {
             $this->gate($stage);
@@ -456,7 +456,7 @@ final class MatchedMutationDriver
     }
 
     /** @return list<mixed>|false */
-    private function fetch(#[SensitiveParameter] MatchedMutationHandle $statement, Stage $stage, Site $fetchSite, Site $errorCodeSite): array|false
+    private function fetch(#[SensitiveParameter] MatchedMutationStatementHandle $statement, Stage $stage, Site $fetchSite, Site $errorCodeSite): array|false
     {
         $this->gate($stage);
         $row = $this->driverCall($statement, static fn(): mixed => $statement->fetchNum(), $fetchSite);
@@ -493,7 +493,7 @@ final class MatchedMutationDriver
      */
     private function withinCursor(
         #[SensitiveParameter]
-        MatchedMutationHandle $statement,
+        MatchedMutationStatementHandle $statement,
         Stage $stage,
         Site $cursorSite,
         #[SensitiveParameter]

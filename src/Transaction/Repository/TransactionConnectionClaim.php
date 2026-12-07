@@ -82,9 +82,19 @@ final class TransactionConnectionClaim
      */
     public static function acquireLease(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): TransactionConnectionLease
     {
+        return self::tryAcquireLease($pdo, $registration)
+            ?? throw new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
+    }
+
+    /**
+     * The same single acquisition predicate as {@see self::acquireLease()}, answering a refusal with null so a caller
+     * can raise it in a frame that carries no PDO. Memory only; a refusal touches nothing of another participant.
+     */
+    public static function tryAcquireLease(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): ?TransactionConnectionLease
+    {
         $state = self::state($pdo);
         if ($state === null || $state->liveRegistration() !== $registration || $registration->hasLostAuthority() || $state->blocks()) {
-            throw new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
+            return null;
         }
         $state->lease = new TransactionConnectionLease();
 

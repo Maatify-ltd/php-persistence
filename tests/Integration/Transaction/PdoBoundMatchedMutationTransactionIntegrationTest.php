@@ -447,12 +447,17 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertTrue($owner->isStopped());
     }
 
+    /** Enables exception arguments for the trace witnesses; tearDown restores the setting. */
+    private function captureArguments(): void
+    {
+        $this->previousIgnoreArgs ??= ini_get('zend.exception_ignore_args');
+        ini_set('zend.exception_ignore_args', '0');
+    }
+
     /** Kills the connection's own server session before the root runs, so its admission probe really fails. */
     private function killedConnection(int $mode): PDO
     {
-        // Argument capture is enabled for the admission witnesses; restored by tearDown.
-        $this->previousIgnoreArgs ??= ini_get('zend.exception_ignore_args');
-        ini_set('zend.exception_ignore_args', '0');
+        $this->captureArguments();
         $pdo = $this->connection(PDO::class, false, $mode);
         $this->observer->exec('KILL ' . (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()'));
 
@@ -573,5 +578,57 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertNotSame(1062, $receipt->failureDriverCode, 'No code is copied from the external object.');
         self::assertNotSame('23000', $receipt->failureSqlState);
         $this->assertAdmissionFailedBeforeAnyStart($root, $owner, $ran);
+    }
+
+    public function testKnownLeaseRefusalsOfARootAreTraceCleanAndTouchNoLeaseOrDriver(): void
+    {
+        $this->captureArguments();
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $busy = null;
+        $nested = $owner->newTransaction();
+        $outer = $owner->newTransaction();
+        $outer->run(function (Owner $context) use ($pdo, $nested, &$busy): void {
+            try {
+                $nested->run(static fn(): null => null);
+            } catch (InvalidTransactionConfigurationException $refused) {
+                $busy = $refused;
+            }
+            $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+        });
+        self::assertNotNull($busy, 'A busy connection refuses a second root.');
+        self::assertSame([], TraceBoundary::driverFrames($busy));
+        self::assertSame($nested->settlement(), $nested->failureOf($busy));
+        self::assertSame(RootOwnership::NotAdmitted, $nested->settlement()?->ownership);
+        self::assertSame(HostAction::None, $nested->settlement()->hostAction);
+        self::assertSame(Outcome::NotStarted, $nested->transactionOutcome());
+        self::assertSame(Outcome::Committed, $outer->transactionOutcome(), 'The refusal touched nothing of the running root.');
+        self::assertSame('8', $this->stored('v', 1));
+
+        $lostPdo = $this->connection();
+        $lostOwner = Owner::strictIdentity($lostPdo);
+        try {
+            $lostOwner->newTransaction()->run(static function () use ($lostPdo): void {
+                $lostPdo->exec('START TRANSACTION');
+                $lostPdo->exec('ROLLBACK');
+            });
+        } catch (Throwable) {
+            // The first root ends stopped; only the later refusal is under test.
+        }
+        self::assertTrue($lostOwner->isStopped());
+        $ran = false;
+        $retired = $lostOwner->newTransaction();
+        try {
+            $retired->run(static function () use (&$ran): void {
+                $ran = true;
+            });
+            self::fail('A stopped connection refuses a new root.');
+        } catch (InvalidTransactionConfigurationException $refused) {
+            self::assertSame([], TraceBoundary::driverFrames($refused));
+            self::assertSame($retired->settlement(), $retired->failureOf($refused));
+        }
+        self::assertFalse($ran, 'No callback ran.');
+        self::assertSame(HostAction::None, $retired->settlement()?->hostAction);
+        self::assertTrue($lostOwner->isStopped(), 'The refusal left the stop in force.');
     }
 }
