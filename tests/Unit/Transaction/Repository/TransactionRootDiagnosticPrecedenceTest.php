@@ -12,6 +12,11 @@ use PDOException;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Throwable;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
+use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationAdmissionRecord;
+use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationFailureRecorder;
 use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationRootSeam;
 use Maatify\PhpPersistence\Transaction\Repository\TransactionAttemptConnection;
 use Maatify\PhpPersistence\Transaction\Repository\TransactionAttemptExecution;
@@ -186,5 +191,97 @@ final class TransactionRootDiagnosticPrecedenceTest extends TestCase
             self::assertNull($receipt->failureDriverCode, $kind);
             self::assertSame(['begin'], $pdo->trace, "$kind: no probe, rollback or hint after the loss.");
         }
+    }
+
+    /**
+     * @param \Closure(): ?string $admit
+     * @param (\Closure(Throwable): array{?string, ?int})|null $facts
+     *
+     * @return array{?Throwable, TransactionAttemptSettlementDTO, bool}
+     */
+    private static function admission(MatchedMutationScriptedPdo $pdo, \Closure $admit, ?\Closure $facts): array
+    {
+        $ran = false;
+        $seam = new MatchedMutationRootSeam(
+            $admit,
+            static fn(): bool => true,
+            static function (): void {},
+            static fn(): bool => true,
+            static fn(): ?Throwable => null,
+            static fn(bool $clean): bool => true,
+            static function (?Throwable $failure): void {},
+            $facts,
+        );
+        $execution = new TransactionAttemptExecution();
+        $execution->claim();
+        $thrown = null;
+        try {
+            $execution->root(new TransactionAttemptConnection($pdo, static fn(): bool => true), static function () use (&$ran): void {
+                $ran = true;
+            }, $seam);
+        } catch (Throwable $caught) {
+            $thrown = $caught;
+        }
+        $receipt = $execution->settlement();
+        self::assertNotNull($receipt);
+
+        return [$thrown, $receipt, $ran];
+    }
+
+    public function testAnAdmissionFailureTakesItsFactsFromTheAdmissionBoundaryAndNothingElse(): void
+    {
+        $pdo = self::pdo();
+        $pdo->pdoErrorInfo = ['23000', 1062, 'a borrowed holder or Host diagnostic'];
+        $record = new MatchedMutationAdmissionRecord();
+        $failure = new RuntimeException('probe not acknowledged');
+        $record->note($failure, ['08006', 2013]);
+        [$thrown, $receipt, $ran] = self::admission($pdo, static function () use ($failure): never {
+            throw $failure;
+        }, static fn(Throwable $f): array => $record->factsOf($f));
+
+        self::assertSame($failure, $thrown);
+        self::assertFalse($ran);
+        self::assertSame(['08006', 2013], [$receipt->failureSqlState, $receipt->failureDriverCode]);
+        self::assertSame(Stage::Admission, $receipt->failureStage);
+        self::assertSame(Outcome::NotStarted, $receipt->transactionOutcome);
+        self::assertSame([], $pdo->trace, 'Failed admission reaches no START, probe or diagnostic read of the holder.');
+        self::assertSame(0, $pdo->diagnosticReads);
+
+        $other = new RuntimeException('another failure');
+        self::assertSame([null, null], $record->factsOf($other), 'Facts belong to the exact recorded failure only.');
+    }
+
+    public function testUnprovenAdmissionFactsStayNullAndNoHolderFactIsBorrowed(): void
+    {
+        $pdo = self::pdo();
+        $pdo->pdoErrorInfo = ['23000', 1062, 'must not be borrowed'];
+        $failure = new RuntimeException('external');
+        [$thrown, $receipt] = self::admission($pdo, static function () use ($failure): never {
+            throw $failure;
+        }, static fn(Throwable $f): array => [null, null]);
+
+        self::assertSame($failure, $thrown);
+        self::assertNull($receipt->failureSqlState);
+        self::assertNull($receipt->failureDriverCode);
+        self::assertSame(0, $pdo->diagnosticReads);
+    }
+
+    public function testTheRecorderDisclosesOriginAndFactsOnlyForTheExactRecordedThrowable(): void
+    {
+        $recorder = new MatchedMutationFailureRecorder();
+        $first = new RuntimeException('first');
+        $recorder->record($first, Source::DriverReturnedFailure, Site::SessionProbeQuery, null, 'HY000', 2006);
+        $recorder->record(new RuntimeException('later'), Source::LibraryDetected, Site::AuthorityGate, null, '23000', 1062);
+
+        self::assertSame(Source::DriverReturnedFailure, $recorder->sourceOf($first));
+        self::assertSame(['HY000', 2006], $recorder->factsOf($first));
+        $stranger = new RuntimeException('stranger');
+        self::assertNull($recorder->sourceOf($stranger));
+        self::assertSame([null, null], $recorder->factsOf($stranger));
+
+        $unproven = new MatchedMutationFailureRecorder();
+        $thrown = new RuntimeException('thrown');
+        $unproven->record($thrown, Source::ExternalCallThrew, Site::SessionProbeQuery, null, 'HY000', null);
+        self::assertSame([null, null], $unproven->factsOf($thrown), 'A state without its code is no proof.');
     }
 }

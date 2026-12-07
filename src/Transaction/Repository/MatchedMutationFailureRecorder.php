@@ -57,6 +57,23 @@ final class MatchedMutationFailureRecorder
         $this->duplicate = $duplicate;
     }
 
+    /** How the first recorded Throwable arose, only when this exact object is the recorded one. */
+    public function sourceOf(Throwable $failure): ?Source
+    {
+        return $this->failure?->get() === $failure ? $this->source : null;
+    }
+
+    /**
+     * The proven SQLSTATE and driver code of exactly this Throwable, or nulls. Nothing is borrowed from another
+     * operation or from the Throwable's own fields.
+     *
+     * @return array{?string, ?int}
+     */
+    public function factsOf(Throwable $failure): array
+    {
+        return $this->failure?->get() === $failure ? [$this->sqlState, $this->driverCode] : [null, null];
+    }
+
     /**
      * The evidence for exactly this Throwable. When the recorded object is another one, or nothing was recorded,
      * the origin is unproven and no other operation's fact is used.

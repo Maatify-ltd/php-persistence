@@ -27,6 +27,9 @@ final readonly class MatchedMutationRootSeam
      * @param Closure(): ?Throwable $stopCause The exact recorded cause of a stop, if still alive.
      * @param Closure(bool): bool $handOff Settles exactly this root's own lease; true only for an authentic handoff.
      * @param Closure(?Throwable): void $publish Publishes the exact first Throwable of this root.
+     * @param (Closure(Throwable): array{?string, ?int})|null $admissionFacts Proven driver facts of exactly this
+     *     admission failure, captured at the failing admission call under current authority; nulls when unproven.
+     *     Null keeps the holder's own facts.
      */
     public function __construct(
         public Closure $admit,
@@ -36,5 +39,6 @@ final readonly class MatchedMutationRootSeam
         public Closure $stopCause,
         public Closure $handOff,
         public Closure $publish,
+        public ?Closure $admissionFacts = null,
     ) {}
 }

@@ -9,6 +9,7 @@ use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use PDO;
 use PDOStatement;
 use Pdo\Mysql;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -133,7 +134,7 @@ final class TransactionAttemptConnection
      * @param Closure(): array<mixed> $info
      * @return list<list<mixed>>|null
      */
-    private function boundRows(PDOStatement $statement, Closure $info): ?array
+    private function boundRows(#[SensitiveParameter] PDOStatement $statement, #[SensitiveParameter] Closure $info): ?array
     {
         $rows = [];
         while (true) {

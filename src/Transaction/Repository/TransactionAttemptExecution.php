@@ -162,7 +162,7 @@ final class TransactionAttemptExecution
         try {
             $session = ($seam->admit)();
         } catch (Throwable $failure) {
-            $evidence->failed($failure, $connection->failureFacts(), false);
+            $evidence->failed($failure, $seam->admissionFacts === null ? $connection->failureFacts() : ($seam->admissionFacts)($failure), false);
             $evidence->finish(Observation::Unconfirmed, HostAction::StopAndReconcileConnection);
 
             throw $failure;

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Transaction\Repository;
 
 use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as MatchedFailureSite;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as MatchedFailureSource;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as MatchedStage;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
@@ -12,6 +14,7 @@ use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionExcepti
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use PDO;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -80,8 +83,7 @@ final class PdoBoundMatchedMutationTransaction
      *
      * @throws TransactionLifecycleException If this root already ran or reentered, or was not issued by an owner.
      * @throws InvalidTransactionConfigurationException If the connection is ineligible or claimed by another participant.
-     * @throws MatchedMutationExecutionException For an unconfirmed probe or a lost authority at a matched boundary.
-     * @throws TransactionExecutionException If a transaction control or the terminal handoff could not be confirmed.
+     * @throws TransactionExecutionException If the admission probe was not confirmed (library-detected or driver-returned failure; the matched exception is its previous), a transaction control or the terminal handoff could not be confirmed, or authority was lost.
      * @throws Throwable The first callback, driver or Host throwable is preserved unchanged.
      */
     public function run(callable $work): mixed
@@ -118,8 +120,9 @@ final class PdoBoundMatchedMutationTransaction
 
         $gate = static fn(): bool => TransactionConnectionClaim::isRootGateOpen($pdo, $lease);
         $guarded = $registration->guardedNonStrict;
+        $admission = new MatchedMutationAdmissionRecord();
         $seam = new MatchedMutationRootSeam(
-            static fn(): ?string => self::admit($pdo, $gate, $guarded),
+            static fn(): ?string => self::admit($pdo, $gate, $guarded, $admission),
             static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease),
             static function () use ($pdo, $lease): void {
                 TransactionConnectionClaim::leaveRootCallback($pdo, $lease);
@@ -143,6 +146,7 @@ final class PdoBoundMatchedMutationTransaction
             function (?Throwable $failure): void {
                 $this->first = $failure;
             },
+            static fn(Throwable $failure): array => $admission->factsOf($failure),
         );
 
         return $execution->root(
@@ -156,11 +160,32 @@ final class PdoBoundMatchedMutationTransaction
      * Memory-gated qualified admission on the shared matched driver. Returns the session id of a proven idle,
      * eligible connection, or null for a known refusal; a probe that cannot be proven throws.
      *
+     * A failure the library itself detected or reported by return value while proving admission leaves as a
+     * {@see TransactionExecutionException}, with the facts proven at that exact call under current authority. A
+     * Throwable of an external call, or any other Throwable, leaves as the exact object, never relabelled.
+     *
      * @param \Closure(): bool $gate
+     * @param MatchedMutationAdmissionRecord $admission Receives the exact failure and its proven facts for the engine.
      */
-    private static function admit(PDO $pdo, \Closure $gate, bool $guarded): ?string
+    private static function admit(#[SensitiveParameter] PDO $pdo, \Closure $gate, bool $guarded, MatchedMutationAdmissionRecord $admission): ?string
     {
-        if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate)) {
+        $recorder = new MatchedMutationFailureRecorder();
+        try {
+            return self::qualify($pdo, $gate, $guarded, $recorder);
+        } catch (Throwable $failure) {
+            $source = $recorder->sourceOf($failure);
+            $out = $source === MatchedFailureSource::LibraryDetected || $source === MatchedFailureSource::DriverReturnedFailure
+                ? new TransactionExecutionException('The bound transaction admission could not be confirmed.', previous: $failure)
+                : $failure;
+            $admission->note($out, $recorder->factsOf($failure));
+
+            throw $out;
+        }
+    }
+
+    private static function qualify(#[SensitiveParameter] PDO $pdo, \Closure $gate, bool $guarded, MatchedMutationFailureRecorder $recorder): ?string
+    {
+        if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate, $recorder)) {
             return null;
         }
         if (! $gate()) {
@@ -169,11 +194,14 @@ final class PdoBoundMatchedMutationTransaction
         if (! in_array($pdo->getAttribute(PDO::ATTR_ERRMODE), [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true)) {
             return null;
         }
-        $driver = new MatchedMutationDriver($pdo, $gate);
+        $driver = new MatchedMutationDriver($pdo, $gate, $recorder);
         $prior = $driver->activityHint();
         [$session, $active] = $driver->inspect(MatchedStage::Probe, $guarded);
         if ($prior !== $active) {
-            throw new MatchedMutationExecutionException('The transaction state changed while the bound transaction was admitted.', MatchedStage::Probe);
+            $drift = new MatchedMutationExecutionException('The transaction state changed while the bound transaction was admitted.', MatchedStage::Probe);
+            $recorder->record($drift, MatchedFailureSource::LibraryDetected, MatchedFailureSite::AdmissionEligibility);
+
+            throw $drift;
         }
         $modes = explode(',', $session['sqlMode']);
         $strict = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);

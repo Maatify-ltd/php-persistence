@@ -15,6 +15,7 @@ use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum as 
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptOwnershipEnum as RootOwnership;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationTransaction as Root;
@@ -23,6 +24,7 @@ use Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt 
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
 use PDOException;
+use PDOStatement;
 use Pdo\Mysql;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionClass;
@@ -439,5 +441,139 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertSame($receipt, $root->failureOf($escaped));
         self::assertSame('7', $this->stored('v', 1), 'Nothing was committed.');
         self::assertTrue($owner->isStopped());
+    }
+
+    /** Kills the connection's own server session before the root runs, so its admission probe really fails. */
+    private function killedConnection(int $mode): PDO
+    {
+        $pdo = $this->connection(PDO::class, false, $mode);
+        $this->observer->exec('KILL ' . (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()'));
+
+        return $pdo;
+    }
+
+    private function assertAdmissionFailedBeforeAnyStart(Root $root, Owner $owner, bool $ran): void
+    {
+        self::assertFalse($ran, 'No callback runs for a failed admission.');
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Stage::Admission, $receipt->failureStage);
+        self::assertSame(Outcome::NotStarted, $receipt->transactionOutcome, 'No START was dispatched.');
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction, 'An unconfirmed probe stops the connection.');
+        self::assertTrue($owner->isStopped());
+        self::assertSame('7', $this->stored('v', 1));
+    }
+
+    private static function assertNoRawDriverObjectInLibraryFrames(Throwable $failure): void
+    {
+        $source = dirname(__DIR__, 3) . '/src/';
+        for ($link = $failure; $link !== null; $link = $link->getPrevious()) {
+            foreach ($link->getTrace() as $frame) {
+                if (! isset($frame['file']) || ! str_starts_with($frame['file'], $source)) {
+                    continue;
+                }
+                foreach ($frame['args'] ?? [] as $argument) {
+                    self::assertNotInstanceOf(PDO::class, $argument, 'A library frame never carries the raw PDO.');
+                    self::assertNotInstanceOf(PDOStatement::class, $argument, 'A library frame never carries a raw statement.');
+                }
+            }
+        }
+    }
+
+    public function testARealProbeFailureInExceptionModeKeepsTheExactPdoExceptionWithItsOwnProvenFacts(): void
+    {
+        $pdo = $this->killedConnection(PDO::ERRMODE_EXCEPTION);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $ran = false;
+        try {
+            $root->run(static function () use (&$ran): void {
+                $ran = true;
+            });
+            self::fail('A root whose admission probe failed never runs.');
+        } catch (PDOException $driver) {
+            $receipt = $root->settlement();
+            self::assertNotNull($receipt);
+            self::assertSame($receipt, $root->failureOf($driver), 'The exact driver exception is the first Throwable.');
+            self::assertNotNull($receipt->failureSqlState, 'The same call proved its own facts under current authority.');
+            self::assertSame($driver->errorInfo[0] ?? null, $receipt->failureSqlState);
+            self::assertSame($driver->errorInfo[1] ?? null, $receipt->failureDriverCode);
+            self::assertNoRawDriverObjectInLibraryFrames($driver);
+        }
+        $this->assertAdmissionFailedBeforeAnyStart($root, $owner, $ran);
+    }
+
+    public function testALibraryDetectedProbeFailureLeavesAsTransactionExecutionExceptionWithTheCallsFacts(): void
+    {
+        $pdo = $this->killedConnection(PDO::ERRMODE_SILENT);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $ran = false;
+        try {
+            $root->run(static function () use (&$ran): void {
+                $ran = true;
+            });
+            self::fail('A root whose admission probe was not acknowledged never runs.');
+        } catch (TransactionExecutionException $failure) {
+            self::assertSame(TransactionExecutionException::class, $failure::class, 'The matched engine type does not escape the root.');
+            self::assertInstanceOf(MatchedMutationExecutionException::class, $failure->getPrevious());
+            $receipt = $root->settlement();
+            self::assertNotNull($receipt);
+            self::assertSame($receipt, $root->failureOf($failure));
+            self::assertNotNull($receipt->failureSqlState, 'The probe query that returned false proved its own facts.');
+            self::assertNotNull($receipt->failureDriverCode);
+            self::assertNoRawDriverObjectInLibraryFrames($failure);
+        }
+        $this->assertAdmissionFailedBeforeAnyStart($root, $owner, $ran);
+    }
+
+    /** @return iterable<string, array{callable(): Throwable}> */
+    public static function externalAdmissionThrowables(): iterable
+    {
+        yield 'same package type' => [static fn(): Throwable => new TransactionExecutionException('thrown by the Host error handler')];
+        yield 'engine Error' => [static fn(): Throwable => new \Error('thrown by the Host error handler')];
+        $mismatching = static function (): Throwable {
+            $external = new PDOException('thrown by the Host error handler');
+            $external->errorInfo = ['23000', 1062, 'external, unrelated to the failing call'];
+
+            return $external;
+        };
+        yield 'mismatching PDOException' => [$mismatching];
+    }
+
+    /** @param callable(): Throwable $make */
+    #[DataProvider('externalAdmissionThrowables')]
+    public function testAnExternalThrowableOfARealAdmissionWarningKeepsItsIdentityAndCopiesNoCodes(callable $make): void
+    {
+        $pdo = $this->killedConnection(PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $external = $make();
+        $origin = null;
+        set_error_handler(static function (int $level, string $message) use ($external, &$origin): never {
+            $origin ??= [$level, $message];
+
+            throw $external;
+        });
+        $ran = false;
+        try {
+            $root->run(static function () use (&$ran): void {
+                $ran = true;
+            });
+            self::fail('A root whose admission was interrupted never runs.');
+        } catch (Throwable $escaped) {
+            self::assertSame($external, $escaped, 'The exact external object escapes, never relabelled.');
+        } finally {
+            restore_error_handler();
+        }
+        self::assertNotNull($origin);
+        self::assertSame(E_WARNING, $origin[0]);
+        self::assertStringStartsWith('PDO', $origin[1], 'The interruption is a real PDO warning during the admission probe.');
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame($receipt, $root->failureOf($escaped));
+        self::assertNotSame(1062, $receipt->failureDriverCode, 'No code is copied from the external object.');
+        self::assertNotSame('23000', $receipt->failureSqlState);
+        $this->assertAdmissionFailedBeforeAnyStart($root, $owner, $ran);
     }
 }
