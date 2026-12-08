@@ -460,44 +460,59 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertTrue($owner->isStopped());
     }
 
-    public function testASwallowedStopWithNoLiveCauseEscapesTheDistinctFallbackNeverAFabricatedDriverCause(): void
+    public function testASwallowedStopEscapesTheExactLiveCauseOrTheDistinctFallbackNeverAFabricatedDriverCause(): void
     {
         $pdo = $this->connection();
         $owner = Owner::strictIdentity($pdo);
         $root = $owner->newTransaction();
         $session = (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()');
-        $before = [];
+        $probe = new \stdClass();
+        $probe->weak = null;
+        $probe->aliveAtReturn = null;
+        $first = null;
         try {
-            $root->run(function (Owner $context) use ($pdo, $session, &$before): string {
+            $root->run(function (Owner $context) use ($pdo, $session, $probe): string {
                 $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
                 $this->observer->exec('KILL ' . $session);
                 try {
                     $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 8]);
-                } catch (Throwable) {
-                    // Swallowed without keeping the Throwable: the registry holds its cause only weakly.
+                } catch (Throwable $child) {
+                    // Only a weak reference to the actual child failure is kept; nothing retains it strongly.
+                    $probe->weak = \WeakReference::create($child);
                 }
+                unset($child);
                 gc_collect_cycles();
-                $before = [$pdo->inTransaction()];
+                // The liveness of the recorded cause at the moment the callback returns, observed and not inferred.
+                $probe->aliveAtReturn = $probe->weak instanceof \WeakReference && $probe->weak->get() !== null;
 
                 return 'ignored';
             });
-            self::fail('A root whose callback swallowed a stop never returns normally.');
         } catch (Throwable $escaped) {
-            if (extension_loaded('xdebug') && ini_get('xdebug.mode') !== '' && str_contains((string) ini_get('xdebug.mode'), 'develop')) {
-                // Xdebug develop mode retains the child's Throwable through its trace, so the recorded cause is still alive.
-                self::assertTrue($escaped instanceof PDOException || $escaped instanceof TransactionExecutionException);
-            } else {
-                self::assertInstanceOf(TransactionExecutionException::class, $escaped);
-                self::assertSame('The bound transaction authority was lost during the callback.', $escaped->getMessage(), 'The fallback is the engine\'s own, distinct from a recorded cause.');
-            }
+            $first = $escaped;
+        }
+        self::assertNotNull($first, 'A root whose callback swallowed a stop never returns normally.');
+        self::assertInstanceOf(\WeakReference::class, $probe->weak, 'The child really failed because the session was killed.');
+        $noRetention = !(extension_loaded('xdebug') && str_contains((string) ini_get('xdebug.mode'), 'develop'));
+        if ($probe->aliveAtReturn === true) {
+            self::assertFalse($noRetention, 'In the qualified no-retention environment the swallowed cause must be collected.');
+            self::assertSame($probe->weak->get(), $first, 'While the recorded cause is really alive, exactly that object escapes.');
+        } else {
+            self::assertNull($probe->weak->get() ?? null, 'The cause was really absent.');
+            self::assertInstanceOf(TransactionExecutionException::class, $first);
+            self::assertSame('The bound transaction authority was lost during the callback.', $first->getMessage(), 'The fallback is the engine\'s own, distinct from a recorded cause.');
+        }
+        if ($noRetention) {
+            self::assertFalse($probe->aliveAtReturn, 'Qualified run: the cause is actually absent and the fallback escaped.');
         }
         $receipt = $root->settlement();
         self::assertNotNull($receipt);
         self::assertSame(Outcome::Unknown, $receipt->transactionOutcome);
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
-        self::assertNull($receipt->failureSqlState, 'No driver state is attributed to the library fallback.');
-        self::assertNull($receipt->failureDriverCode);
-        self::assertSame($receipt, $root->failureOf($escaped));
+        if ($probe->aliveAtReturn !== true) {
+            self::assertNull($receipt->failureSqlState, 'No driver state is attributed to the library fallback.');
+            self::assertNull($receipt->failureDriverCode);
+        }
+        self::assertSame($receipt, $root->failureOf($first));
         self::assertSame(['7', '7'], [$this->stored('v', 1), $this->stored('v', 2)], 'Nothing was committed.');
         self::assertTrue($owner->isStopped());
     }
@@ -714,20 +729,49 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertSame($receipt, $root->failureOf($first));
         self::assertNull($root->failureOf(new \RuntimeException('first')), 'A same-type twin is not the first Throwable.');
         self::assertNull($root->failureOf(new \RuntimeException('wrapper', 0, $first)), 'A wrapper is not the first Throwable.');
-        $weak = \WeakReference::create($pdo);
-        unset($pdo, $owner);
-        gc_collect_cycles();
-        self::assertSame($receipt, $root->failureOf($first), 'The historical read keeps answering after the owner and connection references are gone.');
-        self::assertSame($receipt, $root->settlement());
-        if (!extension_loaded('xdebug')) {
-            $this->owned = [];
-            gc_collect_cycles();
-            unset($escaped, $seenFirst);
-            self::assertNull($weak->get(), 'The registry never keeps the connection alive.');
-        }
+        self::assertSame($receipt, $root->failureOf($first), 'The historical read answers while everything is still alive.');
     }
 
-    public function testADestroyedSuspendedRootSendsNothingMoreStopsTheConnectionAndFencesTheLease(): void
+    public function testTheHistoricalRootReadsSurviveTheCollectionOfItsConnection(): void
+    {
+        $pdo = $this->connection();
+        $weak = \WeakReference::create($pdo);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $first = new \RuntimeException('first');
+        $seenFirst = null;
+        try {
+            $root->run(function (Owner $context) use ($pdo, $first): void {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+
+                throw $first;
+            });
+        } catch (Throwable $escaped) {
+            $seenFirst = $escaped;
+        }
+        self::assertSame($first, $seenFirst);
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::RolledBack, $receipt->transactionOutcome);
+        self::assertSame('7', $this->stored('v', 1), 'The unit was rolled back.');
+
+        // Remove every strong reference to the connection: the fixture list, the owner, the local and the Throwable's frames.
+        unset($pdo, $owner, $escaped);
+        $this->owned = [];
+        gc_collect_cycles();
+
+        $noRetention = !(extension_loaded('xdebug') && str_contains((string) ini_get('xdebug.mode'), 'develop'));
+        if ($noRetention) {
+            self::assertNull($weak->get(), 'Qualified no-retention run: neither the root, its first Throwable nor the registry keeps the connection alive.');
+        }
+        // The same historical answers, whether or not the connection was collected, with the actual root and first Throwable kept.
+        self::assertSame($receipt, $root->settlement());
+        self::assertSame($receipt, $root->failureOf($first));
+        self::assertSame(Outcome::RolledBack, $root->transactionOutcome());
+        self::assertNull($root->failureOf(new \RuntimeException('first')));
+    }
+
+    public function testADestroyedSuspendedRootStopsTheConnectionFencesTheLeaseAndCommitsNothing(): void
     {
         $pdo = $this->connection();
         $owner = Owner::strictIdentity($pdo);
@@ -741,95 +785,107 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         $fiber->start();
         self::assertTrue($fiber->isSuspended());
         self::assertSame([null, Outcome::Unknown], [$root->settlement(), $root->transactionOutcome()], 'Suspended inside the callback: no receipt, START acknowledged.');
+        self::assertSame('7', $this->stored('v', 1), 'The pending write is not visible to another connection.');
 
         $fiber = null; // The suspended lifecycle is destroyed: only memory-only finalization may run.
         gc_collect_cycles();
 
         $receipt = $root->settlement();
         self::assertNotNull($receipt, 'The interrupted lifecycle still publishes its terminal receipt.');
-        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No end was acknowledged and none was sent.');
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No end was acknowledged.');
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
-        self::assertTrue($pdo->inTransaction(), 'The driver state is untouched: no ROLLBACK was sent on the PDO.');
-        self::assertTrue($owner->isStopped());
-        self::assertSame('7', $this->stored('v', 1), 'The uncommitted write is not visible.');
+        self::assertTrue($owner->isStopped(), 'The registry state is stopped.');
+        self::assertSame('7', $this->stored('v', 1), 'Nothing was committed (an end of either kind would also leave this value: the scripted ledger test proves no I/O).');
         try {
             $owner->newTransaction()->run(static fn(): string => 'never');
             self::fail('A stopped connection takes no new root.');
         } catch (InvalidTransactionConfigurationException) {
             // The lease was fenced, not cleared.
         }
-        try {
-            $owner->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 8]);
-            self::fail('A stopped connection takes no standalone attempt.');
-        } catch (Throwable $refused) {
-            self::assertTrue($refused instanceof InvalidTransactionConfigurationException || $refused instanceof TransactionExecutionException);
-        }
-        self::assertSame('7', $this->stored('v', 2));
+        self::assertSame($receipt, $root->settlement(), 'The receipt stays the one immutable receipt.');
     }
 
-    public function testACallbackThatLeavesAChildUnfinishedSendsNothingMoreAndAChildHandbackNeverReleasesTheRoot(): void
+    public function testACallbackThatLeavesAChildUnfinishedSendsNothingMoreAndAChildFinalizationNeverReleasesTheRoot(): void
     {
         $pdo = $this->connection(PDO::class, false, PDO::ERRMODE_WARNING);
         $owner = Owner::strictIdentity($pdo);
         $root = $owner->newTransaction();
-        $childFiber = null;
-        $inside = null;
-        // The child's own real driver warning suspends its Fiber while the child is still pending.
-        set_error_handler(static function (): bool {
-            if (\Fiber::getCurrent() !== null) {
+        $held = new PendingChildHolder();
+        $firstEscaped = null;
+        // The pending child's own real driver warning suspends its Fiber while it is still pending.
+        set_error_handler(static function () use ($held): bool {
+            if ($held->fiber instanceof \Fiber && \Fiber::getCurrent() === $held->fiber) {
                 \Fiber::suspend();
             }
 
             return true;
         });
         try {
-            $root->run(function (Owner $context) use ($pdo, &$childFiber, &$inside): string {
-                $childFiber = new \Fiber(function () use ($context, $pdo): void {
-                    $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+            $root->run(function (Owner $context) use ($pdo, $held): string {
+                // A first child finishes and is pending in the root transaction: an uncommitted write.
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+                $pending = $context->newAttempt();
+                $held->child = $pending;
+                $fiber = new \Fiber(function () use ($pending, $pdo): void {
+                    $pending->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
                 });
-                $childFiber->start();
-                $inside = $childFiber->isSuspended();
+                $held->fiber = $fiber;
+                $fiber->start();
+                $held->inside = $fiber->isSuspended();
 
                 return 'left unfinished';
             });
-            self::fail('A root whose child is still pending never returns normally.');
         } catch (Throwable $escaped) {
-            self::assertInstanceOf(TransactionExecutionException::class, $escaped);
+            $firstEscaped = $escaped;
         } finally {
             restore_error_handler();
         }
-        self::assertTrue($inside, 'The child really was suspended mid-run.');
+        self::assertTrue($held->inside, 'The child really was suspended mid-run.');
+        self::assertInstanceOf(TransactionExecutionException::class, $firstEscaped, 'A pending child means the root never returns normally; no driver code is fabricated.');
+        $child = $held->child;
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt::class, $child);
         $receipt = $root->settlement();
         self::assertNotNull($receipt);
         self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No end was sent while a child was pending.');
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
-        self::assertTrue($owner->isStopped());
-        self::assertSame('7', $this->stored('v', 1));
+        self::assertSame($receipt, $root->failureOf($firstEscaped));
+        self::assertTrue($owner->isStopped(), 'The registry state is stopped.');
+        self::assertSame([null], [$child->settlement()], 'The suspended child has not settled.');
+        self::assertSame(['7', '7'], [$this->stored('v', 2), $this->stored('v', 1)], 'The earlier successful child write was never committed and is absent from another connection.');
 
-        // The suspended child's lifecycle is destroyed afterwards: its own handback cannot release or clear the root.
+        // The suspended child is destroyed afterwards: its own finalization may refuse but never releases or clears the root.
         $destroyed = null;
-        $destroy = static function () use (&$childFiber): void {
-            $childFiber = null;
+        $destroy = static function () use ($held): void {
+            $held->fiber = null;
             gc_collect_cycles();
         };
         try {
             $destroy();
         } catch (Throwable $refused) {
-            // The child's own finalization may only refuse: its authority is gone. It is never a release.
             $destroyed = $refused;
         }
+        $childReceipt = $child->settlement();
+        self::assertNotNull($childReceipt, 'The child publishes its terminal receipt when its lifecycle ends.');
+        self::assertSame(Disposition::DiscardRequired, $childReceipt->disposition, 'An abandoned child grants no clearance.');
         if ($destroyed instanceof Throwable) {
+            // An exception that really escaped the abandonment is the memory-gate refusal, never a fabricated driver cause.
             self::assertInstanceOf(MatchedMutationExecutionException::class, $destroyed);
+            $evidence = $owner->failureOf($child, $destroyed);
+            self::assertTrue(
+                $evidence === null || ($evidence->verifiedTargetExecuteDuplicate === false && $evidence->sqlState === null && $evidence->driverCode === null),
+                'No duplicate-key evidence or driver code is invented for an authority refusal.',
+            );
         }
-        self::assertTrue($owner->isStopped(), 'A child handback grants no clearance.');
-        self::assertSame($receipt, $root->settlement(), 'The root receipt stays the one immutable receipt.');
+        self::assertTrue($owner->isStopped(), 'A child finalization grants no clearance.');
+        self::assertSame($receipt, $root->settlement(), 'The root receipt is unchanged by the child finalization.');
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome);
         try {
             $owner->newTransaction()->run(static fn(): string => 'never');
             self::fail('A stopped connection takes no new root.');
         } catch (InvalidTransactionConfigurationException) {
             // Still fenced.
         }
-        self::assertSame('7', $this->stored('v', 2));
+        self::assertSame(['7', '7'], [$this->stored('v', 2), $this->stored('v', 1)], 'Still nothing committed.');
     }
 
     /** Enables exception arguments for the trace witnesses; tearDown restores the setting. */

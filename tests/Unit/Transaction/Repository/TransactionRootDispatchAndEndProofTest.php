@@ -110,20 +110,21 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
     public function testAStartRefusedBeforeDispatchIsNotStartedAndDispatchesNothing(): void
     {
         $pdo = self::pdo();
-        $state = new \stdClass();
-        $state->closed = false;
+        $state = new RootGateState();
+        $empty = RootGateState::ledger($pdo);
         [$thrown, $receipt] = self::root(
             $pdo,
             static fn(): string => 'never',
-            static function () use ($state): void {
+            static function () use ($state, $pdo): void {
                 $state->closed = true; // The authority is gone before START reaches the driver.
+                $state->snapshot = RootGateState::ledger($pdo);
             },
-            static fn(): bool => $state->closed !== true,
+            static fn(): bool => !$state->closed,
         );
 
         self::assertNotNull($thrown);
-        self::assertSame([], $pdo->controls, 'The refused START never reached the driver.');
-        self::assertSame([], $pdo->calls);
+        self::assertSame($empty, $state->snapshot, 'Nothing had been sent or read before the closure boundary.');
+        self::assertSame($empty, RootGateState::ledger($pdo), 'The refused START left every call, trace, control, diagnostic, status, attribute and rowCount ledger empty.');
         self::assertSame(Outcome::NotStarted, $receipt->transactionOutcome, 'A gate refusal is never recorded as a sent START.');
     }
 
@@ -150,7 +151,8 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
         self::assertSame(Stage::Begin, $receipt->failureStage);
         self::assertSame(Observation::Unconfirmed, $receipt->connectionObservation);
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
-        self::assertNotContains('hint', $pdo->trace, 'No inTransaction read follows the failed START.');
+        self::assertSame(['begin'], $pdo->calls, 'The failed START is the last and only driver operation.');
+        self::assertSame(['begin'], $pdo->trace, 'No probe, hint or control follows the failed START.');
     }
 
     /** @return iterable<string, array{Throwable|false}> */
@@ -176,6 +178,8 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
         self::assertSame(Stage::Commit, $receipt->failureStage);
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
         self::assertCount(2, array_keys($pdo->calls, 'query:id', true), 'No idle confirmation was attempted after the failed end.');
+        self::assertSame('commit', end($pdo->calls), 'The failed COMMIT is the last driver operation.');
+        self::assertSame('commit', end($pdo->trace), 'No hint, probe or control follows the failed COMMIT.');
     }
 
     public function testAnAcknowledgedCommitFollowedByAFailedIdleConfirmationStaysCommittedButUnconfirmed(): void
@@ -191,6 +195,7 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
         self::assertSame(Stage::ConfirmAfterEnd, $receipt->failureStage);
         self::assertSame(Observation::Unconfirmed, $receipt->connectionObservation);
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertSame('query:id', end($pdo->trace), 'The failed confirmation is the last operation: no hint, retry or control follows.');
     }
 
     public function testAnAcknowledgedRollbackFollowedByAFailedIdleConfirmationKeepsTheFirstThrowable(): void
@@ -206,6 +211,7 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
         self::assertSame($first, $thrown, 'The exact callback Throwable keeps precedence over the cleanup failure.');
         self::assertSame(['begin', 'savepoint', 'release', 'rollback'], $pdo->controls);
         self::assertSame(Outcome::RolledBack, $receipt->transactionOutcome, 'An acknowledged ROLLBACK stays acknowledged.');
+        self::assertSame('query:id', end($pdo->trace), 'No hint, retry or further control follows the failed confirmation.');
         self::assertSame(Cleanup::Unconfirmed, $receipt->cleanupStatus);
         self::assertSame(Stage::ConfirmAfterEnd, $receipt->cleanupFailureStage);
         self::assertSame(Observation::Unconfirmed, $receipt->connectionObservation);
@@ -289,6 +295,8 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
         self::assertSame(0, $calls, 'The work never ran on an unproven session.');
         self::assertSame(['begin'], $pdo->controls, 'No savepoint, rollback or commit follows an unproven session.');
         self::assertNotContains('hint', $pdo->trace, 'No inTransaction read follows a failed session proof.');
+        self::assertSame(['begin'], array_values(array_filter($pdo->calls, static fn(string $call): bool => $call === 'begin')));
+        self::assertCount(1, array_keys($pdo->calls, 'query:id', true), 'No second proof, retry or end-probe follows the failed proof.');
         self::assertSame(Outcome::Unknown, $receipt->transactionOutcome);
         self::assertSame(Stage::ConfirmStart, $receipt->failureStage);
         self::assertSame(Observation::Unconfirmed, $receipt->connectionObservation);
@@ -326,30 +334,63 @@ final class TransactionRootDispatchAndEndProofTest extends TestCase
     public function testAClosedGateAfterTheCallbackReadsAndSendsNothingMoreOnEveryProbeCounter(): void
     {
         $pdo = self::pdo();
-        $shared = new \stdClass();
-        $shared->closed = false;
-        $shared->snapshot = null;
-        $state = static fn(): array => [$pdo->calls, $pdo->trace, $pdo->controlSql, $pdo->diagnosticReads, $pdo->errorCodeLog, $pdo->attributeReads, $pdo->rowCountReads];
+        $state = new RootGateState();
         [$thrown, $receipt] = self::root(
             $pdo,
-            static function () use ($shared): string {
-                $shared->closed = true;
+            static function () use ($state, $pdo): string {
+                // The actual closure boundary: authority closes, and everything so far is recorded before returning.
+                $state->closed = true;
+                $state->snapshot = RootGateState::ledger($pdo);
 
                 return 'payload';
             },
             null,
-            static function () use ($shared, $state): bool {
-                if ($shared->closed === true && $shared->snapshot === null) {
-                    $shared->snapshot = $state();
-                }
-
-                return $shared->closed !== true;
-            },
+            static fn(): bool => !$state->closed,
         );
 
         self::assertInstanceOf(TransactionExecutionException::class, $thrown);
-        self::assertNotNull($shared->snapshot);
-        self::assertSame($shared->snapshot, $state(), 'Not one driver call, diagnostic read, errorCode read, attribute read or rowCount read followed the closed gate.');
+        self::assertNotNull($state->snapshot);
+        self::assertSame($state->snapshot, RootGateState::ledger($pdo), 'Not one driver call, trace entry, control, workload, diagnostic, errorCode, attribute or rowCount read followed the closure boundary.');
+        self::assertSame(['begin', 'savepoint'], $pdo->controls, 'No end of any kind was sent.');
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome);
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+    }
+
+    public function testADestroyedSuspendedRootSendsNothingMoreOnAnyLedger(): void
+    {
+        $pdo = self::pdo();
+        $state = new RootGateState();
+        $execution = new TransactionAttemptExecution();
+        $execution->claim();
+        $seam = new MatchedMutationRootSeam(
+            static fn(): string => '14',
+            static fn(): bool => true,
+            static function (): void {},
+            static fn(): bool => !$state->closed,
+            static fn(): ?Throwable => null,
+            static fn(bool $clean): bool => true,
+            static function (?Throwable $failure): void {},
+        );
+        $fiber = new \Fiber(static function () use ($execution, $pdo, $seam, $state): void {
+            $execution->root(
+                new TransactionAttemptConnection($pdo, $seam->gate),
+                static function () use ($state, $pdo): void {
+                    $state->snapshot = RootGateState::ledger($pdo);
+                    \Fiber::suspend();
+                },
+                $seam,
+            );
+        });
+        $fiber->start();
+        self::assertSame([true, null], [$fiber->isSuspended(), $execution->settlement()], 'Suspended inside the callback: no receipt yet.');
+        self::assertNotNull($state->snapshot);
+
+        $fiber = null; // Destroyed while suspended: only memory-only finalization may run.
+        gc_collect_cycles();
+
+        $receipt = $execution->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame($state->snapshot, RootGateState::ledger($pdo), 'No driver call, probe, diagnostic read or control followed the destruction.');
         self::assertSame(Outcome::Unknown, $receipt->transactionOutcome);
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
     }
