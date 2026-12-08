@@ -102,6 +102,8 @@ final class MatchedMutationScriptedStatement extends PDOStatement
 
     public function errorCode(): ?string
     {
+        // Additive ledger of every errorCode() call by statement name, before any configured answer or fault.
+        $this->pdo->errorCodeLog[] = $this->name;
         if ($this->name === 'read') {
             ++$this->pdo->readErrorCodeChecks;
         }

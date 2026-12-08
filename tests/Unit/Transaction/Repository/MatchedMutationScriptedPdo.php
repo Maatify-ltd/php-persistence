@@ -57,6 +57,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** Times the locking read's statement was asked for its error code after an unsuccessful fetch. */
     public int $readErrorCodeChecks = 0;
 
+    /** @var list<string> Every statement errorCode() call by statement name, including configured answers and faults. Additive test seam. */
+    public array $errorCodeLog = [];
+
     /** Attribute reads on this connection. */
     public int $attributeReads = 0;
 

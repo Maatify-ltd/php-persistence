@@ -238,4 +238,49 @@ final class PdoBoundMatchedMutationTransactionAuthorityTest extends TestCase
         self::assertSame($owner, (new ReflectionProperty(Root::class, 'owner'))->getValue($root));
         self::assertNotSame($root, $owner->newTransaction(), 'Every call issues a fresh one-shot root.');
     }
+
+    public function testAStaleMissingOrForeignLeaseGrantsNoHandbackAndNoClearance(): void
+    {
+        $pdo = self::pdo();
+        $registration = self::registered($pdo);
+        $stale = Claim::acquireLease($pdo, $registration);
+        self::assertTrue(Claim::releaseLease($pdo, $stale));
+        self::assertFalse(Claim::releaseLease($pdo, $stale), 'A released token settles nothing twice.');
+        self::assertFalse(Claim::retireLease($pdo, $stale), 'A released token cannot retire the connection either.');
+        self::assertFalse(Claim::isLeaseCurrent($pdo, $stale));
+        self::assertFalse(Claim::isRootGateOpen($pdo, $stale), 'A stale token never opens the gate.');
+        self::assertFalse(Claim::enterRootCallback($pdo, $stale), 'A stale token never opens a callback phase.');
+
+        $current = Claim::acquireLease($pdo, $registration);
+        self::assertFalse(Claim::releaseLease($pdo, $stale), 'A stale token cannot release the current lease.');
+        self::assertFalse(Claim::retireLease($pdo, $stale));
+        self::assertTrue(Claim::isLeaseCurrent($pdo, $current), 'The current lease is untouched by a stale token.');
+        self::assertFalse(Claim::isStopped($pdo), 'No stale call recorded a stop.');
+
+        $other = self::pdo();
+        self::assertFalse(Claim::isLeaseCurrent($other, $current), 'A lease of another connection grants nothing here.');
+        self::assertFalse(Claim::releaseLease($other, $current), 'No registry entry: nothing to hand back.');
+        self::assertFalse(Claim::isRootGateOpen($other, $current));
+        self::assertFalse(Claim::isStopped($other), 'A missing entry is not a stop; it also grants no clearance.');
+        self::assertTrue(Claim::releaseLease($pdo, $current));
+    }
+
+    public function testAStaleChildTokenCannotSettleALaterChildNorTheRoot(): void
+    {
+        $pdo = self::pdo();
+        $registration = self::registered($pdo);
+        $root = Claim::acquireLease($pdo, $registration);
+        Claim::enterRootCallback($pdo, $root);
+        $first = Claim::acquireChildLease($pdo, $registration);
+        self::assertTrue(Claim::releaseChildLease($pdo, $first));
+
+        $second = Claim::acquireChildLease($pdo, $registration);
+        self::assertFalse(Claim::releaseChildLease($pdo, $first), 'A stale child token releases nothing.');
+        self::assertFalse(Claim::retireChildLease($pdo, $first), 'A stale child token retires nothing.');
+        self::assertTrue(Claim::isChildLeaseCurrent($pdo, $second));
+        self::assertTrue(Claim::isLeaseCurrent($pdo, $root));
+        self::assertFalse(Claim::isStopped($pdo));
+        self::assertTrue(Claim::releaseChildLease($pdo, $second));
+        self::assertTrue(Claim::releaseLease($pdo, $root), 'The root is released only by its own token, after its child handed back.');
+    }
 }

@@ -75,10 +75,10 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
     }
 
     /** @param class-string<PDO> $class */
-    private function connection(string $class = PDO::class, bool $emulated = false, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true): PDO
+    private function connection(string $class = PDO::class, bool $emulated = false, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true, bool $buffered = true): PDO
     {
         $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
-        $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_MULTI_STATEMENTS => false]);
+        $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_MULTI_STATEMENTS => false, Mysql::ATTR_USE_BUFFERED_QUERY => $buffered]);
         $this->owned[] = $pdo;
         try {
             $this->sessions[] = RootFixtureCleanup::register($pdo); // Exact session, read under the Host's own authority before any root exists.
@@ -378,7 +378,7 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
             self::fail('A root whose callback swallowed a stop never returns normally.');
         } catch (Throwable $escaped) {
             self::assertNotNull($swallowed, 'The child failed because the session was really killed.');
-            self::assertTrue($escaped === $swallowed || $escaped instanceof TransactionExecutionException);
+            self::assertSame($swallowed, $escaped, 'While the recorded cause is alive, exactly that object escapes.');
         }
         $receipt = $root->settlement();
         self::assertNotNull($receipt);
@@ -458,6 +458,378 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         self::assertSame($receipt, $root->failureOf($escaped));
         self::assertSame('7', $this->stored('v', 1), 'Nothing was committed.');
         self::assertTrue($owner->isStopped());
+    }
+
+    public function testASwallowedStopWithNoLiveCauseEscapesTheDistinctFallbackNeverAFabricatedDriverCause(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $session = (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+        $before = [];
+        try {
+            $root->run(function (Owner $context) use ($pdo, $session, &$before): string {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                $this->observer->exec('KILL ' . $session);
+                try {
+                    $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 8]);
+                } catch (Throwable) {
+                    // Swallowed without keeping the Throwable: the registry holds its cause only weakly.
+                }
+                gc_collect_cycles();
+                $before = [$pdo->inTransaction()];
+
+                return 'ignored';
+            });
+            self::fail('A root whose callback swallowed a stop never returns normally.');
+        } catch (Throwable $escaped) {
+            if (extension_loaded('xdebug') && ini_get('xdebug.mode') !== '' && str_contains((string) ini_get('xdebug.mode'), 'develop')) {
+                // Xdebug develop mode retains the child's Throwable through its trace, so the recorded cause is still alive.
+                self::assertTrue($escaped instanceof PDOException || $escaped instanceof TransactionExecutionException);
+            } else {
+                self::assertInstanceOf(TransactionExecutionException::class, $escaped);
+                self::assertSame('The bound transaction authority was lost during the callback.', $escaped->getMessage(), 'The fallback is the engine\'s own, distinct from a recorded cause.');
+            }
+        }
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome);
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertNull($receipt->failureSqlState, 'No driver state is attributed to the library fallback.');
+        self::assertNull($receipt->failureDriverCode);
+        self::assertSame($receipt, $root->failureOf($escaped));
+        self::assertSame(['7', '7'], [$this->stored('v', 1), $this->stored('v', 2)], 'Nothing was committed.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testATranslatedRootFailureAndTheOriginalChildFailureAreSeparateEvidence(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $seen = new \stdClass();
+        $seen->child = null;
+        $seen->failure = null;
+        $translated = new \RuntimeException('translated by the Host');
+        $first = null;
+        try {
+            $root->run(function (Owner $context) use ($pdo, $translated, $seen): void {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+                $child = $context->newAttempt();
+                $seen->child = $child;
+                try {
+                    $child->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+                } catch (Throwable $failure) {
+                    $seen->failure = $failure;
+
+                    throw $translated;
+                }
+            });
+        } catch (Throwable $escaped) {
+            $first = $escaped;
+        }
+        self::assertSame($translated, $first, 'The exact translated object escapes the root.');
+        $child = $seen->child;
+        $childFailure = $seen->failure;
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt::class, $child);
+        self::assertInstanceOf(Throwable::class, $childFailure);
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::RolledBack, $receipt->transactionOutcome);
+        self::assertSame(Observation::IdleObserved, $receipt->connectionObservation);
+        self::assertSame(HostAction::None, $receipt->hostAction);
+        self::assertSame($receipt, $root->failureOf($translated), 'The root maps only its own first Throwable.');
+        self::assertNull($root->failureOf($childFailure), 'The original child failure is not the root\'s first Throwable.');
+        $evidence = $owner->failureOf($child, $childFailure);
+        self::assertNotNull($evidence, 'The child keeps its own historical evidence for its own failure.');
+        self::assertTrue($evidence->verifiedTargetExecuteDuplicate);
+        self::assertNull($owner->failureOf($child, $translated), 'The translated object is not the child\'s failure.');
+        self::assertSame(['7', '7', '10', '20'], [$this->stored('v', 1), $this->stored('v', 2), $this->stored('u', 1), $this->stored('u', 2)], 'The earlier child was rolled back with the root.');
+        self::assertFalse($owner->isStopped());
+    }
+
+    public function testANonMatchingChildFailureUnderARootGivesNoDuplicateEvidenceAndKeepsItsOwnLocalUndo(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $seen = new \stdClass();
+        $seen->child = null;
+        $seen->failure = null;
+        $result = $root->run(function (Owner $context) use ($pdo, $seen): string {
+            $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+            $child = $context->newAttempt();
+            $seen->child = $child;
+            try {
+                // Out of range for TINYINT under a strict session: a real server error that is not a duplicate key.
+                $child->runByIdentity($pdo, $this->plan(), 1, ['v' => 1000]);
+            } catch (Throwable $failure) {
+                $seen->failure = $failure;
+            }
+
+            return 'continued';
+        });
+
+        $child = $seen->child;
+        $childFailure = $seen->failure;
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt::class, $child);
+        self::assertInstanceOf(Throwable::class, $childFailure, 'The server really rejected the value.');
+        $evidence = $owner->failureOf($child, $childFailure);
+        self::assertNotNull($evidence);
+        self::assertFalse($evidence->verifiedTargetExecuteDuplicate, 'A non-duplicate error is never reported as a verified duplicate.');
+        self::assertSame('continued', $result);
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::Committed, $receipt->transactionOutcome, 'A confirmed local undo leaves the root usable.');
+        self::assertSame(['7', '9'], [$this->stored('v', 1), $this->stored('v', 2)], 'Only the untouched earlier child persisted.');
+        self::assertFalse($owner->isStopped());
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function lossModes(): iterable
+    {
+        yield 'silent' => [PDO::ERRMODE_SILENT];
+        yield 'warning' => [PDO::ERRMODE_WARNING];
+    }
+
+    #[DataProvider('lossModes')]
+    public function testARealKillSwallowedInsideTheCallbackNeverCommitsInSilentAndWarningModesToo(int $mode): void
+    {
+        $pdo = $this->connection(PDO::class, false, $mode);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $session = (int) $this->scalar($pdo, 'SELECT CONNECTION_ID()');
+        $swallowed = null;
+        $warnings = 0;
+        set_error_handler(static function () use (&$warnings): bool {
+            ++$warnings; // A real native PDO warning, observed and never thrown.
+
+            return true;
+        });
+        try {
+            $root->run(function (Owner $context) use ($pdo, $session, &$swallowed): string {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                $this->observer->exec('KILL ' . $session);
+                try {
+                    $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 8]);
+                } catch (Throwable $child) {
+                    $swallowed = $child;
+                }
+
+                return 'ignored';
+            });
+            self::fail('A root whose callback swallowed a stop never returns normally.');
+        } catch (Throwable $escaped) {
+            self::assertNotNull($swallowed, 'The child failed because the session was really killed.');
+            self::assertSame($swallowed, $escaped);
+        } finally {
+            restore_error_handler();
+        }
+        if ($mode === PDO::ERRMODE_WARNING) {
+            self::assertGreaterThanOrEqual(1, $warnings, 'WARNING mode raised a real native warning.');
+        } else {
+            self::assertSame(0, $warnings, 'SILENT mode raises none.');
+        }
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No acknowledged end: nothing is claimed.');
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertSame($receipt, $root->failureOf($escaped));
+        self::assertSame(['7', '7'], [$this->stored('v', 1), $this->stored('v', 2)], 'Nothing was committed.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    /** @return iterable<string, array{bool, int}> */
+    public static function unbufferedProfiles(): iterable
+    {
+        yield 'native prepares, exception' => [false, PDO::ERRMODE_EXCEPTION];
+        yield 'emulated prepares, exception' => [true, PDO::ERRMODE_EXCEPTION];
+        yield 'native prepares, silent' => [false, PDO::ERRMODE_SILENT];
+        yield 'emulated prepares, warning' => [true, PDO::ERRMODE_WARNING];
+    }
+
+    #[DataProvider('unbufferedProfiles')]
+    public function testAnUnbufferedConnectionCommitsAndRollsBackTheRootOnTheSameProof(bool $emulated, int $mode): void
+    {
+        $pdo = $this->connection(PDO::class, $emulated, $mode, true, false);
+        self::assertFalse($pdo->getAttribute(Mysql::ATTR_USE_BUFFERED_QUERY), 'The connection is really unbuffered.');
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        self::assertTrue($root->run(function (Owner $context) use ($pdo): bool {
+            return $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8])
+                && $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+        }));
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::Committed, $receipt->transactionOutcome);
+        self::assertSame(Observation::IdleObserved, $receipt->connectionObservation);
+        self::assertSame(['8', '9'], [$this->stored('v', 1), $this->stored('v', 2)]);
+
+        $failing = $owner->newTransaction();
+        $first = new \RuntimeException('rejected');
+        $seenFirst = null;
+        try {
+            $failing->run(function (Owner $context) use ($pdo, $first): void {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 1]);
+
+                throw $first;
+            });
+        } catch (Throwable $escaped) {
+            $seenFirst = $escaped;
+        }
+        self::assertSame($first, $seenFirst);
+        $rolled = $failing->settlement();
+        self::assertNotNull($rolled);
+        self::assertSame(Outcome::RolledBack, $rolled->transactionOutcome);
+        self::assertSame(Observation::IdleObserved, $rolled->connectionObservation);
+        self::assertSame(HostAction::None, $rolled->hostAction);
+        self::assertSame('8', $this->stored('v', 1), 'The rolled back unit changed nothing.');
+        self::assertFalse($pdo->getAttribute(Mysql::ATTR_USE_BUFFERED_QUERY));
+        self::assertSame($mode, $pdo->getAttribute(PDO::ATTR_ERRMODE), 'No Host setting was changed.');
+    }
+
+    public function testALiveRootReceiptIsNullThenOneImmutableFinalReceiptWithHistoricalFailureOf(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $first = new \RuntimeException('first');
+        $live = new \ArrayObject();
+        $seenFirst = null;
+        try {
+            $root->run(function (Owner $context) use ($root, $first, $live): void {
+                $live->exchangeArray([$root->settlement(), $root->transactionOutcome(), $root->failureOf($first)]);
+
+                throw $first;
+            });
+        } catch (Throwable $escaped) {
+            $seenFirst = $escaped;
+        }
+        self::assertSame($first, $seenFirst);
+        self::assertSame([null, Outcome::Unknown, null], $live->getArrayCopy(), 'No receipt and no failure mapping exist while the call runs.');
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame($receipt, $root->settlement(), 'One immutable receipt, read without I/O.');
+        self::assertSame(Outcome::RolledBack, $root->transactionOutcome());
+        self::assertSame($receipt, $root->failureOf($first));
+        self::assertNull($root->failureOf(new \RuntimeException('first')), 'A same-type twin is not the first Throwable.');
+        self::assertNull($root->failureOf(new \RuntimeException('wrapper', 0, $first)), 'A wrapper is not the first Throwable.');
+        $weak = \WeakReference::create($pdo);
+        unset($pdo, $owner);
+        gc_collect_cycles();
+        self::assertSame($receipt, $root->failureOf($first), 'The historical read keeps answering after the owner and connection references are gone.');
+        self::assertSame($receipt, $root->settlement());
+        if (!extension_loaded('xdebug')) {
+            $this->owned = [];
+            gc_collect_cycles();
+            unset($escaped, $seenFirst);
+            self::assertNull($weak->get(), 'The registry never keeps the connection alive.');
+        }
+    }
+
+    public function testADestroyedSuspendedRootSendsNothingMoreStopsTheConnectionAndFencesTheLease(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $fiber = new \Fiber(function () use ($root, $pdo): void {
+            $root->run(function (Owner $context) use ($pdo): void {
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                \Fiber::suspend();
+            });
+        });
+        $fiber->start();
+        self::assertTrue($fiber->isSuspended());
+        self::assertSame([null, Outcome::Unknown], [$root->settlement(), $root->transactionOutcome()], 'Suspended inside the callback: no receipt, START acknowledged.');
+
+        $fiber = null; // The suspended lifecycle is destroyed: only memory-only finalization may run.
+        gc_collect_cycles();
+
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt, 'The interrupted lifecycle still publishes its terminal receipt.');
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No end was acknowledged and none was sent.');
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertTrue($pdo->inTransaction(), 'The driver state is untouched: no ROLLBACK was sent on the PDO.');
+        self::assertTrue($owner->isStopped());
+        self::assertSame('7', $this->stored('v', 1), 'The uncommitted write is not visible.');
+        try {
+            $owner->newTransaction()->run(static fn(): string => 'never');
+            self::fail('A stopped connection takes no new root.');
+        } catch (InvalidTransactionConfigurationException) {
+            // The lease was fenced, not cleared.
+        }
+        try {
+            $owner->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 8]);
+            self::fail('A stopped connection takes no standalone attempt.');
+        } catch (Throwable $refused) {
+            self::assertTrue($refused instanceof InvalidTransactionConfigurationException || $refused instanceof TransactionExecutionException);
+        }
+        self::assertSame('7', $this->stored('v', 2));
+    }
+
+    public function testACallbackThatLeavesAChildUnfinishedSendsNothingMoreAndAChildHandbackNeverReleasesTheRoot(): void
+    {
+        $pdo = $this->connection(PDO::class, false, PDO::ERRMODE_WARNING);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $childFiber = null;
+        $inside = null;
+        // The child's own real driver warning suspends its Fiber while the child is still pending.
+        set_error_handler(static function (): bool {
+            if (\Fiber::getCurrent() !== null) {
+                \Fiber::suspend();
+            }
+
+            return true;
+        });
+        try {
+            $root->run(function (Owner $context) use ($pdo, &$childFiber, &$inside): string {
+                $childFiber = new \Fiber(function () use ($context, $pdo): void {
+                    $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+                });
+                $childFiber->start();
+                $inside = $childFiber->isSuspended();
+
+                return 'left unfinished';
+            });
+            self::fail('A root whose child is still pending never returns normally.');
+        } catch (Throwable $escaped) {
+            self::assertInstanceOf(TransactionExecutionException::class, $escaped);
+        } finally {
+            restore_error_handler();
+        }
+        self::assertTrue($inside, 'The child really was suspended mid-run.');
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No end was sent while a child was pending.');
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertTrue($owner->isStopped());
+        self::assertSame('7', $this->stored('v', 1));
+
+        // The suspended child's lifecycle is destroyed afterwards: its own handback cannot release or clear the root.
+        $destroyed = null;
+        $destroy = static function () use (&$childFiber): void {
+            $childFiber = null;
+            gc_collect_cycles();
+        };
+        try {
+            $destroy();
+        } catch (Throwable $refused) {
+            // The child's own finalization may only refuse: its authority is gone. It is never a release.
+            $destroyed = $refused;
+        }
+        if ($destroyed instanceof Throwable) {
+            self::assertInstanceOf(MatchedMutationExecutionException::class, $destroyed);
+        }
+        self::assertTrue($owner->isStopped(), 'A child handback grants no clearance.');
+        self::assertSame($receipt, $root->settlement(), 'The root receipt stays the one immutable receipt.');
+        try {
+            $owner->newTransaction()->run(static fn(): string => 'never');
+            self::fail('A stopped connection takes no new root.');
+        } catch (InvalidTransactionConfigurationException) {
+            // Still fenced.
+        }
+        self::assertSame('7', $this->stored('v', 2));
     }
 
     /** Enables exception arguments for the trace witnesses; tearDown restores the setting. */
