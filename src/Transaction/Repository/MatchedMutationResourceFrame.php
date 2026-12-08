@@ -28,6 +28,12 @@ final class MatchedMutationResourceFrame
      */
     public ?Throwable $candidate = null;
 
+    /**
+     * The child lease of this frame's latest operation while it runs, until its own terminal handoff offers or clears the
+     * candidate. Binds that operation, its gate and its candidate to this exact frame.
+     */
+    public ?TransactionConnectionLease $operation = null;
+
     /** Whether this frame's one cleanup window was already consumed. */
     public bool $cleanupUsed = false;
 

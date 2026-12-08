@@ -15,10 +15,18 @@ declare(strict_types=1);
  * Failure: report the exact primary with `stopAfterCompositeFailure($first, $cleanup)`. The cleanup closure is called
  * at most once, only when the library itself proves the failure qualified; the resource is stopped afterwards in every
  * case. The exact primary is then rethrown unchanged, never replaced by a cleanup failure, and no SQL is sent on the
- * stopped connection: it is disposed of by its real owner.
+ * stopped connection: it is disposed of by its real owner. The expected failure is recognized only as the exact first
+ * Throwable of the tracked operation, proven by `failureOf()` and an idle-confirmed receipt, never by its class; any
+ * other Throwable propagates unchanged.
+ *
+ * Teardown: the Host session id is read before any fixture work. The fixture is dropped only after a completed run
+ * and an independent observer's positive proof that exactly this session ended; otherwise it is left to the
+ * disposable environment and a completed run fails, without ever replacing a failure already in flight.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
+use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Attempt;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 
@@ -43,7 +51,7 @@ $lockCall = static function (PDO $raw, string $sql): void {
 $observer = php_persistence_example_connect();
 $created = false;
 $failure = null;
-$stopped = false;
+$session = null;
 try {
     php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
     $created = true;
@@ -59,6 +67,7 @@ try {
 
     // Basic use: the lock is held across an Owned operation and released by the Host before the scope ends.
     $pdo = $connect();
+    $session = php_persistence_example_session_id($pdo); // Exactly the session the teardown must see ended.
     $owner = Owner::strictIdentity($pdo);
     $changed = $owner->scope(static function (Owner $scope) use ($pdo, $plan, $lock, $lockCall): bool {
         $scope->hostWork(static fn(PDO $raw) => $lockCall($raw, "SELECT GET_LOCK('$lock', 0)"));
@@ -81,25 +90,46 @@ try {
     php_persistence_example_assert($root->transactionOutcome() === Outcome::Committed && $scalar($observer, "SELECT v FROM $table WHERE id=2") === '9', 'The root committed the joined write once');
 
     // Failure: a rejected operation is reported with a trusted release; the library decides whether it may run.
-    $first = null;
+    $track = new class {
+        public bool $acquired = false;
+        public ?Attempt $attempt = null;
+        public ?Throwable $first = null;
+        public int $releases = 0;
+    };
     try {
-        $owner->scope(static function (Owner $scope) use ($pdo, $plan, $lock, $lockCall): void {
+        $owner->scope(static function (Owner $scope) use ($pdo, $plan, $lock, $lockCall, $track): void {
             $scope->hostWork(static fn(PDO $raw) => $lockCall($raw, "SELECT GET_LOCK('$lock', 0)"));
+            $track->acquired = true; // Only after the trusted acquisition proved an affirmative result.
+            $track->attempt = $scope->newAttempt();
             try {
-                $scope->newAttempt()->runByIdentity($pdo, $plan, 2, ['u' => 10]); // The unique key rejects it.
+                $track->attempt->runByIdentity($pdo, $plan, 2, ['u' => 10]); // The unique key rejects it.
             } catch (Throwable $primary) {
+                $track->first = $primary;
                 // Called at most once, only when qualified; the resource is stopped afterwards in every case.
-                $scope->stopAfterCompositeFailure($primary, static fn() => $lockCall($pdo, "SELECT RELEASE_LOCK('$lock')"));
+                $scope->stopAfterCompositeFailure($primary, static function () use ($pdo, $lock, $lockCall, $track): void {
+                    ++$track->releases;
+                    $lockCall($pdo, "SELECT RELEASE_LOCK('$lock')"); // Throws unless the release was affirmative.
+                });
 
                 throw $primary; // The exact primary, never replaced.
             }
         });
-    } catch (PDOException $caught) {
-        // The known primary: the exact, unwrapped duplicate-key failure of the rejected operation. Any other Throwable
-        // is not interpreted here and propagates unchanged.
-        $first = $caught;
+        php_persistence_example_assert(false, 'The rejected operation must fail');
+    } catch (Throwable $escaped) {
+        // Only the exact first Throwable of the tracked operation is the expected path. Anything else (an acquisition,
+        // admission or proof failure) is not interpreted here and propagates unchanged.
+        if ($track->first === null || $escaped !== $track->first) {
+            throw $escaped;
+        }
     }
-    php_persistence_example_assert($first !== null && $owner->isStopped(), 'The composite stop is sticky');
+    unset($escaped);
+    $rejected = $track->attempt;
+    $evidence = $rejected === null || $track->first === null ? null : $owner->failureOf($rejected, $track->first);
+    php_persistence_example_assert(
+        $track->acquired && $evidence !== null && $evidence->settlement->disposition === Disposition::IdleConfirmed && $rejected->settlement() === $evidence->settlement,
+        'The known primary is the tracked operation\'s exact first failure with its confirmed idle end',
+    );
+    php_persistence_example_assert($track->releases === 1 && $owner->isStopped(), 'One qualified release ran, then the composite stop is sticky');
     php_persistence_example_assert($scalar($observer, "SELECT IS_FREE_LOCK('$lock')") === '1', 'The qualified cleanup released the lock');
     php_persistence_example_assert($scalar($observer, "SELECT u FROM $table WHERE id=2") === '20', 'The rejected write left no trace');
     echo "Resource scopes: Basic Owned commit under a held Host lock, one root commit for a joined scope, one qualified release then a sticky stop.\n";
@@ -107,13 +137,18 @@ try {
     $failure = $caught;
     throw $caught;
 } finally {
-    // No SQL is ever sent on a stopped connection: it is only released by its owner. The fixture is dropped through the
-    // independent observer only on a completed run; after any failure the Host session's end is not proven (a Throwable
-    // trace may still reference the PDO), so the fixture is left to the disposable environment.
-    unset($owner, $root, $first, $pdo);
-    if ($created && $failure === null) {
+    // No SQL is ever sent on a stopped connection: it is only released by its owner. Every reference to the Host PDO is
+    // released first (the tracked Throwable's trace may hold it). The fixture is dropped through the independent
+    // observer only on a completed run whose Host session is positively proven ended; otherwise it is left to the
+    // disposable environment, and a completed run fails without replacing a failure already in flight.
+    unset($owner, $root, $track, $rejected, $evidence, $pdo, $connect);
+    gc_collect_cycles();
+    if ($created && $failure === null && $session !== null && php_persistence_example_session_ended($observer, $session)) {
         php_persistence_example_drop_fixture(static fn(): int|false => $observer->exec("DROP TABLE $table"), $failure);
     } elseif ($created) {
         fwrite(STDERR, "Fixture $table left for the disposable environment: the session end was not confirmed.\n");
+        if ($failure === null) {
+            throw new RuntimeException('The Host session end was not proven; the fixture was left in place.');
+        }
     }
 }

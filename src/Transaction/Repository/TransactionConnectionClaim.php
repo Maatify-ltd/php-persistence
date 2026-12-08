@@ -167,15 +167,16 @@ final class TransactionConnectionClaim
     }
 
     /**
-     * Root gate, memory only: this exact lease is current and cleared, no child is pending and the root is not inside
-     * its callback phase. The root performs driver I/O only while this is true.
+     * Root gate, memory only: this exact lease is current and cleared, and nothing is pending: no child, subordinate
+     * scope, hostWork, cleanup or boundary proof, and the root is not inside its callback phase. The root performs
+     * driver I/O only while this is true.
      */
     public static function isRootGateOpen(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
     {
         $state = self::state($pdo);
 
-        return $state !== null && ! $state->retired && ! $state->stopped && $state->lease === $lease && $state->child === null && ! $state->rootCallback
-            && $state->scope === null && ! $state->hostWork && ! $state->cleanupOnly;
+        return $state !== null && ! $state->retired && ! $state->stopped && $state->lease === $lease && ! $state->rootCallback
+            && $state->scope === null && self::idle($state);
     }
 
     /**
@@ -185,8 +186,8 @@ final class TransactionConnectionClaim
     public static function enterRootCallback(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease, ?MatchedMutationResourceFrame $frame = null): bool
     {
         $state = self::state($pdo);
-        if ($state === null || $state->retired || $state->stopped || $state->lease !== $lease || $state->child !== null || $state->rootCallback
-            || $state->scope !== null || $state->hostWork || $state->cleanupOnly || $state->liveFrame() !== null
+        if ($state === null || $state->retired || $state->stopped || $state->lease !== $lease || $state->rootCallback
+            || $state->scope !== null || ! self::idle($state) || $state->liveFrame() !== null
         ) {
             return false;
         }
@@ -196,7 +197,10 @@ final class TransactionConnectionClaim
         return true;
     }
 
-    /** Ends the callback phase of exactly this root lease; touches nothing else. A pending subordinate scope stays and keeps the root gate closed. */
+    /**
+     * Ends the callback phase of exactly this root lease. Pending facts (a subordinate scope, a child, hostWork, cleanup
+     * or a boundary proof) are never cleared here: they keep the root gate closed.
+     */
     public static function leaveRootCallback(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): void
     {
         $state = self::state($pdo);
@@ -234,47 +238,72 @@ final class TransactionConnectionClaim
     }
 
     /**
+     * Memory only, at the start of a fresh first invocation of a bound attempt of this owner, before any validation or
+     * acquisition: the latest operation of the owner's current frame is now this one, so any earlier cleanup candidate
+     * of that frame is invalidated, whether this invocation is later refused or not. Another owner's frame, issuance,
+     * read-only evidence and a refused repeat of a consumed attempt never reach it.
+     */
+    public static function beginOperation(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): void
+    {
+        $frame = self::currentFrame($pdo, $registration);
+        if ($frame !== null) {
+            $frame->candidate = null;
+        }
+    }
+
+    /**
      * Grants the one sequential child (operation) lease under the current owning frame of this owner: a root callback,
-     * its subordinate resource scope or a Basic resource scope. Refused, touching nothing, when there is no such frame,
-     * a child, hostWork or cleanup is pending, or a stop or retirement is recorded. A later operation invalidates the
-     * frame's earlier cleanup candidate.
+     * its subordinate resource scope or a Basic resource scope, while that frame still owns its exact lease. Refused,
+     * touching nothing, when there is no such frame, a child, hostWork, cleanup or boundary proof is pending, or a stop
+     * or retirement is recorded. The lease is bound to that exact frame as its latest operation.
      */
     public static function acquireChildLease(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): TransactionConnectionLease
     {
         $state = self::state($pdo);
+        $frame = $state?->liveFrame();
         if ($state === null || $state->liveRegistration() !== $registration || $registration->hasLostAuthority()
-            || ! self::parentOpen($state) || $state->lease === null || $state->child !== null || $state->retired || $state->stopped
-            || $state->hostWork || $state->cleanupOnly
+            || ! self::parentOpen($state) || $state->lease === null || $state->retired || $state->stopped || ! self::idle($state)
+            || ($frame !== null && ! self::owns($state, $frame))
         ) {
             throw new InvalidTransactionConfigurationException('The connection has no current root transaction or resource scope of this owner that can take a child.');
         }
-        $frame = $state->liveFrame();
+        $state->child = new TransactionConnectionLease();
         if ($frame !== null) {
             $frame->candidate = null;
+            $frame->operation = $state->child;
         }
-        $state->child = new TransactionConnectionLease();
 
         return $state->child;
     }
 
-    /** In memory only: this exact child lease is current under a current owning frame and the connection is cleared. */
+    /**
+     * In memory only: this exact child lease is current, bound to the current owning frame that still owns its lease,
+     * nothing else is pending and the connection is cleared.
+     */
     public static function isChildLeaseCurrent(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
     {
         $state = self::state($pdo);
+        if ($state === null || $state->retired || $state->stopped || $state->lease === null || $state->child !== $lease
+            || $state->hostWork || $state->cleanupOnly || $state->proof || ! self::parentOpen($state)
+        ) {
+            return false;
+        }
+        $frame = $state->liveFrame();
 
-        return $state !== null && ! $state->retired && ! $state->stopped && $state->lease !== null && self::parentOpen($state)
-            && ! $state->hostWork && ! $state->cleanupOnly && $state->child === $lease;
+        return $frame === null || (self::owns($state, $frame) && $frame->operation === $lease);
     }
 
     /**
-     * Memory only, from the child's own authentic terminal handoff: the exact first Throwable of an operation whose
-     * usable handback was proven becomes the current frame's one-use cleanup candidate; any other end (success, an
-     * unusable or unproven end) clears it. Nothing else is touched.
+     * Memory only, from the child's own authentic terminal handoff after its lease was settled: when this exact lease is
+     * the latest operation of the current frame, its exact first Throwable becomes that frame's one-use cleanup
+     * candidate if its usable handback was proven, and any other end (success, an unusable or unproven end) clears it.
+     * A stale lease, another frame or another owner changes nothing.
      */
-    public static function offerCandidate(#[SensitiveParameter] PDO $pdo, ?\Throwable $first): void
+    public static function offerCandidate(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease, ?\Throwable $first): void
     {
         $frame = self::state($pdo)?->liveFrame();
-        if ($frame !== null) {
+        if ($frame !== null && $frame->operation === $lease) {
+            $frame->operation = null;
             $frame->candidate = $first;
         }
     }
@@ -288,47 +317,121 @@ final class TransactionConnectionClaim
     }
 
     /**
-     * Memory-only gate of an owning frame's own boundary I/O (Basic scope admission and handback proofs, hostWork
-     * boundary proofs): its exact lease is current, nothing is stopped or retired, and no child, hostWork, cleanup or
-     * other subordinate scope is pending. Normal issuance and read-only observation never open it.
+     * Memory-only work-phase gate of exactly this owning frame: it is the current frame, it still owns its exact lease
+     * (and parent), nothing is stopped or retired, and no child, hostWork, cleanup or boundary proof is pending. It
+     * decides whether a hostWork, a cleanup or the frame's own boundary proof may begin. Normal issuance and read-only
+     * observation never open it.
      */
     public static function isFrameGateOpen(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
     {
         $state = self::state($pdo);
-        if ($state === null || $state->retired || $state->stopped || $state->child !== null || $state->hostWork || $state->cleanupOnly || $state->lease === null) {
-            return false;
-        }
 
-        return $frame->subordinate
-            ? $state->scope === $frame->lease && $state->rootCallback
-            : $state->lease === $frame->lease && $state->scope === null;
+        return $state !== null && $state->liveFrame() === $frame && self::owns($state, $frame) && self::idle($state);
     }
 
-    /** Makes this frame the current owning frame of its own lease. Returns whether that exact transition happened. */
-    public static function openFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
+    /**
+     * Memory-only gate of exactly this frame's own boundary proof (Basic scope admission, hostWork boundary, scope
+     * handback): the frame is current, owns its exact lease, its proof phase is open and nothing else is pending. Every
+     * driver call of that proof passes it, the last one included.
+     */
+    public static function isProofGateOpen(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
     {
         $state = self::state($pdo);
-        if ($state === null || $state->retired || $state->stopped || $state->child !== null || $state->hostWork || $state->cleanupOnly) {
-            return false;
-        }
-        $owns = $frame->subordinate ? $state->scope === $frame->lease && $state->rootCallback : $state->lease === $frame->lease && $state->scope === null && ! $state->rootCallback;
-        // A Basic scope opens with no current frame; a subordinate scope only under its own current root frame.
-        if (! $owns || $state->liveFrame() !== ($frame->subordinate ? $frame->parent : null)) {
+
+        return $state !== null && $state->proof && $state->liveFrame() === $frame && self::owns($state, $frame)
+            && $state->child === null && ! $state->hostWork && ! $state->cleanupOnly;
+    }
+
+    /**
+     * Makes this frame the current owning frame of its own lease. Returns whether that exact transition happened. A Basic
+     * scope opens with no current frame, in its admission proof phase; a subordinate scope only under its own current
+     * root frame, directly in its work phase.
+     */
+    public static function openFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, bool $proof = false): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || ! self::owns($state, $frame) || ! self::idle($state) || $state->liveFrame() !== ($frame->subordinate ? $frame->parent : null)) {
             return false;
         }
         $state->frame = WeakReference::create($frame);
+        $state->proof = $proof;
 
         return true;
     }
 
-    /** Ends this frame's work phase and restores its parent (a root frame) as the current frame; touches nothing else. */
+    /** Leaves exactly this frame's admission proof phase into its work phase. Returns whether that transition happened. */
+    public static function beginWork(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || ! self::isProofGateOpen($pdo, $frame)) {
+            return false;
+        }
+        $state->proof = false;
+
+        return true;
+    }
+
+    /**
+     * Enters exactly this frame's handback proof phase from its idle work phase. Returns whether it opened; a pending
+     * child, hostWork, cleanup or proof, a stop, a retirement or a lost lease keeps it closed.
+     */
+    public static function enterProof(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || ! self::isFrameGateOpen($pdo, $frame)) {
+            return false;
+        }
+        $state->proof = true;
+
+        return true;
+    }
+
+    /** Ends exactly this frame's boundary proof phase after a proven hostWork boundary. Returns whether that happened. */
+    public static function leaveProof(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || ! self::isProofGateOpen($pdo, $frame)) {
+            return false;
+        }
+        $state->proof = false;
+
+        return true;
+    }
+
+    /**
+     * Hands exactly this frame's own lease back after its proven handback, from its proof phase only: a subordinate
+     * scope releases its scope lease and restores its root frame, a Basic scope releases the owner's lease. Returns
+     * whether that exact transition happened; nothing of another participant is touched.
+     */
+    public static function handBackFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || ! self::isProofGateOpen($pdo, $frame)) {
+            return false;
+        }
+        if ($frame->subordinate) {
+            $state->scope = null;
+            $state->proof = false;
+            $state->frame = $frame->parent === null ? null : WeakReference::create($frame->parent);
+
+            return true;
+        }
+        $state->lease = null;
+        $state->clearPhases();
+        self::prune($pdo, $state);
+
+        return true;
+    }
+
+    /**
+     * Fence path only, memory only: ends this frame's current-frame status and restores its parent (a root frame). It
+     * never clears a pending child, hostWork, cleanup or proof: unfinished work keeps every gate closed.
+     */
     public static function closeFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): void
     {
         $state = self::state($pdo);
         if ($state !== null && $state->liveFrame() === $frame) {
             $state->frame = $frame->parent === null ? null : WeakReference::create($frame->parent);
-            $state->hostWork = false;
-            $state->cleanupOnly = false;
         }
     }
 
@@ -339,28 +442,13 @@ final class TransactionConnectionClaim
     public static function acquireScopeLease(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $root): ?TransactionConnectionLease
     {
         $state = self::state($pdo);
-        if ($state === null || $state->retired || $state->stopped || ! $state->rootCallback || $state->lease !== $root->lease
-            || $root->subordinate || ! $root->joinsHost || $state->liveFrame() !== $root
-            || $state->scope !== null || $state->child !== null || $state->hostWork || $state->cleanupOnly
-        ) {
+        if ($state === null || $root->subordinate || ! $root->joinsHost || ! self::isFrameGateOpen($pdo, $root)) {
             return null;
         }
         $root->candidate = null;
         $state->scope = new TransactionConnectionLease();
 
         return $state->scope;
-    }
-
-    /** Releases exactly this subordinate scope lease, never the root. Returns whether that exact transition happened. */
-    public static function releaseScopeLease(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease): bool
-    {
-        $state = self::state($pdo);
-        if ($state === null || $state->retired || $state->scope !== $lease) {
-            return false;
-        }
-        $state->scope = null;
-
-        return true;
     }
 
     /** Retires the connection on behalf of exactly this subordinate scope lease. Returns whether that exact transition happened. */
@@ -371,7 +459,6 @@ final class TransactionConnectionClaim
             return false;
         }
         $state->scope = null;
-        $state->child = null;
         $state->retired = true;
 
         return true;
@@ -381,7 +468,7 @@ final class TransactionConnectionClaim
     public static function enterHostWork(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
     {
         $state = self::state($pdo);
-        if ($state === null || $state->liveFrame() !== $frame || ! self::isFrameGateOpen($pdo, $frame)) {
+        if ($state === null || ! self::isFrameGateOpen($pdo, $frame)) {
             return false;
         }
         $frame->candidate = null;
@@ -390,13 +477,35 @@ final class TransactionConnectionClaim
         return true;
     }
 
-    /** Ends the hostWork phase of exactly this frame; touches nothing else. */
-    public static function leaveHostWork(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): void
+    /**
+     * Ends exactly this frame's hostWork after its callback threw: the callback did return control, so its phase is
+     * over; the caller stops the resource. A callback that never returned (an abandoned Fiber) never reaches this, and
+     * its phase stays pending. Touches nothing else.
+     */
+    public static function failHostWork(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): void
     {
         $state = self::state($pdo);
-        if ($state !== null && $state->liveFrame() === $frame) {
+        if ($state !== null && $state->hostWork && $state->liveFrame() === $frame) {
             $state->hostWork = false;
         }
+    }
+
+    /**
+     * Moves exactly this frame from its returned hostWork into its boundary proof phase in one memory step, so no other
+     * participating access can start between the callback's return and the proof. Returns whether that happened.
+     */
+    public static function finishHostWork(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): bool
+    {
+        $state = self::state($pdo);
+        if ($state === null || ! $state->hostWork || $state->proof || $state->cleanupOnly || $state->child !== null
+            || $state->liveFrame() !== $frame || ! self::owns($state, $frame)
+        ) {
+            return false;
+        }
+        $state->hostWork = false;
+        $state->proof = true;
+
+        return true;
     }
 
     /**
@@ -406,8 +515,8 @@ final class TransactionConnectionClaim
     public static function enterCleanup(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, \Throwable $first): bool
     {
         $state = self::state($pdo);
-        $eligible = $state !== null && $state->liveFrame() === $frame && ! $frame->cleanupUsed
-            && $frame->candidate !== null && $frame->candidate === $first && self::isFrameGateOpen($pdo, $frame);
+        $eligible = $state !== null && ! $frame->cleanupUsed && $frame->candidate !== null && $frame->candidate === $first
+            && self::isFrameGateOpen($pdo, $frame);
         $frame->candidate = null;
         if (! $eligible) {
             return false;
@@ -418,7 +527,7 @@ final class TransactionConnectionClaim
         return true;
     }
 
-    /** Ends the CleanupOnly window of exactly this frame; touches nothing else. */
+    /** Ends the CleanupOnly window of exactly this frame, while it is the current frame; touches nothing else. */
     public static function leaveCleanup(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): void
     {
         $state = self::state($pdo);
@@ -427,18 +536,46 @@ final class TransactionConnectionClaim
         }
     }
 
-    /** In memory only: whether the CleanupOnly window or a hostWork of this connection is running. */
+    /** In memory only: whether a child, hostWork, cleanup or boundary proof of this connection is pending. */
     public static function isPhaseBusy(#[SensitiveParameter] PDO $pdo): bool
     {
         $state = self::state($pdo);
 
-        return $state !== null && ($state->cleanupOnly || $state->hostWork || $state->child !== null);
+        return $state !== null && ! self::idle($state);
+    }
+
+    /** In memory only: whether a retirement is recorded for this connection object. */
+    public static function isRetired(#[SensitiveParameter] PDO $pdo): bool
+    {
+        return self::state($pdo)?->retired === true;
     }
 
     /** A root callback, a subordinate scope or a Basic scope is the innermost working phase. */
     private static function parentOpen(TransactionConnectionClaimState $state): bool
     {
         return $state->liveFrame() !== null || ($state->rootCallback && $state->scope === null);
+    }
+
+    /** Nothing is pending: no child, hostWork, cleanup or boundary proof. */
+    private static function idle(TransactionConnectionClaimState $state): bool
+    {
+        return $state->child === null && ! $state->hostWork && ! $state->cleanupOnly && ! $state->proof;
+    }
+
+    /**
+     * Whether this frame still owns its exact authority on this record: cleared (not retired or stopped), and its own
+     * lease (and, for a subordinate scope, its root's lease) is the one held, in the phase it belongs to.
+     */
+    private static function owns(TransactionConnectionClaimState $state, MatchedMutationResourceFrame $frame): bool
+    {
+        if ($state->retired || $state->stopped || $state->lease === null) {
+            return false;
+        }
+        if ($frame->subordinate) {
+            return $frame->parent !== null && $state->lease === $frame->parent->lease && $state->scope === $frame->lease && $state->rootCallback;
+        }
+
+        return $state->lease === $frame->lease && $state->scope === null && $state->rootCallback === $frame->joinsHost;
     }
 
     /** Releases exactly this child lease and never the root. Returns whether that exact transition happened. */

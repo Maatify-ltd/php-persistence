@@ -6,6 +6,7 @@ namespace Maatify\PhpPersistence\Transaction\Repository;
 
 use Closure;
 use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
@@ -219,62 +220,42 @@ final class PdoMatchedMutationOwner
             if ($current->subordinate || ! $current->joinsHost) {
                 throw new TransactionLifecycleException('A resource scope cannot be nested inside another resource scope.');
             }
-            if (TransactionConnectionClaim::isStopped($pdo)) {
+            if ($current->stopFirst !== null || TransactionConnectionClaim::isStopped($pdo) || TransactionConnectionClaim::isRetired($pdo)) {
                 throw new InvalidTransactionConfigurationException('The connection is stopped.');
             }
             $lease = TransactionConnectionClaim::acquireScopeLease($pdo, $current)
-                ?? throw new TransactionLifecycleException('A resource scope cannot start while an operation, hostWork or cleanup of the root is pending.');
+                ?? throw new TransactionLifecycleException('A resource scope cannot start while an operation, hostWork, cleanup or proof of the root is pending.');
             $frame = new MatchedMutationResourceFrame(true, true, $lease, $current);
+            // A subordinate scope shares its root's verified session: every later boundary compares against it.
             $frame->session = $current->session;
-            if (! TransactionConnectionClaim::openFrame($pdo, $frame)) {
-                $lost = new TransactionExecutionException('The resource scope could not take its authority.');
-                self::fenceFrame($pdo, $frame, $lost);
 
-                throw $lost;
-            }
-
-            return $this->runFrame($pdo, $registration, $frame, $work);
+            return $this->runFrame($pdo, $registration, $frame, $work, null);
         }
 
         // A known refusal is decided in memory and touches nothing of another participant.
         $lease = TransactionConnectionClaim::tryAcquireLease($pdo, $registration)
             ?? throw new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
         $frame = new MatchedMutationResourceFrame(false, false, $lease);
-        $gate = static fn(): bool => TransactionConnectionClaim::isFrameGateOpen($pdo, $frame);
-        $recorder = new MatchedMutationFailureRecorder();
-        try {
-            $session = MatchedMutationResourceProof::admit(
+        $guarded = $registration->guardedNonStrict;
+        // The qualified admission runs inside the frame's own proof phase: every participating access is refused meanwhile.
+        $admit = static function () use ($pdo, $frame, $guarded): ?array {
+            $gate = static fn(): bool => TransactionConnectionClaim::isProofGateOpen($pdo, $frame);
+            $recorder = new MatchedMutationFailureRecorder();
+
+            return MatchedMutationResourceProof::admit(
                 $pdo::class === PDO::class || $pdo::class === \Pdo\Mysql::class,
                 MatchedMutationDriver::attributeReader($pdo, $gate, $recorder),
                 static fn(): mixed => $pdo->getAttribute(PDO::ATTR_ERRMODE),
                 new MatchedMutationDriver($pdo, $gate, $recorder),
                 $gate,
-                $registration->guardedNonStrict,
+                $guarded,
                 $recorder,
                 new MatchedMutationAdmissionRecord(),
                 'The resource scope admission could not be confirmed.',
             );
-        } catch (Throwable $unproven) {
-            // An unproven admission probe: the resource is stopped and the lease retired; no recovery probe.
-            self::fenceFrame($pdo, $frame, $unproven);
+        };
 
-            throw $unproven;
-        }
-        if ($session === null) {
-            // A known refusal after the admission reads, before any workload: only this scope's own lease is handed back.
-            TransactionConnectionClaim::releaseLease($pdo, $lease);
-
-            throw new InvalidTransactionConfigurationException('The connection does not qualify for a resource scope.');
-        }
-        $frame->session = $session;
-        if (! TransactionConnectionClaim::openFrame($pdo, $frame)) {
-            $lost = new TransactionExecutionException('The resource scope could not take its authority.');
-            self::fenceFrame($pdo, $frame, $lost);
-
-            throw $lost;
-        }
-
-        return $this->runFrame($pdo, $registration, $frame, $work);
+        return $this->runFrame($pdo, $registration, $frame, $work, $admit);
     }
 
     /**
@@ -285,13 +266,17 @@ final class PdoMatchedMutationOwner
      * The callback must serialize every raw alias, keep the session and transaction (no end, replacement, reconnect,
      * setting change, savepoint or DDL), close every cursor it opens, prove its own resource acquisition and release,
      * and throw the genuine failure instead of hiding a false return, a failed read or a failed cursor close. Its result
-     * proves nothing by itself: after it returns, the library proves the same session in its expected state (idle for a
-     * Basic scope, active inside a root) under the current scope's authority; a failed proof stops the resource.
+     * proves nothing by itself: after it returns, the hostWork phase moves directly into the frame's boundary proof, which
+     * proves the same session in its expected state (idle for a Basic scope, active inside a root) under the current
+     * frame's authority; no other participating access can start between the two. A failed or interrupted proof stops
+     * the resource.
      *
      * A Throwable of the callback escapes unchanged and stops the resource at once: no invented receipt, no cleanup
      * eligibility, no probe, release or rollback follows. It invalidates any earlier cleanup candidate of the scope.
      * It is refused, in memory and before any driver access, outside a scope or root of this owner and while an
-     * operation, another hostWork or cleanup is pending; after a stop it is refused as well.
+     * operation, another hostWork, cleanup or boundary proof is pending; after a stop it is refused as well. A callback
+     * that never returns (an abandoned Fiber) stops the resource, and a scope or root that ends while it is pending
+     * returns no payload.
      *
      * @template TResult
      *
@@ -300,10 +285,11 @@ final class PdoMatchedMutationOwner
      * @return TResult
      *
      * @throws TransactionLifecycleException When this object was not created by a factory, or outside a current scope or
-     *     root of this owner, or while an operation, hostWork or cleanup is pending.
+     *     root of this owner, or while an operation, hostWork, cleanup or boundary proof is pending.
      * @throws InvalidTransactionConfigurationException When the connection no longer exists or the scope is stopped.
-     * @throws TransactionExecutionException When the boundary proof could not be confirmed.
-     * @throws Throwable The callback's or a driver's Throwable is preserved unchanged.
+     * @throws TransactionExecutionException When the boundary proof could not be confirmed (a library-detected or
+     *     driver-returned failure of that proof is its previous) or the frame's authority was lost.
+     * @throws Throwable The callback's Throwable, or a genuine external driver Throwable of the proof, is preserved unchanged.
      */
     public function hostWork(callable $work): mixed
     {
@@ -311,32 +297,47 @@ final class PdoMatchedMutationOwner
         $pdo = $registration->connection() ?? throw new InvalidTransactionConfigurationException('The owner\'s connection no longer exists.');
         $frame = TransactionConnectionClaim::currentFrame($pdo, $registration)
             ?? throw new TransactionLifecycleException('Host work runs only inside a current resource scope or root transaction of this owner.');
-        if ($frame->stopFirst !== null || TransactionConnectionClaim::isStopped($pdo)) {
+        if (TransactionConnectionClaim::isPhaseBusy($pdo)) {
+            throw new TransactionLifecycleException('Host work cannot start while an operation, hostWork, cleanup or proof is pending.');
+        }
+        if ($frame->stopFirst !== null || TransactionConnectionClaim::isStopped($pdo) || TransactionConnectionClaim::isRetired($pdo)) {
             throw new InvalidTransactionConfigurationException('The resource scope is stopped.');
         }
         if (! TransactionConnectionClaim::enterHostWork($pdo, $frame)) {
-            throw new TransactionLifecycleException('Host work cannot start while an operation, hostWork or cleanup is pending.');
+            throw new TransactionLifecycleException('Host work cannot start while an operation, hostWork, cleanup or proof is pending.');
         }
-        $returned = false;
+        $settled = false;
         $failure = null;
         try {
-            $result = $work($pdo);
-            $returned = true;
+            try {
+                $result = $work($pdo);
+            } catch (Throwable $thrown) {
+                // The callback returned control by throwing: its phase ends and the resource is stopped below.
+                TransactionConnectionClaim::failHostWork($pdo, $frame);
+
+                throw $thrown;
+            }
+            if (! TransactionConnectionClaim::finishHostWork($pdo, $frame)) {
+                throw self::recordedCause($pdo, $frame, 'The Host work boundary lost its authority.');
+            }
+            self::requireBoundary($pdo, $frame, $registration->guardedNonStrict, 'The Host work boundary proof could not be confirmed.');
+            if (! TransactionConnectionClaim::leaveProof($pdo, $frame)) {
+                throw self::recordedCause($pdo, $frame, 'The Host work boundary lost its authority.');
+            }
+            $settled = true;
+
+            return $result;
         } catch (Throwable $caught) {
             $failure = $caught;
+
+            throw $caught;
         } finally {
-            // Also reached when an abandoned Fiber unwinds: memory only, an unreturned callback stops the resource.
-            TransactionConnectionClaim::leaveHostWork($pdo, $frame);
-            if (! $returned) {
+            // Also reached when an abandoned Fiber unwinds during the callback or its proof: memory only. Any end without
+            // the proven boundary stops the resource and leaves every pending fact in place; no probe, release or rollback.
+            if (! $settled) {
                 self::stopFrame($pdo, $frame, $failure);
             }
         }
-        if ($failure !== null) {
-            throw $failure;
-        }
-        self::requireBoundary($pdo, $frame, $registration->guardedNonStrict);
-
-        return $result;
     }
 
     /**
@@ -345,21 +346,23 @@ final class PdoMatchedMutationOwner
      * of SQL or a recovery: after it returns, preserve, rethrow or translate your exact primary.
      *
      * It acts only inside the authentic current resource scope or root callback of this owner, with no operation,
-     * hostWork or cleanup pending. The cleanup is qualified only when $first is exactly the first Throwable of the
-     * latest bound matched operation of this same scope, that operation's authentic handback proved a usable resource
-     * (a confirmed rollback and idle connection for Basic, a confirmed local undo with the root transaction still active
-     * inside a root), no work happened since, and the scope's authority is current. A known refusal (NoAccess), a
+     * hostWork, cleanup or boundary proof pending. The cleanup is qualified only when $first is exactly the first
+     * Throwable of the latest bound matched operation of this same scope, that operation's authentic handback proved a
+     * usable resource (a confirmed rollback and idle connection for Basic, a confirmed local undo with the root
+     * transaction still active inside a root), no work happened since (a later attempt invocation counts, even one
+     * refused before it took a lease), and the scope's authority is current. A known refusal (NoAccess), a
      * DiscardRequired end, an operation of another scope or owner, a wrapper or translation of the first, an older
      * failure, any later hostWork, operation or scope, and a stop or retirement are never qualified.
      *
-     * When qualified and a closure is given, the eligibility is consumed and CleanupOnly entered before the closure is
-     * called, exactly once and without arguments: it is the Host's trusted release of the resource it proved it acquired,
-     * using the exact PDO it captured, validating an affirmative result and closing every cursor. While it runs every
-     * participating access (operation, hostWork, scope, root end, another cleanup) is refused. Its return grants
-     * nothing, and a Throwable it throws is kept as a secondary failure only. In every other case the closure is never
-     * called. In every case, even after a successful cleanup, a failed or interrupted one, the current resource is then
+     * The eligibility is consumed and the stop with its first cause recorded before anything runs. When qualified and a
+     * closure is given, CleanupOnly is entered and the closure is called exactly once without arguments: it is the
+     * Host's trusted release of the resource it proved it acquired, using the exact PDO it captured, validating an
+     * affirmative result and closing every cursor. While it runs every participating access (operation, hostWork,
+     * scope, root end, another cleanup) is refused. Its return grants nothing, and a Throwable it throws is kept as a
+     * secondary failure only. In every other case the closure is never called. In every case the current resource is
      * stopped: no further probe, diagnostic, application SQL, release, rollback or commit is made through participating
-     * APIs, the enclosing scope or root returns no payload, and a root sends nothing more.
+     * APIs, the enclosing scope or root returns no payload, and a root sends nothing more. A first cause recorded
+     * earlier (a stopped or retired operation, an earlier report) is never replaced by a later report.
      *
      * No timing of the server's release, disposal or rollback is promised. A Basic write committed before a failed
      * release can already be durable; inside a root, earlier pending writes may stay unsettled on the server and cannot
@@ -370,7 +373,7 @@ final class PdoMatchedMutationOwner
      * @param (callable(): mixed)|null $cleanup The trusted release, called at most once and only when qualified.
      *
      * @throws TransactionLifecycleException When this object was not created by a factory, outside a current scope or root
-     *     of this owner, or while an operation, hostWork or cleanup is pending; nothing is changed then.
+     *     of this owner, or while an operation, hostWork, cleanup or boundary proof is pending; nothing is changed then.
      */
     public function stopAfterCompositeFailure(Throwable $first, ?callable $cleanup = null): void
     {
@@ -380,107 +383,129 @@ final class PdoMatchedMutationOwner
         $frame = TransactionConnectionClaim::currentFrame($pdo, $registration)
             ?? throw new TransactionLifecycleException('A composite stop needs a current resource scope or root transaction of this owner.');
         if (TransactionConnectionClaim::isPhaseBusy($pdo)) {
-            throw new TransactionLifecycleException('A composite stop cannot be reported while an operation, hostWork or cleanup is pending.');
+            throw new TransactionLifecycleException('A composite stop cannot be reported while an operation, hostWork, cleanup or proof is pending.');
         }
         // Memory only and atomic: the current candidate is consumed whether or not it qualifies.
         $opened = $cleanup !== null && TransactionConnectionClaim::enterCleanup($pdo, $frame, $first);
         $frame->candidate = null;
+        // The stop and its first cause are recorded before the closure runs, so a suspended or interrupted cleanup can
+        // never leave the resource unstopped or the cause unrecorded.
+        self::stopFrame($pdo, $frame, $first);
+        if (! $opened) {
+            return;
+        }
         try {
-            if ($opened) {
-                try {
-                    $cleanup();
-                } catch (Throwable $secondary) {
-                    // Secondary only: it never replaces, wraps or precedes the primary.
-                    $frame->secondary ??= $secondary;
-                }
-            }
+            $cleanup();
+        } catch (Throwable $secondary) {
+            // Secondary only: it never replaces, wraps or precedes the primary.
+            $frame->secondary ??= $secondary;
         } finally {
-            if ($opened) {
-                TransactionConnectionClaim::leaveCleanup($pdo, $frame);
-            }
-            // Sticky, even after a successful cleanup, a failed one or an interrupted one.
-            self::stopFrame($pdo, $frame, $first);
+            TransactionConnectionClaim::leaveCleanup($pdo, $frame);
         }
     }
 
     /**
-     * Runs an opened frame's work phase once and settles exactly its own lease.
+     * The whole lifecycle of one resource frame (admission when given, callback, handback proof and own handback) under
+     * one protection: only a proven handback of exactly its own lease ends it normally. Every other exit, an abandoned
+     * Fiber included, fences the frame in memory: stop, retire exactly its own lease, no probe, no SQL.
      *
      * @template TResult
      *
      * @param callable(PdoMatchedMutationOwner): TResult $work
+     * @param (\Closure(): (array{id: string, autocommit: int, version: string, sqlMode: string, foreignKeys: int, uniqueChecks: int, isolation: string, readOnly: int}|null))|null $admit
+     *     The Basic scope's qualified admission, run in the frame's proof phase; null for a subordinate scope.
      *
      * @return TResult
      */
-    private function runFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration, MatchedMutationResourceFrame $frame, callable $work): mixed
+    private function runFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration, MatchedMutationResourceFrame $frame, callable $work, ?\Closure $admit): mixed
     {
-        $returned = false;
+        $settled = false;
         $failure = null;
         try {
+            if (! TransactionConnectionClaim::openFrame($pdo, $frame, $admit !== null)) {
+                throw new TransactionExecutionException('The resource scope could not take its authority.');
+            }
+            if ($admit !== null) {
+                $session = $admit();
+                if ($session === null) {
+                    // A known refusal after the admission reads, before any workload: exactly this scope's own lease is
+                    // handed back, and only through an authentic transition; otherwise the frame is fenced below.
+                    $refusal = new InvalidTransactionConfigurationException('The connection does not qualify for a resource scope.');
+                    $settled = TransactionConnectionClaim::handBackFrame($pdo, $frame);
+
+                    throw $refusal;
+                }
+                $frame->session = $session;
+                if (! TransactionConnectionClaim::beginWork($pdo, $frame)) {
+                    throw new TransactionExecutionException('The resource scope could not take its authority.');
+                }
+            }
             $payload = $work($this);
-            $returned = true;
+            // A normal return is not a handback: a recorded stop, a lost lease or any unfinished child, hostWork,
+            // cleanup or proof returns no payload and sends nothing.
+            if ($frame->stopFirst !== null || ! TransactionConnectionClaim::enterProof($pdo, $frame)) {
+                throw self::recordedCause($pdo, $frame, 'The resource scope was stopped or left work unfinished and returns no payload.');
+            }
+            self::requireBoundary($pdo, $frame, $registration->guardedNonStrict, 'The resource scope handback proof could not be confirmed.');
+            if (! TransactionConnectionClaim::handBackFrame($pdo, $frame)) {
+                throw new TransactionExecutionException('The resource scope could not hand its authority back and the connection is stopped.');
+            }
+            $settled = true;
+
+            return $payload;
         } catch (Throwable $caught) {
             $failure = $caught;
+
+            throw $caught;
         } finally {
-            // Also reached when an abandoned Fiber unwinds: memory only. An escaping or interrupted composite sends no
-            // further I/O; the resource is stopped and the scope's own lease retired.
-            TransactionConnectionClaim::closeFrame($pdo, $frame);
-            if (! $returned) {
+            if (! $settled) {
                 self::fenceFrame($pdo, $frame, $failure);
             }
         }
-        if ($failure !== null) {
-            throw $failure;
-        }
-        if ($frame->stopFirst !== null || TransactionConnectionClaim::isStopped($pdo)) {
-            // A swallowed stop never returns a payload and never probes.
-            $cause = $frame->stopFirst ?? TransactionConnectionClaim::stopCause($pdo)
-                ?? new TransactionExecutionException('The resource scope was stopped and returns no payload.');
-            self::fenceFrame($pdo, $frame, $cause);
-
-            throw $cause;
-        }
-        self::requireBoundary($pdo, $frame, $registration->guardedNonStrict, true);
-        $handedBack = $frame->subordinate
-            ? TransactionConnectionClaim::releaseScopeLease($pdo, $frame->lease)
-            : TransactionConnectionClaim::releaseLease($pdo, $frame->lease);
-        if (! $handedBack) {
-            $lost = new TransactionExecutionException('The resource scope could not hand its authority back and the connection is stopped.');
-            self::fenceFrame($pdo, $frame, $lost);
-
-            throw $lost;
-        }
-
-        return $payload;
     }
 
     /**
-     * The boundary proof of an owning frame under its own memory gate: the same verified session in its expected state.
-     * A failure stops the resource (and, at a scope handback, retires its lease) and escapes unchanged.
+     * The exact recorded first cause of a stopped frame (the earliest one still alive), or a library-created
+     * TransactionExecutionException with this message when none is alive. Memory only; it never probes.
      */
-    private static function requireBoundary(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, bool $guarded, bool $handback = false): void
+    private static function recordedCause(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, string $message): Throwable
     {
-        $gate = static fn(): bool => TransactionConnectionClaim::isFrameGateOpen($pdo, $frame);
-        try {
-            if ($frame->session === null) {
-                throw new TransactionExecutionException('The resource scope has no verified session to prove.');
-            }
-            MatchedMutationResourceProof::requireContinuity(new MatchedMutationDriver($pdo, $gate, new MatchedMutationFailureRecorder()), $gate, $frame->session, $frame->joinsHost, $guarded);
-        } catch (Throwable $unproven) {
-            $handback ? self::fenceFrame($pdo, $frame, $unproven) : self::stopFrame($pdo, $frame, $unproven);
+        return TransactionConnectionClaim::stopCause($pdo) ?? $frame->stopFirst ?? new TransactionExecutionException($message);
+    }
 
-            throw $unproven;
+    /**
+     * The boundary proof of an owning frame, inside its own proof phase and under its proof gate: the same verified
+     * session in its expected state. A library-detected or driver-returned failure of this proof leaves as a
+     * {@see TransactionExecutionException} with that failure as its previous; a genuine external Throwable leaves
+     * unchanged. The caller stops or fences the frame.
+     */
+    private static function requireBoundary(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, bool $guarded, string $unconfirmed): void
+    {
+        $gate = static fn(): bool => TransactionConnectionClaim::isProofGateOpen($pdo, $frame);
+        $recorder = new MatchedMutationFailureRecorder();
+        if ($frame->session === null) {
+            throw new TransactionExecutionException('The resource scope has no verified session to prove.');
+        }
+        try {
+            MatchedMutationResourceProof::requireContinuity(new MatchedMutationDriver($pdo, $gate, $recorder), $gate, $frame->session, $frame->joinsHost, $guarded);
+        } catch (Throwable $failure) {
+            $source = $recorder->sourceOf($failure);
+
+            throw $source === Source::LibraryDetected || $source === Source::DriverReturnedFailure
+                ? new TransactionExecutionException($unconfirmed, previous: $failure)
+                : $failure;
         }
     }
 
     /**
-     * Sticky stop of the current resource, memory only: keeps the exact primary (never replacing an earlier one) for
-     * this frame and its root, consumes any cleanup candidate and records the registry's stop. No lease is released.
+     * Sticky stop of the current resource, memory only: the frame keeps its first cause, never replacing an earlier one:
+     * a cause already recorded on the connection (a retired or stopped operation) stays first. Consumes any cleanup
+     * candidate and records the registry's stop. No lease is released.
      */
     private static function stopFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, ?Throwable $cause): void
     {
+        $frame->stopFirst ??= TransactionConnectionClaim::stopCause($pdo) ?? $cause;
         if ($cause !== null) {
-            $frame->stopFirst ??= $cause;
             TransactionConnectionClaim::noteStopCause($pdo, $cause);
         }
         for ($parent = $frame->parent; $parent !== null; $parent = $parent->parent) {
@@ -490,10 +515,14 @@ final class PdoMatchedMutationOwner
         TransactionConnectionClaim::stopAuthority($pdo);
     }
 
-    /** Stops the resource and retires exactly this frame's own lease; nothing of another participant is touched. */
+    /**
+     * Stops the resource, ends the frame's current status and retires exactly this frame's own lease; nothing of another
+     * participant is touched and no pending fact is cleared as if it had finished.
+     */
     private static function fenceFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, ?Throwable $cause): void
     {
         self::stopFrame($pdo, $frame, $cause);
+        TransactionConnectionClaim::closeFrame($pdo, $frame);
         $frame->subordinate
             ? TransactionConnectionClaim::retireScopeLease($pdo, $frame->lease)
             : TransactionConnectionClaim::retireLease($pdo, $frame->lease);

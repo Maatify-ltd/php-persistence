@@ -65,6 +65,12 @@ final class TransactionConnectionClaimState
     public bool $cleanupOnly = false;
 
     /**
+     * The current frame's own boundary proof is running (Basic scope admission, hostWork boundary or scope handback):
+     * only that frame's proof may reach the driver; every other participating access is refused until it ends.
+     */
+    public bool $proof = false;
+
+    /**
      * Weak, memory-only: the exact first Throwable of a child that stopped or retired the connection, so a root whose
      * callback swallowed it can name it again. Weak so the registry never keeps a Throwable or its trace alive.
      *
@@ -97,6 +103,7 @@ final class TransactionConnectionClaimState
         $this->rootCallback = false;
         $this->hostWork = false;
         $this->cleanupOnly = false;
+        $this->proof = false;
     }
 
     public function isEmpty(): bool

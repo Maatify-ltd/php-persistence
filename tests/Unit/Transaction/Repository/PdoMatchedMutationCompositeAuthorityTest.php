@@ -55,37 +55,36 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
     public function testAnUnissuedOwnerRefusesEveryNewMethodWithTheLifecycleException(): void
     {
         $owner = (new ReflectionClass(Owner::class))->newInstanceWithoutConstructor();
-        $ran = 0;
+        // One shared counter object: every nested closure increments the same instance, never a by-value copy.
+        $ran = new CompositeCallCounter();
+        $count = static function () use ($ran): void {
+            ++$ran->calls;
+        };
         foreach ([
-            static fn() => $owner->scope(static function () use (&$ran): void {
-                ++$ran;
-            }),
-            static fn() => $owner->hostWork(static function () use (&$ran): void {
-                ++$ran;
-            }),
-            static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'), static function () use (&$ran): void {
-                ++$ran;
-            }),
+            static fn() => $owner->scope($count),
+            static fn() => $owner->hostWork($count),
+            static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'), $count),
         ] as $call) {
             $refused = self::refusal($call);
             self::assertInstanceOf(TransactionLifecycleException::class, $refused);
             self::assertInstanceOf(PhpPersistenceExceptionInterface::class, $refused);
         }
-        self::assertSame(0, $ran, 'No callback ran.');
+        self::assertSame(0, $ran->calls, 'No callback ran.');
+        $count();
+        self::assertSame(1, $ran->calls, 'Control: the shared counter observes a real invocation.');
     }
 
     public function testHostWorkAndACompositeStopOutsideAnyScopeAreRefusedInMemoryAndChangeNothing(): void
     {
         $pdo = self::pdo();
         $owner = Owner::strictIdentity($pdo);
-        $ran = 0;
-        self::assertInstanceOf(TransactionLifecycleException::class, self::refusal(static fn() => $owner->hostWork(static function () use (&$ran): void {
-            ++$ran;
-        })));
-        self::assertInstanceOf(TransactionLifecycleException::class, self::refusal(static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'), static function () use (&$ran): void {
-            ++$ran;
-        })));
-        self::assertSame(0, $ran);
+        $ran = new CompositeCallCounter();
+        $count = static function () use ($ran): void {
+            ++$ran->calls;
+        };
+        self::assertInstanceOf(TransactionLifecycleException::class, self::refusal(static fn() => $owner->hostWork($count)));
+        self::assertInstanceOf(TransactionLifecycleException::class, self::refusal(static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'), $count)));
+        self::assertSame(0, $ran->calls);
         self::assertFalse($owner->isStopped(), 'A misuse outside a scope records no stop.');
         self::assertFalse(Claim::exists($pdo), 'No lease was taken.');
     }
@@ -94,12 +93,12 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
     {
         $pdo = self::pdo();
         $owner = Owner::strictIdentity($pdo);
-        $ran = 0;
-        $first = self::refusal(static fn() => $owner->scope(static function () use (&$ran): void {
-            ++$ran;
+        $ran = new CompositeCallCounter();
+        $first = self::refusal(static fn() => $owner->scope(static function () use ($ran): void {
+            ++$ran->calls;
         }));
         self::assertInstanceOf(Error::class, $first, 'A genuine engine Error is never wrapped.');
-        self::assertSame(0, $ran, 'The callback never ran: admission failed first.');
+        self::assertSame(0, $ran->calls, 'The callback never ran: admission failed first.');
         self::assertTrue($owner->isStopped(), 'An unproven admission probe stops the resource.');
         self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::refusal(static fn() => $owner->scope(static fn(): int => 1)), 'A stopped connection takes no new scope, from memory alone.');
     }
@@ -112,7 +111,11 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
 
         $lease = Claim::acquireLease($pdo, $registration);
         $basic = new Frame(false, false, $lease);
-        self::assertTrue(Claim::openFrame($pdo, $basic));
+        self::assertTrue(Claim::openFrame($pdo, $basic, true), 'A Basic scope opens in its admission proof phase.');
+        self::assertTrue(Claim::isProofGateOpen($pdo, $basic));
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $basic), 'No work starts during the admission proof.');
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::refusal(static fn() => Claim::acquireChildLease($pdo, $registration)), 'No operation during admission.');
+        self::assertTrue(Claim::beginWork($pdo, $basic));
         self::assertFalse(Claim::openFrame($pdo, new Frame(false, false, $lease)), 'Scopes never overlap.');
         self::assertFalse(Claim::parentRelation($pdo, $registration), 'Basic: Owned operations under the scope lease.');
         self::assertSame($basic, Claim::currentFrame($pdo, $registration));
@@ -120,15 +123,18 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
         self::assertNull(Claim::acquireScopeLease($pdo, $basic), 'A Basic scope takes no subordinate scope.');
 
         $child = Claim::acquireChildLease($pdo, $registration);
+        self::assertSame($child, $basic->operation, 'The operation lease is bound to its exact frame.');
         self::assertTrue(Claim::isChildLeaseCurrent($pdo, $child));
         self::assertFalse(Claim::isFrameGateOpen($pdo, $basic), 'The scope sends nothing while its operation is pending.');
+        self::assertFalse(Claim::enterProof($pdo, $basic), 'No handback proof while an operation is pending.');
         self::assertTrue(Claim::releaseChildLease($pdo, $child));
         self::assertTrue(Claim::isLeaseCurrent($pdo, $lease), 'The operation handback leaves the scope lease held.');
         self::assertTrue(Claim::isFrameGateOpen($pdo, $basic));
 
-        Claim::closeFrame($pdo, $basic);
+        self::assertFalse(Claim::handBackFrame($pdo, $basic), 'A frame hands back only from its proof phase.');
+        self::assertTrue(Claim::enterProof($pdo, $basic));
+        self::assertTrue(Claim::handBackFrame($pdo, $basic));
         self::assertNull(Claim::currentFrame($pdo, $registration));
-        self::assertTrue(Claim::releaseLease($pdo, $lease));
         self::assertFalse(Claim::exists($pdo));
 
         $root = Claim::acquireLease($pdo, $registration);
@@ -142,17 +148,19 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
         self::assertTrue(Claim::parentRelation($pdo, $registration));
         self::assertNull(Claim::acquireScopeLease($pdo, $rootFrame), 'One subordinate scope at a time.');
         self::assertFalse(Claim::isRootGateOpen($pdo, $root));
-        Claim::closeFrame($pdo, $scope);
-        self::assertSame($rootFrame, Claim::currentFrame($pdo, $registration), 'The root frame is current again.');
+        self::assertTrue(Claim::enterProof($pdo, $scope));
+        self::assertSame($scope, Claim::currentFrame($pdo, $registration), 'The root is not restored before the scope proof and handback finish.');
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::refusal(static fn() => Claim::acquireChildLease($pdo, $registration)), 'No child during the scope handback proof.');
+        self::assertFalse(Claim::enterHostWork($pdo, $rootFrame), 'The root frame is not current during the scope proof.');
+        self::assertTrue(Claim::handBackFrame($pdo, $scope), 'The scope handback releases only its own lease.');
+        self::assertSame($rootFrame, Claim::currentFrame($pdo, $registration), 'The root frame is current again only after the handback.');
+        self::assertTrue(Claim::isFrameGateOpen($pdo, $rootFrame));
         Claim::leaveRootCallback($pdo, $root);
-        self::assertFalse(Claim::isRootGateOpen($pdo, $root), 'A pending subordinate scope keeps the root gate closed.');
-        self::assertFalse(Claim::releaseScopeLease($pdo, $root), 'A root token never settles a scope.');
-        self::assertTrue(Claim::releaseScopeLease($pdo, $scopeLease), 'The scope handback releases only its own lease.');
         self::assertTrue(Claim::isRootGateOpen($pdo, $root), 'The root lease is still held and its gate open.');
         self::assertTrue(Claim::releaseLease($pdo, $root));
     }
 
-    public function testTheCleanupCandidateIsOneUseExactAndInvalidatedByAnyLaterWork(): void
+    public function testTheCleanupCandidateIsOneUseExactBoundToItsOperationAndInvalidatedByAnyLaterWork(): void
     {
         $pdo = self::pdo();
         $registration = self::registered($pdo);
@@ -160,37 +168,86 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
         $frame = new Frame(false, false, $lease);
         self::assertTrue(Claim::openFrame($pdo, $frame));
         $first = new LogicException('first');
+        $offer = static function () use ($pdo, $registration, $first): void {
+            $operation = Claim::acquireChildLease($pdo, $registration);
+            self::assertTrue(Claim::releaseChildLease($pdo, $operation));
+            Claim::offerCandidate($pdo, $operation, $first);
+        };
 
-        Claim::offerCandidate($pdo, $first);
+        $offer();
         self::assertFalse(Claim::enterCleanup($pdo, $frame, new LogicException('first')), 'A look-alike is never the first.');
         self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'Any assessment consumes the candidate.');
 
-        Claim::offerCandidate($pdo, $first);
-        self::assertTrue(Claim::enterHostWork($pdo, $frame));
-        Claim::leaveHostWork($pdo, $frame);
-        self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'Later hostWork invalidates it.');
+        $stale = Claim::acquireChildLease($pdo, $registration);
+        self::assertTrue(Claim::releaseChildLease($pdo, $stale));
+        Claim::offerCandidate($pdo, $stale, null);
+        Claim::offerCandidate($pdo, $stale, $first);
+        self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'A stale operation lease offers nothing.');
 
-        Claim::offerCandidate($pdo, $first);
+        $offer();
+        self::assertTrue(Claim::enterHostWork($pdo, $frame));
+        self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'Later hostWork invalidates it.');
+        self::assertTrue(Claim::finishHostWork($pdo, $frame), 'A returned hostWork moves straight into its boundary proof.');
+        self::assertTrue(Claim::isPhaseBusy($pdo), 'The proof is a pending phase.');
+        self::assertTrue(Claim::leaveProof($pdo, $frame));
+
+        $offer();
         Claim::releaseChildLease($pdo, Claim::acquireChildLease($pdo, $registration));
         self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'A later operation invalidates it.');
 
-        Claim::offerCandidate($pdo, $first);
+        $offer();
+        Claim::beginOperation($pdo, $registration);
+        self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'A later invocation invalidates it even before any lease.');
+
+        $offer();
         self::assertTrue(Claim::enterCleanup($pdo, $frame, $first), 'The exact current candidate opens the window once.');
         self::assertTrue(Claim::isPhaseBusy($pdo));
         self::assertFalse(Claim::isFrameGateOpen($pdo, $frame), 'CleanupOnly closes every participating gate.');
         self::assertFalse(Claim::enterHostWork($pdo, $frame));
+        self::assertFalse(Claim::enterProof($pdo, $frame));
         self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::refusal(static fn() => Claim::acquireChildLease($pdo, $registration)));
         Claim::leaveCleanup($pdo, $frame);
-        Claim::offerCandidate($pdo, $first);
+        $offer();
         self::assertFalse(Claim::enterCleanup($pdo, $frame, $first), 'One cleanup window per frame.');
 
-        Claim::offerCandidate($pdo, $first);
         Claim::stopAuthority($pdo);
         $other = new Frame(false, false, $lease);
         self::assertFalse(Claim::enterCleanup($pdo, $other, $first), 'A frame that is not current is never eligible.');
         self::assertFalse(Claim::enterHostWork($pdo, $frame), 'A stopped resource takes no hostWork.');
         Claim::closeFrame($pdo, $frame);
         self::assertTrue(Claim::retireLease($pdo, $lease));
+    }
+
+    public function testClosingAFrameNeverErasesPendingHostWorkCleanupOrProof(): void
+    {
+        foreach (['hostWork', 'cleanup', 'proof', 'child'] as $pending) {
+            $pdo = self::pdo();
+            $registration = self::registered($pdo);
+            $lease = Claim::acquireLease($pdo, $registration);
+            $frame = new Frame(false, false, $lease);
+            self::assertTrue(Claim::openFrame($pdo, $frame));
+            $first = new LogicException('first');
+            $operation = Claim::acquireChildLease($pdo, $registration);
+            if ($pending !== 'child') {
+                self::assertTrue(Claim::releaseChildLease($pdo, $operation));
+                Claim::offerCandidate($pdo, $operation, $first);
+            }
+            self::assertTrue(match ($pending) {
+                'hostWork' => Claim::enterHostWork($pdo, $frame),
+                'cleanup' => Claim::enterCleanup($pdo, $frame, $first),
+                'proof' => Claim::enterProof($pdo, $frame),
+                'child' => true,
+            }, $pending);
+
+            Claim::closeFrame($pdo, $frame);
+            self::assertTrue(Claim::isPhaseBusy($pdo), "Pending $pending stays pending after the frame closed.");
+            self::assertFalse(Claim::isFrameGateOpen($pdo, $frame), $pending);
+            self::assertFalse(Claim::isProofGateOpen($pdo, $frame), $pending);
+            self::assertFalse(Claim::handBackFrame($pdo, $frame), "No clean handback is reported while $pending is unfinished.");
+            self::assertFalse(Claim::enterProof($pdo, $frame), $pending);
+            self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::refusal(static fn() => Claim::acquireChildLease($pdo, $registration)), $pending);
+            self::assertTrue(Claim::exists($pdo), 'The lease is still held: nothing was handed back.');
+        }
     }
 
     public function testTheRegistryRetainsNeitherTheFrameNorItsThrowables(): void
@@ -201,7 +258,10 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
         $frame = new Frame(false, false, $lease);
         self::assertTrue(Claim::openFrame($pdo, $frame));
         $first = new LogicException('first');
-        Claim::offerCandidate($pdo, $first);
+        $operation = Claim::acquireChildLease($pdo, $registration);
+        self::assertTrue(Claim::releaseChildLease($pdo, $operation));
+        Claim::offerCandidate($pdo, $operation, $first);
+        self::assertSame($first, $frame->candidate);
         Claim::noteStopCause($pdo, $first);
         $weak = [WeakReference::create($frame), WeakReference::create($first)];
         unset($frame, $first);

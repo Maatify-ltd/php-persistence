@@ -242,6 +242,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
     {
         $pdo = $this->connection(PDO::class, false, $mode);
         $owner = Owner::strictIdentity($pdo);
+        $issuedBefore = $owner->newAttempt();
         $calls = 0;
         $first = null;
         $failed = null;
@@ -280,7 +281,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         self::assertTrue($this->lockFree(), 'The trusted cleanup really released the lock.');
         self::assertSame('20', $this->stored('u', 2), 'The rejected UPDATE left no trace.');
         self::assertTrue($owner->isStopped(), 'The composite stop is sticky even after a successful cleanup.');
-        $this->assertStoppedOwnerRefusesEverything($owner, $pdo);
+        $this->assertStoppedOwnerRefusesEverything($owner, $pdo, $issuedBefore);
     }
 
     public function testAQualifiedProfessionalChildFailureGetsOneCleanupAndTheRootSendsNothingMore(): void
@@ -291,8 +292,9 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         $calls = 0;
         $first = null;
         $failed = null;
+        $ledger = new CompositeLedger();
         try {
-            $root->run(function (Owner $context) use ($pdo, &$calls, &$first, &$failed): void {
+            $root->run(function (Owner $context) use ($pdo, &$calls, &$first, &$failed, $ledger): void {
                 $this->acquire($context);
                 $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
                 $failed = $context->newAttempt();
@@ -300,9 +302,10 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
                     $failed->runByIdentity($pdo, $this->plan(), 2, ['u' => 30]);
                 } catch (Throwable $primary) {
                     $first = $primary;
-                    $context->stopAfterCompositeFailure($primary, function () use ($pdo, &$calls): void {
+                    $context->stopAfterCompositeFailure($primary, function () use ($pdo, &$calls, $ledger): void {
                         ++$calls;
                         $this->releaseOn($pdo);
+                        $ledger->questions = $this->questions($pdo); // The last statement before the root decides.
                     });
 
                     throw $primary;
@@ -319,6 +322,8 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         self::assertNotNull($receipt);
         self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No COMMIT or ROLLBACK was sent after the stop.');
         self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertIsInt($ledger->questions);
+        self::assertSame($ledger->questions + 1, $this->questions($pdo), 'Statement ledger: after the cleanup the root dispatched no probe, witness release, COMMIT or ROLLBACK; only this read itself.');
         self::assertSame('7', $this->stored('v', 1), 'The earlier pending write is not visible; it is unsettled, not described as rolled back.');
         self::assertTrue($owner->isStopped());
     }
@@ -595,6 +600,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
     {
         $pdo = $this->connection();
         $owner = Owner::strictIdentity($pdo);
+        $issuedBefore = $owner->newAttempt();
         $fiber = new \Fiber(function () use ($owner): void {
             $owner->scope(function (Owner $context): void {
                 $this->acquire($context);
@@ -610,15 +616,192 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         gc_collect_cycles();
         self::assertTrue($owner->isStopped(), 'The interrupted lifecycle stopped the resource in memory.');
         self::assertFalse($this->lockFree(), 'No release was sent on the interrupted path.');
-        $this->assertStoppedOwnerRefusesEverything($owner, $pdo);
+        $this->assertStoppedOwnerRefusesEverything($owner, $pdo, $issuedBefore);
     }
 
-    /** A stopped owner refuses a previously issued attempt, a new scope and a new root. */
-    private function assertStoppedOwnerRefusesEverything(Owner $owner, PDO $pdo): void
+    /**
+     * The session's own server statement counter, read by the test itself on the Host connection (test evidence only,
+     * never library SQL). Two consecutive reads differ by exactly one: the read itself.
+     */
+    private function questions(PDO $pdo): int
     {
-        $issued = $owner->newAttempt();
+        $statement = $pdo->query("SHOW SESSION STATUS LIKE 'Questions'");
+        self::assertInstanceOf(\PDOStatement::class, $statement);
+        $row = $statement->fetch(PDO::FETCH_NUM);
+        self::assertTrue($statement->closeCursor());
+        self::assertIsArray($row);
+        self::assertIsNumeric($row[1] ?? null);
+
+        return (int) $row[1];
+    }
+
+    public function testTheStatementLedgerControlCountsOnlyItsOwnRead(): void
+    {
+        $pdo = $this->connection();
+        $first = $this->questions($pdo);
+        self::assertSame($first + 1, $this->questions($pdo), 'Control: nothing between two reads moves the ledger by more than the read itself.');
+        $this->scalar($pdo, 'SELECT 1');
+        self::assertSame($first + 3, $this->questions($pdo), 'Control: one statement in between is counted.');
+    }
+
+    public function testARawAliasSessionChangeBetweenOperationsRetiresTheNextOperationBeforeAnyControl(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $failed = null;
+        $first = null;
+        $ledger = new CompositeLedger();
+        $escaped = null;
+        try {
+            $owner->scope(function (Owner $context) use ($pdo, &$failed, &$first, $ledger): string {
+                self::assertTrue($context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]));
+                // Host misuse outside hostWork: a raw alias changes the session the scope verified.
+                $pdo->exec("SET SESSION sql_mode = 'STRICT_ALL_TABLES,NO_ENGINE_SUBSTITUTION'");
+                $failed = $context->newAttempt();
+                try {
+                    $failed->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+                } catch (Throwable $caught) {
+                    $first = $caught; // Swallowed on purpose.
+                }
+                $ledger->questions = $this->questions($pdo);
+
+                return 'payload';
+            });
+        } catch (Throwable $out) {
+            $escaped = $out;
+        }
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException::class, $first, 'The operation refused another session than the frame verified.');
+        self::assertSame($first, $escaped, 'The swallowed operation\'s exact first escapes the scope; nothing is manufactured.');
+        self::assertSame(Disposition::DiscardRequired, $failed?->settlement()?->disposition, 'Not a known refusal: the operation retired the connection.');
+        self::assertSame(Effect::NotRun, $failed->settlement()->operationOutcome);
+        self::assertNotNull($owner->failureOf($failed, $first), 'Its exact evidence stays readable.');
+        self::assertIsInt($ledger->questions);
+        self::assertSame($ledger->questions + 1, $this->questions($pdo), 'Statement ledger: no handback proof or other library statement after the scope returned.');
+        self::assertSame('8', $this->stored('v', 1), 'The earlier Basic write was committed by its own end.');
+        self::assertSame('7', $this->stored('v', 2), 'The refused operation sent no START and no write.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function drifts(): iterable
+    {
+        yield 'session setting changed' => ['setting'];
+        yield 'raw transaction left open' => ['transaction'];
+    }
+
+    #[DataProvider('drifts')]
+    public function testAHostWorkThatLeavesAnotherSessionStateFailsItsBoundaryProofAndStops(string $drift): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $escapes = 0;
+        $failure = null;
+        try {
+            $owner->scope(function (Owner $context) use ($drift, &$failure): string {
+                try {
+                    $context->hostWork(static function (PDO $raw) use ($drift): string {
+                        $drift === 'setting'
+                            ? $raw->exec('SET SESSION unique_checks = 0')
+                            : $raw->beginTransaction();
+
+                        return 'host result';
+                    });
+                } catch (Throwable $caught) {
+                    $failure = $caught;
+
+                    throw $caught;
+                }
+
+                return 'payload';
+            });
+        } catch (Throwable $out) {
+            ++$escapes;
+            self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException::class, $out, 'The library-detected boundary proof failure.');
+            self::assertSame($failure, $out, 'It escapes the scope unchanged.');
+        }
+        self::assertSame(1, $escapes);
+        self::assertTrue($owner->isStopped());
+        self::assertSame($drift === 'transaction', $pdo->inTransaction(), 'The library ended nothing: no recovery SQL.');
+    }
+
+    public function testAScopeThatReturnsWhileItsHostWorkIsSuspendedReturnsNoPayloadAndSendsNothing(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $holder = new PendingChildHolder();
+        $ledger = new CompositeLedger();
+        $payload = null;
+        $escaped = null;
+        try {
+            $payload = $owner->scope(function (Owner $context) use ($holder, $ledger): string {
+                $this->acquire($context);
+                $holder->fiber = new \Fiber(function () use ($context, $ledger): void {
+                    $context->hostWork(function (PDO $raw) use ($ledger): void {
+                        $ledger->questions = $this->questions($raw);
+                        \Fiber::suspend();
+                    });
+                });
+                $holder->fiber->start();
+
+                return 'payload';
+            });
+        } catch (Throwable $out) {
+            $escaped = $out;
+        }
+        self::assertNull($payload, 'No payload while the trusted Host work is unfinished.');
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException::class, $escaped);
+        self::assertIsInt($ledger->questions);
+        self::assertSame($ledger->questions + 1, $this->questions($pdo), 'Statement ledger: no handback proof, release or other library statement.');
+        self::assertTrue($owner->isStopped());
+        self::assertFalse($this->lockFree(), 'Nothing released the lock.');
+        $holder->fiber = null;
+        gc_collect_cycles();
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testANonAffirmativeAcquisitionStopsWithZeroCleanupAndTheOtherHolderKeepsTheLock(): void
+    {
+        $holder = $this->connect();
+        $this->scalar($holder, "SELECT GET_LOCK('$this->lock', 0)");
+        try {
+            $pdo = $this->connection();
+            $owner = Owner::strictIdentity($pdo);
+            $calls = 0;
+            $first = null;
+            $escapes = 0;
+            try {
+                $owner->scope(function (Owner $context) use (&$calls, &$first): void {
+                    try {
+                        $this->acquire($context); // GET_LOCK answers 0: the trusted callback throws its own failure.
+                    } catch (Throwable $primary) {
+                        $first = $primary;
+                        $context->stopAfterCompositeFailure($primary, static function () use (&$calls): void {
+                            ++$calls;
+                        });
+
+                        throw $primary;
+                    }
+                });
+            } catch (Throwable $out) {
+                ++$escapes;
+                self::assertInstanceOf(RuntimeException::class, $out, 'The trusted callback\'s own failure.');
+                self::assertSame($first, $out, 'The exact primary escapes.');
+            }
+            self::assertSame(1, $escapes);
+            self::assertSame(0, $calls, 'A hostWork failure never qualifies a cleanup.');
+            self::assertTrue($owner->isStopped());
+            self::assertSame('0', $this->scalar($this->observer, "SELECT IS_FREE_LOCK('$this->lock')"), 'The other holder still holds its lock.');
+        } finally {
+            $this->scalar($holder, "SELECT RELEASE_LOCK('$this->lock')");
+        }
+    }
+
+    /** A stopped owner refuses an attempt issued before the stop, a new attempt, a new scope and a new root. */
+    private function assertStoppedOwnerRefusesEverything(Owner $owner, PDO $pdo, Bound $issuedBefore): void
+    {
         foreach ([
-            fn() => $issued->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]),
+            fn() => $issuedBefore->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]),
+            fn() => $owner->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]),
             static fn() => $owner->scope(static fn(): int => 1),
             static fn() => $owner->newTransaction()->run(static fn(): int => 1),
         ] as $call) {

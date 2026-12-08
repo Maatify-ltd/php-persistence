@@ -157,9 +157,9 @@ final class PdoBoundMatchedMutationTransaction
                 TransactionConnectionClaim::leaveRootCallback($pdo, $lease);
             },
             $gate,
-            // The exact primary of a composite stop, or of a hostWork or subordinate scope that stopped the resource, kept
-            // strongly by this root's own frame; otherwise the weak registry cause, if still alive.
-            static fn(): ?Throwable => $frame->stopFirst ?? TransactionConnectionClaim::stopCause($pdo),
+            // The earliest recorded stop cause still alive (a retired child, a hostWork, a subordinate scope or a composite
+            // stop, in the order they happened); otherwise the exact primary this root's own frame keeps strongly.
+            static fn(): ?Throwable => TransactionConnectionClaim::stopCause($pdo) ?? $frame->stopFirst,
             function (bool $clean) use ($registration, $pdo, $lease): bool {
                 // Settles exactly this root's own lease. A stop recorded earlier is never published as clearance, and
                 // without the pre-handback terminal proof the lease is fenced, never released.

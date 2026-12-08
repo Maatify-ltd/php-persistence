@@ -70,21 +70,38 @@ final class MatchedMutationResourceProof
      * Same-session continuity of an owning frame at a boundary: the activity before and after a fresh probe, and the
      * probed session and its settings, equal the verified snapshot and the expected state (idle for a Basic scope,
      * active inside a root). Throws the exact Throwable of a failing call, or a library-detected
-     * {@see TransactionExecutionException} when the proof does not hold. Never retries and never recovers.
+     * {@see TransactionExecutionException} when the proof does not hold. The gate is checked before the first driver
+     * call and again after the last driver result, so an authority lost during the final read never yields a normal
+     * return. Never retries and never recovers.
      *
      * @param Session $expected
      * @param Closure(): bool $gate
      */
     public static function requireContinuity(MatchedMutationDriver $driver, Closure $gate, array $expected, bool $active, bool $guarded): void
     {
-        if (! $gate()) {
+        if (! self::open($gate)) {
             throw new TransactionExecutionException('The resource scope authority is no longer current.');
         }
         $prior = $driver->activityHint();
         [$session, $observed] = $driver->inspect(Stage::Probe, $guarded);
+        if (! self::open($gate)) {
+            throw new TransactionExecutionException('The resource scope authority was lost during its boundary proof.');
+        }
         if ($prior !== $active || $observed !== $active || $session !== $expected) {
             throw new TransactionExecutionException('The resource scope could not confirm the same session in its expected state.');
         }
+    }
+
+    /**
+     * Asks the memory-only gate now. Each call is a fresh answer: the authority can change between two driver calls.
+     *
+     * @param Closure(): bool $gate
+     *
+     * @phpstan-impure
+     */
+    private static function open(Closure $gate): bool
+    {
+        return $gate();
     }
 
     /**

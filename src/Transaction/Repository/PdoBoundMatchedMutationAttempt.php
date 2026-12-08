@@ -34,8 +34,13 @@ use Throwable;
  * and any connection that already has an active transaction, are refused; there is no hidden join and no
  * fallback. Inside the authentic current callback of the same owner's {@see PdoBoundMatchedMutationTransaction}
  * the same attempt is a sequential child instead: an automatic (null) or explicit JoinHost ownership joins the
- * root's transaction, an explicit Owned is refused, and a true result is PendingHost, never committed. It adds
- * no integer-key entry point.
+ * root's transaction, an explicit Owned is refused, and a true result is PendingHost, never committed. Inside
+ * the authentic current callback of the same owner's Basic resource scope it stays a Basic Owned operation (its
+ * own transaction and witness, a true committed by its own end) but runs under one sequential operation lease of
+ * that scope instead of the exclusive lease; its handback releases only that operation lease, never the scope's,
+ * and the scope itself sends no transaction control. Inside a subordinate scope of a root it is a child of that
+ * root as above. In any scope it must run on the session the scope verified at admission. It adds no
+ * integer-key entry point.
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
  * in memory and without any driver call, that the PDO is exactly the owner's PDO, in both contexts. Outside a
@@ -43,14 +48,17 @@ use Throwable;
  * owner's exclusive lease in memory, and proves eligibility and an idle session under that lease before any
  * transaction control. The mode (Basic or child) is selected at invocation, not when the attempt is issued;
  * issuing it performs no I/O and takes no lease. Inside the authentic current callback of the same
- * owner's root it instead takes one sequential child lease under the root's lease, never the root lease itself.
+ * owner's root it instead takes one sequential child lease under the root's lease, never the root lease itself,
+ * and inside a resource scope of the owner one sequential operation lease under that scope's lease. Any fresh
+ * invocation, even one refused before a lease, invalidates the enclosing frame's cleanup candidate.
  * Every driver interaction after that, including attribute reads, cursor release and diagnostics, first
  * confirms in memory that this exact lease, exclusive or child, is still current.
  *
  * Before the result returns or the failure escapes, its own terminal handoff settles exactly its own
  * lease. While it holds its current lease and no stop or retirement is recorded: a Basic attempt that ended
  * with a confirmed idle connection (IdleConfirmed), a child whose local window ended with the Host
- * transaction confirmed still active (HostActiveConfirmed, which releases only its own child lease), or an
+ * transaction confirmed still active (HostActiveConfirmed, which releases only its own child lease), a Basic
+ * scope operation that ended IdleConfirmed (which releases only its own operation lease), or an
  * attempt's own known refusal that sent nothing to settle (NoAccess), hands the lease back; any other outcome,
  * including every uncertain one, retires the connection for as long as the PDO object lives. NoAccess means
  * that no workload was admitted: it is no clearance, no proof that no admission read was sent and no
@@ -126,6 +134,13 @@ final class PdoBoundMatchedMutationAttempt
             throw new TransactionLifecycleException('A bound matched mutation attempt can only be started once.');
         }
         $this->started = true;
+        $owned = $registration->connection();
+        if ($owned !== null) {
+            // Memory only: this fresh first invocation is now the latest operation of the owner's current frame, so an
+            // earlier cleanup candidate of that frame is invalidated even if this invocation is refused below.
+            TransactionConnectionClaim::beginOperation($owned, $registration);
+        }
+        unset($owned);
 
         $execution = null;
         $asChild = false;
@@ -166,6 +181,13 @@ final class PdoBoundMatchedMutationAttempt
             } catch (InvalidTransactionConfigurationException $refused) {
                 throw self::detected($recorder, $refused, Site::AdmissionAuthority);
             }
+            // Under an owning frame the operation's own admission must observe exactly the frame's verified session.
+            $enclosing = $asChild ? TransactionConnectionClaim::currentFrame($pdo, $registration) : null;
+            if ($enclosing !== null && $enclosing->session === null) {
+                $retire = true;
+
+                throw self::detected($recorder, new TransactionExecutionException('The enclosing resource scope has no verified session.'), Site::AdmissionAuthority);
+            }
             $gate = $asChild
                 ? static fn(): bool => TransactionConnectionClaim::isChildLeaseCurrent($pdo, $lease)
                 : static fn(): bool => TransactionConnectionClaim::isLeaseCurrent($pdo, $lease);
@@ -174,7 +196,8 @@ final class PdoBoundMatchedMutationAttempt
 
                 throw self::detected($recorder, new InvalidTransactionConfigurationException('An eligible non-persistent pdo_mysql connection with the default statement class is required.'), Site::AdmissionEligibility);
             }
-            $execution = new MatchedMutationExecution($pdo, $gate, $recorder);
+            $execution = new MatchedMutationExecution($pdo, $gate, $recorder, $enclosing?->session);
+            unset($enclosing);
             $matched = $execution->runTarget(
                 MatchedMutationTarget::identity($plan, $values),
                 $assigned,
@@ -285,7 +308,8 @@ final class PdoBoundMatchedMutationAttempt
         if ($asChild && $lease !== null) {
             // The only source of a composite cleanup eligibility: the exact first Throwable of this operation, after its
             // authentic usable handback (never NoAccess, DiscardRequired, a stop or a missing handoff). Any other end clears it.
-            TransactionConnectionClaim::offerCandidate($pdo, $usable && $handedOff ? $first : null);
+            // Bound to exactly this operation's lease: a stale lease, another frame or another owner changes nothing.
+            TransactionConnectionClaim::offerCandidate($pdo, $lease, $usable && $handedOff ? $first : null);
         }
         // Published once, finally, in this same memory-only finalization, before the result returns or the failure escapes.
         // The evidence view is built here, in memory, from the exact first Throwable and the same final receipt.

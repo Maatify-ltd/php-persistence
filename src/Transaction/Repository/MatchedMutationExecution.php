@@ -49,12 +49,16 @@ final class MatchedMutationExecution
      *     Null is the published unbound behavior.
      * @param MatchedMutationFailureRecorder|null $recorder Bound path only: records where the first Throwable of this
      *     operation occurred. Null is the published unbound behavior.
+     * @param Session|null $enclosing Bound operation under an owning frame only: the frame's verified session snapshot.
+     *     The operation's own admission probe must observe exactly this session before any transaction control, so its
+     *     usable end proves continuity with the enclosing resource. Null keeps every published and top-level behavior.
      */
     public function __construct(
         #[SensitiveParameter]
         private readonly PDO $pdo,
         ?\Closure $gate = null,
         private readonly ?MatchedMutationFailureRecorder $recorder = null,
+        private readonly ?array $enclosing = null,
     ) {
         $this->driver = new MatchedMutationDriver($pdo, $gate, $recorder);
     }
@@ -171,6 +175,10 @@ final class MatchedMutationExecution
     private function admit(): void
     {
         [$session, $active] = $this->strict ? $this->inspectStable() : $this->inspectPublished();
+        if ($this->enclosing !== null && $session !== $this->enclosing) {
+            // Not the enclosing frame's resource: no transaction control, no recovery SQL; the operation is retired.
+            throw $this->detected(new MatchedMutationExecutionException('The matched mutation session is not the enclosing resource scope\'s verified session.', Stage::Probe), Site::AdmissionEligibility);
+        }
 
         $modes = explode(',', $session['sqlMode']);
         $strictSql = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);

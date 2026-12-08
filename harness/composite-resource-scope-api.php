@@ -12,6 +12,7 @@ use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Own
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/fixture-session-cleanup.php';
 
 /*
  * Installed consumer scenario of the resource scopes (#132 S1-U4): scope(), hostWork() and stopAfterCompositeFailure()
@@ -41,21 +42,12 @@ function scopeConnection(): PDO
 
 function scopeAssert(bool $condition, string $description): void
 {
-    if (!$condition) {
-        throw new RuntimeException($description);
-    }
+    fixtureAssert($condition, $description);
 }
 
 function scopeValue(PDO $pdo, string $sql): string
 {
-    $statement = $pdo->query($sql);
-    if (!$statement instanceof PDOStatement) {
-        throw new RuntimeException('Cannot execute a consumer fixture read.');
-    }
-    $value = $statement->fetchColumn();
-    scopeAssert($statement->closeCursor() && (is_string($value) || is_int($value)), 'Cannot read a consumer fixture value');
-
-    return (string) $value;
+    return fixtureValue($pdo, $sql);
 }
 
 /** The trusted lock call: an affirmative result and a confirmed cursor close, or a genuine throw. */
@@ -69,24 +61,6 @@ function scopeLock(PDO $raw, string $sql): void
     if ($statement->closeCursor() !== true || (string) $result !== '1') {
         throw new RuntimeException('The lock call was not affirmative.');
     }
-}
-
-/** Whether the observer positively reads that the session ended. */
-function scopeSessionEnded(PDO $observer, string $session): bool
-{
-    for ($attempt = 0; $attempt < 30; ++$attempt) {
-        gc_collect_cycles();
-        try {
-            if (scopeValue($observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $session) === '0') {
-                return true;
-            }
-        } catch (Throwable) {
-            return false;
-        }
-        usleep(100_000);
-    }
-
-    return false;
 }
 
 $reflection = new ReflectionClass(Owner::class);
@@ -114,7 +88,7 @@ try {
 
     // Basic: one resource lease around trusted Host work and Owned operations; each true is committed by its own end.
     $pdo = scopeConnection();
-    $sessions[] = scopeValue($pdo, 'SELECT CONNECTION_ID()');
+    $sessions[] = fixtureSessionId($pdo); // Exact session, validated now, before any work on it.
     $owner = Owner::strictIdentity($pdo);
     foreach ([static fn() => $owner->hostWork(static fn(): int => 1), static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'))] as $misuse) {
         try {
@@ -139,9 +113,11 @@ try {
     $first = null;
     $calls = 0;
     $failed = null;
+    $acquired = false;
     try {
-        $owner->scope(static function (Owner $context) use ($pdo, $plan, $lock, &$first, &$calls, &$failed): void {
+        $owner->scope(static function (Owner $context) use ($pdo, $plan, $lock, $lockFree, &$first, &$calls, &$failed, &$acquired): void {
             $context->hostWork(static fn(PDO $raw) => scopeLock($raw, "SELECT GET_LOCK('$lock', 0)"));
+            $acquired = !$lockFree();
             $failed = $context->newAttempt();
             try {
                 $failed->runByIdentity($pdo, $plan, 2, ['u' => 10]);
@@ -157,9 +133,13 @@ try {
         });
         scopeAssert(false, 'The primary must escape');
     } catch (Throwable $escaped) {
-        scopeAssert($first !== null && $escaped === $first, 'The exact primary escapes unchanged');
+        // Only the tracked operation's exact first failure is expected; anything else propagates unchanged.
+        if ($first === null || $escaped !== $first) {
+            throw $escaped;
+        }
     }
-    scopeAssert($failed?->settlement()?->disposition === Disposition::IdleConfirmed, 'The failed operation confirmed its own idle end');
+    $evidence = $failed === null || $first === null ? null : $owner->failureOf($failed, $first);
+    scopeAssert($acquired && $evidence !== null && $evidence->settlement->disposition === Disposition::IdleConfirmed && $failed?->settlement() === $evidence->settlement, 'The failure is the tracked operation\'s exact first with its confirmed idle end');
     scopeAssert($calls === 1 && $lockFree() && $owner->isStopped(), 'One cleanup, the lock released, the owner stopped');
     try {
         $owner->scope(static fn(): int => 1);
@@ -169,7 +149,7 @@ try {
 
     // Professional: a scope inside a root joins it; the root commits once. hostWork failure: zero cleanup, stop.
     $pro = scopeConnection();
-    $sessions[] = scopeValue($pro, 'SELECT CONNECTION_ID()');
+    $sessions[] = fixtureSessionId($pro);
     $proOwner = Owner::strictIdentity($pro);
     $root = $proOwner->newTransaction();
     $result = $root->run(static function (Owner $context) use ($pro, $plan, $observer, $table, $lock): bool {
@@ -204,25 +184,23 @@ try {
             }
         });
     } catch (Throwable $escaped) {
-        scopeAssert($hostFailure !== null && $escaped === $hostFailure, 'The exact hostWork failure escapes');
+        if ($hostFailure === null || $escaped !== $hostFailure) {
+            throw $escaped;
+        }
     }
     scopeAssert($calls === 0 && $proOwner->isStopped() && !$lockFree(), 'A hostWork failure is never qualified: zero cleanup, the lock stays with the session');
     $completed = true;
 } finally {
-    // The fixture is dropped only on a completed run after both Host sessions are proven ended; the original failure is never replaced.
-    unset($owner, $proOwner, $root, $failed, $first, $hostFailure, $escaped);
+    // Dropped only on a completed run with every registered Host session proven ended; the original failure is never replaced.
+    unset($owner, $proOwner, $root, $failed, $first, $hostFailure, $escaped, $evidence);
     $pdo = null;
     $pro = null;
-    $ended = true;
-    foreach ($sessions as $session) {
-        $ended = $ended && preg_match('/\A[1-9][0-9]*\z/', $session) === 1 && scopeSessionEnded($observer, $session);
-    }
-    $dropped = $created && $completed && $ended && $observer->exec("DROP TABLE $table") !== false;
-    if (!$dropped) {
-        fwrite(STDERR, "Fixture $table left in place; it is left for the disposable cleanup.\n");
+    $outcome = fixtureCleanup($observer, $table, $sessions, $created, $completed);
+    if ($outcome !== 'dropped') {
+        fwrite(STDERR, "Fixture $table left in place ($outcome); it is left for the disposable cleanup.\n");
     }
 }
-if (!$dropped) {
+if ($outcome !== 'dropped') {
     exit(1);
 }
 echo "Consumer resource scope API verified.\n";
