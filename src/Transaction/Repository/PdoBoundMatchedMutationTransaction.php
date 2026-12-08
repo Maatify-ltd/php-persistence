@@ -65,6 +65,9 @@ final class PdoBoundMatchedMutationTransaction
     /** The exact first Throwable of this root, published once with the receipt. */
     private ?Throwable $first = null;
 
+    /** @var array{TransactionAttemptSettlementDTO, ?Throwable}|null The engine's pre-handback terminal proof; memory only, never public. */
+    private ?array $proof = null;
+
     private function __construct(MatchedMutationOwnerRegistration $registration, PdoMatchedMutationOwner $owner)
     {
         $this->registration = $registration;
@@ -143,13 +146,15 @@ final class PdoBoundMatchedMutationTransaction
             },
             $gate,
             static fn(): ?Throwable => TransactionConnectionClaim::stopCause($pdo),
-            static function (bool $clean) use ($registration, $pdo, $lease): bool {
-                // Settles exactly this root's own lease. A stop recorded earlier is never published as clearance.
+            function (bool $clean) use ($registration, $pdo, $lease): bool {
+                // Settles exactly this root's own lease. A stop recorded earlier is never published as clearance, and
+                // without the pre-handback terminal proof the lease is fenced, never released.
                 $stopped = TransactionConnectionClaim::isStopped($pdo);
-                $handedOff = $clean
+                $proved = $this->proof !== null;
+                $handedOff = $proved && $clean
                     ? TransactionConnectionClaim::releaseLease($pdo, $lease)
                     : TransactionConnectionClaim::retireLease($pdo, $lease);
-                $handedOff = $handedOff && ! $stopped;
+                $handedOff = $handedOff && ! $stopped && $proved;
                 if (! $handedOff) {
                     $registration->markAuthorityLost();
                     TransactionConnectionClaim::stopAuthority($pdo);
@@ -161,6 +166,9 @@ final class PdoBoundMatchedMutationTransaction
                 $this->first = $failure;
             },
             static fn(Throwable $failure): array => $admission->factsOf($failure),
+            function (TransactionAttemptSettlementDTO $proof, ?Throwable $first): void {
+                $this->proof = [$proof, $first];
+            },
         );
 
         return $execution->root(

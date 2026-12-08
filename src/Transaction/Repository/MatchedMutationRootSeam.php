@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Transaction\Repository;
 
 use Closure;
+use Maatify\PhpPersistence\Transaction\DTO\TransactionAttemptSettlementDTO;
 use Throwable;
 
 /**
@@ -30,6 +31,9 @@ final readonly class MatchedMutationRootSeam
      * @param (Closure(Throwable): array{?string, ?int})|null $admissionFacts Proven driver facts of exactly this
      *     admission failure, captured at the failing admission call under current authority; nulls when unproven.
      *     Null keeps the holder's own facts.
+     * @param (Closure(TransactionAttemptSettlementDTO, ?Throwable): void)|null $record Receives the root's actual
+     *     pre-handback terminal proof, memory only, strictly before the lease is handed back. Without it the owner
+     *     has no proof and its handback must be refused. Never public.
      */
     public function __construct(
         public Closure $admit,
@@ -40,5 +44,6 @@ final readonly class MatchedMutationRootSeam
         public Closure $handOff,
         public Closure $publish,
         public ?Closure $admissionFacts = null,
+        public ?Closure $record = null,
     ) {}
 }

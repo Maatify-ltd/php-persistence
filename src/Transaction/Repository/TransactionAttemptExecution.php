@@ -143,7 +143,13 @@ final class TransactionAttemptExecution
             throw $failure;
         } finally {
             // Memory-only finalization, also reached when a suspended Fiber is destroyed: nothing is claimed then.
-            $handed = ($seam->handOff)($refused || $evidence->isIdleCleared());
+            $clean = $refused || $evidence->isIdleCleared();
+            // The owner receives the actual terminal proof before it hands the lease back (approved contract R10).
+            // The final receipt is still built and published once, after the handback, and reflects a lost handoff.
+            if ($seam->record !== null) {
+                ($seam->record)($evidence->settle(), $first);
+            }
+            $handed = ($seam->handOff)($clean);
             if (! $handed) {
                 $evidence->handoffLost();
             }

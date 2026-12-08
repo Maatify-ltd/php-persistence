@@ -18,6 +18,7 @@ use RuntimeException;
 use Throwable;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptConnectionObservationEnum as Observation;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
 use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationAdmissionRecord;
 use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationFailureRecorder;
@@ -340,5 +341,158 @@ final class TransactionRootDiagnosticPrecedenceTest extends TestCase
         self::assertNotNull($traceAtRefusal);
         self::assertSame($traceAtRefusal, $pdo->trace, 'No probe, control, rollback or diagnostic followed the refusal.');
         self::assertSame($readsAtRefusal, $pdo->diagnosticReads, 'No diagnostic read followed the refusal.');
+    }
+
+    /**
+     * @param callable(): mixed $work
+     * @param (\Closure(): bool)|null $gate
+     * @param list<string> $log
+     * @param array{?TransactionAttemptSettlementDTO, ?Throwable, bool} $proof Receives the pre-handback proof.
+     * @param ?TransactionAttemptSettlementDTO $published Receives the receipt the engine publishes.
+     *
+     * @return array{?Throwable, ?Throwable}
+     */
+    private static function ordered(MatchedMutationScriptedPdo $pdo, callable $work, array &$log, array &$proof, ?TransactionAttemptSettlementDTO &$published, bool $handoff = true, ?\Closure $gate = null, ?\Closure $admit = null): array
+    {
+        $open = true;
+        $gate ??= static function () use (&$open): bool {
+            return $open;
+        };
+        $publishedFailure = null;
+        $seam = new MatchedMutationRootSeam(
+            $admit ?? static fn(): string => '14',
+            static fn(): bool => true,
+            static function (): void {},
+            $gate,
+            static fn(): ?Throwable => null,
+            static function (bool $clean) use (&$log, &$proof, $handoff): bool {
+                $log[] = 'handOff';
+                $proof[2] = $clean;
+
+                return $handoff;
+            },
+            static function (?Throwable $failure) use (&$publishedFailure, &$log): void {
+                $log[] = 'publish';
+                $publishedFailure = $failure;
+            },
+            null,
+            static function (TransactionAttemptSettlementDTO $receipt, ?Throwable $first) use (&$log, &$proof): void {
+                $log[] = 'record';
+                $proof[0] = $receipt;
+                $proof[1] = $first;
+            },
+        );
+        $execution = new TransactionAttemptExecution();
+        $execution->claim();
+        $thrown = null;
+        try {
+            $execution->root(new TransactionAttemptConnection($pdo, $gate), $work, $seam);
+        } catch (Throwable $caught) {
+            $thrown = $caught;
+        }
+        $published = $execution->settlement();
+
+        return [$thrown, $publishedFailure];
+    }
+
+    public function testTheTerminalProofIsRecordedBeforeTheHandbackForEveryTerminalPath(): void
+    {
+        $failure = new RuntimeException('callback failed');
+        $succeeding = static fn(): string => 'ok';
+        $failing = static function () use ($failure): never {
+            throw $failure;
+        };
+        $paths = [
+            'confirmed commit' => [$succeeding, null, true],
+            'callback failure with rollback' => [$failing, $failure, true],
+        ];
+        foreach ($paths as $name => [$work, $expected, $clean]) {
+            $log = [];
+            $proof = [null, null, false];
+            $published = null;
+            [$thrown] = self::ordered(self::pdo(), $work, $log, $proof, $published);
+
+            self::assertSame(['record', 'handOff', 'publish'], $log, $name);
+            self::assertSame($expected, $proof[1], "$name: the proof carries the exact first Throwable.");
+            self::assertSame($expected, $thrown, $name);
+            self::assertSame($clean, $proof[2], $name);
+            self::assertEquals($published, $proof[0], "$name: with an authentic handback the proof is the final receipt.");
+        }
+    }
+
+    public function testAStoppedAuthorityAndAKnownRefusalAlsoRecordTheProofBeforeAnyHandback(): void
+    {
+        $state = new \ArrayObject(['stopped' => false]);
+        $log = [];
+        $proof = [null, null, true];
+        $published = null;
+        self::ordered(self::pdo(), static function () use ($state): string {
+            $state['stopped'] = true;
+
+            return 'ignored';
+        }, $log, $proof, $published, true, static function () use ($state): bool {
+            return ! $state['stopped'];
+        });
+        self::assertSame(['record', 'handOff', 'publish'], $log);
+        self::assertFalse($proof[2], 'A stopped authority is never handed back as clean.');
+        self::assertNotNull($proof[0]);
+        self::assertSame(HostAction::StopAndReconcileConnection, $proof[0]->hostAction);
+
+        $log = [];
+        $proof = [null, null, false];
+        $published = null;
+        [$thrown] = self::ordered(self::pdo(), static fn(): null => null, $log, $proof, $published, true, null, static fn(): ?string => null);
+        self::assertNotNull($thrown);
+        self::assertSame(['record', 'handOff', 'publish'], $log);
+        self::assertTrue($proof[2]);
+        self::assertSame(Stage::Admission, $proof[0]?->failureStage);
+    }
+
+    public function testAMissingHandbackIsPublishedFaithfullyAfterTheProofWithoutReplacingAFirstThrowable(): void
+    {
+        $log = [];
+        $proof = [null, null, false];
+        $published = null;
+        [$thrown, $publishedFailure] = self::ordered(self::pdo(), static fn(): string => 'ok', $log, $proof, $published, false);
+
+        self::assertSame(['record', 'handOff', 'publish'], $log);
+        self::assertSame(HostAction::None, $proof[0]?->hostAction, 'The proof, taken before the handback, claimed no loss.');
+        self::assertNotNull($published);
+        self::assertSame(HostAction::StopAndReconcileConnection, $published->hostAction, 'The one published receipt reflects the missing handoff.');
+        self::assertNotSame(Observation::IdleObserved, $published->connectionObservation);
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException::class, $thrown);
+        self::assertSame($thrown, $publishedFailure, 'The escaping object is the one published exactly.');
+        self::assertSame(Outcome::Committed, $published->transactionOutcome, 'The acknowledged end stays.');
+
+        $first = new RuntimeException('first');
+        $log = [];
+        $proof = [null, null, false];
+        [$thrown, $publishedFailure] = self::ordered(self::pdo(), static function () use ($first): never {
+            throw $first;
+        }, $log, $proof, $published, false);
+        self::assertSame($first, $thrown, 'A first Throwable is never replaced by the handoff failure.');
+        self::assertSame($first, $publishedFailure);
+        self::assertSame(['record', 'handOff', 'publish'], $log);
+    }
+
+    public function testAnInterruptedLifecycleStillRecordsTheProofBeforeItsHandback(): void
+    {
+        $log = [];
+        $proof = [null, null, false];
+        $published = null;
+        $fiber = new \Fiber(static function () use (&$log, &$proof, &$published): void {
+            self::ordered(self::pdo(), static function (): string {
+                \Fiber::suspend();
+
+                return 'never returned';
+            }, $log, $proof, $published);
+        });
+        $fiber->start();
+        self::assertSame([], $log, 'Suspended inside the callback: nothing was finalized yet.');
+        unset($fiber);
+        gc_collect_cycles();
+
+        self::assertSame(['record', 'handOff', 'publish'], $log, 'Destroying the suspended lifecycle finalizes in the same order.');
+        self::assertFalse($proof[2], 'No cleared idle connection is claimed for an interrupted lifecycle.');
     }
 }

@@ -225,6 +225,9 @@ final class PdoBoundMatchedMutationAttempt
         bool $asChild = false,
     ): void {
         $recorder ??= new MatchedMutationFailureRecorder();
+        // The actual terminal record is built, in memory, before this operation's own lease is handed back; it is the
+        // record published below whenever the handback leaves it unchanged (R3 §3, DEC-051 item 6).
+        $proof = new MatchedMutationTerminalRecord($settlement, $first, $first === null ? null : $recorder->evidenceFor($first, $settlement));
         $handedOff = true;
         $clean = false;
         if ($lease !== null) {
@@ -260,7 +263,9 @@ final class PdoBoundMatchedMutationAttempt
         }
         // Published once, finally, in this same memory-only finalization, before the result returns or the failure escapes.
         // The evidence view is built here, in memory, from the exact first Throwable and the same final receipt.
-        $this->terminal = new MatchedMutationTerminalRecord($settlement, $failure, $failure === null ? null : $recorder->evidenceFor($failure, $settlement));
+        $this->terminal = $handedOff
+            ? $proof
+            : new MatchedMutationTerminalRecord($settlement, $failure, $failure === null ? null : $recorder->evidenceFor($failure, $settlement));
         if ($first === null && $failure !== null) {
             throw $failure;
         }
