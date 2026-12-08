@@ -289,7 +289,7 @@ final class PdoBoundMatchedMutationTransaction
      * that escaped its callback. Before or during that invocation, for a later repeat or reentry refusal, for a
      * different or foreign object (including a later wrapper or translation of the first), or when no first failure
      * exists, it returns null. Memory only, historical, never authority; it remains readable after the lease ended,
-     * the connection was retired or the root was collected.
+     * the connection was retired or collected.
      */
     public function failureOf(Throwable $failure): ?TransactionAttemptSettlementDTO
     {
