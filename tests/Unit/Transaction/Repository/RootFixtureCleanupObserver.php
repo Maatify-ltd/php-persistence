@@ -26,6 +26,12 @@ final class RootFixtureCleanupObserver extends PDO
      */
     public function __construct(private array $reads) {}
 
+    /** @param list<string|false|RuntimeException|array{mixed, bool|RuntimeException}> $reads */
+    public function setReads(array $reads): void
+    {
+        $this->reads = $reads;
+    }
+
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
         $this->trace[] = 'query';

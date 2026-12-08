@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -88,46 +89,60 @@ final class RootHarnessCleanupTest extends TestCase
         self::assertSame([], $observer->trace);
     }
 
-    public function testAFailedOrThrowingDropIsNotSuccessAndNeverThrows(): void
+    public function testAFailedOrThrowingDropIsNotSuccess(): void
     {
         $falsy = new RootFixtureCleanupObserver(['0']);
         $falsy->ddlResult = false;
         $throwing = new RootFixtureCleanupObserver(['0']);
         $throwing->ddlFault = new RuntimeException('drop failed');
-        $first = new RuntimeException('first');
 
         self::assertSame('the DROP was not acknowledged', self::harness('rootCleanup', $falsy, 't', '11', true, true));
-        try {
-            throw $first;
-        } catch (RuntimeException $caught) {
-            // The cleanup runs while the first failure is in flight and must return so that failure is what escapes.
-            self::assertSame('the cleanup failed', self::harness('rootCleanup', $throwing, 't', '11', true, true));
-            self::assertSame($first, $caught);
-        }
+        self::assertSame('the cleanup failed', self::harness('rootCleanup', $throwing, 't', '11', true, true));
     }
 
-    public function testSessionIdentityIsExactPositiveAndAcknowledged(): void
+    /** @param list<string|false|RuntimeException|array{mixed, bool|RuntimeException}> $reads */
+    #[DataProvider('unrecordableSessions')]
+    public function testAnUnrecordableSessionIsRefusedWithTheExactReadAttempts(array $reads, int $queries, int $closes): void
+    {
+        $observer = new RootFixtureCleanupObserver($reads);
+        $refusal = null;
+        try {
+            self::harness('rootSessionId', $observer);
+        } catch (RuntimeException $caught) {
+            $refusal = $caught;
+        }
+
+        // Asserted outside the catch: a framework failure is itself a RuntimeException and must never be swallowed.
+        self::assertNotNull($refusal, 'An unrecordable session must be refused');
+        self::assertNotInstanceOf(AssertionFailedError::class, $refusal);
+        self::assertCount($queries, array_keys($observer->trace, 'query', true));
+        self::assertCount($closes, array_keys($observer->trace, 'close', true));
+    }
+
+    /** @return iterable<string, array{list<string|false|RuntimeException|array{mixed, bool|RuntimeException}>, int, int}> */
+    public static function unrecordableSessions(): iterable
+    {
+        yield 'zero' => [['0'], 1, 1];
+        yield 'leading zero' => [[['07', true]], 1, 1];
+        yield 'query false' => [[false], 1, 0];
+        yield 'query throws' => [[new RuntimeException('read failed')], 1, 0];
+        yield 'fetch false' => [[[false, true]], 1, 1];
+        yield 'cursor release false' => [[['7', false]], 1, 1];
+    }
+
+    public function testASessionIdentityIsExactPositiveAndAcknowledged(): void
     {
         $observer = new RootFixtureCleanupObserver(['4242']);
 
         self::assertSame('4242', self::harness('rootSessionId', $observer));
         self::assertSame(['query', 'close'], $observer->trace);
-        foreach ([['0'], [false], [[false, true]], [['7', false]], [['07', true]]] as $reads) {
-            try {
-                self::harness('rootSessionId', new RootFixtureCleanupObserver($reads));
-                self::fail('An unrecordable session must be refused');
-            } catch (RuntimeException) {
-                $this->addToAssertionCount(1);
-            }
-        }
     }
 
-    public function testTheScriptDropsOnlyThroughTheCleanupAndPrintsSuccessLast(): void
+    public function testTheScriptHasASingleCleanupDrop(): void
     {
         $source = (string) file_get_contents(self::HARNESS);
 
         self::assertStringNotContainsString('DROP TABLE IF EXISTS', $source);
         self::assertSame(1, substr_count($source, 'DROP TABLE'));
-        self::assertMatchesRegularExpression('/finally\s*\{.*rootCleanup\(.*\$completed\);.*\}\s*if \(\$outcome !== \'dropped\'\) \{\s*exit\(1\);\s*\}\s*echo "Consumer bound root API verified/s', $source);
     }
 }

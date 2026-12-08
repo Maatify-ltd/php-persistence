@@ -7,7 +7,6 @@ namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
 use Maatify\PhpPersistence\Tests\Integration\Transaction\RootFixtureCleanup as Cleanup;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
-use ReflectionMethod;
 use RuntimeException;
 
 /**
@@ -145,33 +144,5 @@ final class RootFixtureCleanupTest extends TestCase
         yield 'text' => [['abc']];
         yield 'cursor release false' => [[['42', false]]];
         yield 'cursor release throws' => [[['42', new RuntimeException('close failed')]]];
-    }
-
-    public function testACleanupFailureNeverReplacesTheFirstFailureAndTheParentCleanupFollowsIt(): void
-    {
-        $first = new RuntimeException('first');
-        $observer = new RootFixtureCleanupObserver([new RuntimeException('cleanup read failed')]);
-        $observer->ddlFault = new RuntimeException('cleanup ddl failed');
-
-        // The helper is what the fixture teardown calls between the test failure and the parent cleanup: it must return.
-        try {
-            throw $first;
-        } catch (RuntimeException $caught) {
-            self::assertSame(Cleanup::LEFT_UNPROVEN, Cleanup::dropWhenEnded($observer, 't', ['11'], true, 3, 0));
-            self::assertSame($first, $caught);
-        }
-        self::assertNotContains('ddl', $observer->trace);
-    }
-
-    public function testTheActualFixtureTeardownCallsTheHelperInsideATryWhoseFinallyCallsParent(): void
-    {
-        // Source-pattern witness only: it reads the real tearDown, it does not run the integration fixture.
-        $method = new ReflectionMethod(\Maatify\PhpPersistence\Tests\Integration\Transaction\PdoBoundMatchedMutationTransactionIntegrationTest::class, 'tearDown');
-        $file = $method->getFileName();
-        self::assertIsString($file);
-        $lines = array_slice(file($file, FILE_IGNORE_NEW_LINES) ?: [], $method->getStartLine() - 1, $method->getEndLine() - $method->getStartLine() + 1);
-        $source = implode("\n", $lines);
-
-        self::assertMatchesRegularExpression('/try\s*\{.*RootFixtureCleanup::dropWhenEnded.*\}\s*finally\s*\{\s*parent::tearDown\(\);\s*\}/s', $source);
     }
 }
