@@ -180,7 +180,7 @@ try {
         }
     }
 
-    // Negative: explicit Owned inside a root and a raw active transaction are refused with nothing written.
+    // Negative: explicit Owned inside a root is refused in memory and a raw active transaction is detected by the admission reads; neither sends a transaction control or writes.
     $owner->newTransaction()->run(static function (Owner $context) use ($pdo, $plan): void {
         $refused = $context->newAttempt();
         try {

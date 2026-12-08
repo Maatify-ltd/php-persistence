@@ -58,8 +58,8 @@ try {
 
     // Simple use: both children's writes belong to one root transaction. They commit together when the root's commit is
     // confirmed, or a thrown failure requests that the root rolls them back together. A false child result is not a
-    // rollback command: successful child work commits despite a false payload, so a unit that needs every row to match
-    // must be rejected explicitly by throwing.
+    // rollback command: successful child work can commit despite a false payload once the root's own commit is confirmed,
+    // so a unit that needs every row to match must be rejected explicitly by throwing.
     $receipt = null; // Bound to this root immediately: no earlier receipt may clear the cleanup below.
     $pendingInside = null;
     $changed = false;

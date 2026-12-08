@@ -149,7 +149,7 @@ final class TransactionAttemptEvidence
      * Records the first failure with the driver facts captured at the failed
      * call. A later failure never replaces it.
      *
-     * @param array{?string, ?int} $boundaryFacts Facts recorded at the holder call that reported failure by return value.
+     * @param array{?string, ?int} $boundaryFacts Facts the holder recorded at the failing call: by return value, or, for a bound holder, verified same-handle facts when that driver call threw, only while the authority was current.
      * @param bool $thrownFacts False for a Throwable whose driver provenance is not proven (a bound root's Host callback
      *     or admission probe): no code is then taken from it, only from the boundary facts.
      */
@@ -166,7 +166,7 @@ final class TransactionAttemptEvidence
      * Records the first cleanup command that failed, with its own driver
      * facts. A later cleanup failure never replaces it.
      *
-     * @param array{?string, ?int} $boundaryFacts
+     * @param array{?string, ?int} $boundaryFacts Facts the holder recorded at the failing cleanup call (by return value, or verified same-handle facts of a thrown driver call for a bound holder).
      */
     public function cleanupFailed(Stage $stage, Throwable $failure, array $boundaryFacts = [null, null]): void
     {
@@ -251,7 +251,7 @@ final class TransactionAttemptEvidence
      * root never takes a code from a thrown object ($thrownFacts false): it
      * uses only the boundary facts its holder verified at the failing call.
      *
-     * @param array{?string, ?int} $boundaryFacts
+     * @param array{?string, ?int} $boundaryFacts Facts the holder recorded at the failing call (return value, or verified same-handle facts of a thrown driver call for a bound holder).
      * @return array{?string, ?int}
      */
     private static function facts(Throwable $failure, array $boundaryFacts, bool $thrownFacts = true): array
