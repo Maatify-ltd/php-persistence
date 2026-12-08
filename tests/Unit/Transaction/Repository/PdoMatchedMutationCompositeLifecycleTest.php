@@ -359,8 +359,9 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         self::assertFalse(Claim::isRootGateOpen($pdo, $lease), 'The root sends nothing more.');
 
         if ($holder->fiber !== null) {
-            $late = self::thrown(static function () use ($holder): void {
-                $holder->fiber?->resume();
+            $fiber = $holder->fiber;
+            $late = self::thrown(static function () use ($fiber): void {
+                $fiber->resume();
             });
             self::assertTrue($pending === 'cleanup' ? $late === null : $late instanceof Throwable, 'A late continuation is refused, never restored.');
             self::assertSame([], $pdo->calls, 'The late continuation reached no driver call.');
