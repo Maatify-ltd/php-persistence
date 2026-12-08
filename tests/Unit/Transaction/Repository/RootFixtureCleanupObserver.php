@@ -8,18 +8,28 @@ use PDO;
 use PDOStatement;
 use RuntimeException;
 
-/** Scripted observer connection: no server, so every read and DDL it sees is simulated. */
+/** Scripted observer connection: no server, so every read, cursor release and DDL it sees is simulated. */
 final class RootFixtureCleanupObserver extends PDO
 {
-    /** @var list<string> */
-    public array $executed = [];
-    public bool $dropFails = false;
+    /** @var list<string> Every attempt in order: query, close, ddl. */
+    public array $trace = [];
 
-    /** @param list<string|false|null|RuntimeException> $reads Answers of successive session reads; none left means still live. */
+    /** @var list<string> */
+    public array $queries = [];
+    public int|false $ddlResult = 0;
+    public ?RuntimeException $ddlFault = null;
+
+    /**
+     * @param list<string|false|RuntimeException|array{mixed, bool|RuntimeException}> $reads Successive reads: a string is
+     *        an acknowledged single value, false a failed query, an exception a throwing query, a pair the fetched value
+     *        and the cursor release result. None left means a still live session.
+     */
     public function __construct(private array $reads) {}
 
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
+        $this->trace[] = 'query';
+        $this->queries[] = $query;
         $read = array_shift($this->reads) ?? '1';
         if ($read instanceof RuntimeException) {
             throw $read;
@@ -27,17 +37,18 @@ final class RootFixtureCleanupObserver extends PDO
         if ($read === false) {
             return false;
         }
+        [$value, $close] = is_array($read) ? $read : [$read, true];
 
-        return new RootFixtureCleanupStatement($read);
+        return new RootFixtureCleanupStatement($this, $value, $close);
     }
 
-    public function exec(string $statement): int
+    public function exec(string $statement): int|false
     {
-        if ($this->dropFails) {
-            throw new RuntimeException('drop failed');
+        $this->trace[] = 'ddl';
+        if ($this->ddlFault !== null) {
+            throw $this->ddlFault;
         }
-        $this->executed[] = $statement;
 
-        return 0;
+        return $this->ddlResult;
     }
 }

@@ -43,27 +43,29 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
     private array $owned = [];
     /** @var list<string> Server sessions of the fixture's connections that are not yet proven ended. */
     private array $sessions = [];
+    private bool $registered = true;
+    private bool $created = false;
     private string|false|null $previousIgnoreArgs = null;
 
     protected function setUp(): void
     {
         $this->observer = $this->connect();
         $this->table = 'it_root_' . bin2hex(random_bytes(5));
-        $this->observer->exec('CREATE TABLE `' . $this->table . '` (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB');
+        $this->created = $this->observer->exec('CREATE TABLE `' . $this->table . '` (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB') !== false;
         $this->observer->exec("INSERT INTO `$this->table` VALUES (1,7,10),(2,7,20),(3,7,30)");
     }
 
     protected function tearDown(): void
     {
-        if ($this->previousIgnoreArgs !== null) {
-            ini_set('zend.exception_ignore_args', $this->previousIgnoreArgs === false ? '1' : $this->previousIgnoreArgs);
-        }
-        while ($this->owned !== []) {
-            array_pop($this->owned);
-        }
         try {
-            // Dropped only once every fixture session is proven ended; otherwise left to the disposable database.
-            $outcome = RootFixtureCleanup::dropWhenEnded($this->observer, $this->table, $this->sessions);
+            if ($this->previousIgnoreArgs !== null) {
+                ini_set('zend.exception_ignore_args', $this->previousIgnoreArgs === false ? '1' : $this->previousIgnoreArgs);
+            }
+            while ($this->owned !== []) {
+                array_pop($this->owned);
+            }
+            // Dropped only once the fixture was created and every session is proven ended; otherwise left to the disposable database.
+            $outcome = $this->created ? RootFixtureCleanup::dropWhenEnded($this->observer, $this->table, $this->sessions, $this->registered) : RootFixtureCleanup::LEFT_UNPROVEN;
             if ($outcome !== RootFixtureCleanup::DROPPED) {
                 fwrite(STDERR, "Fixture {$this->table} {$outcome}; it is left for the disposable cleanup.\n");
             }
@@ -77,9 +79,15 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
     {
         $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
         $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_MULTI_STATEMENTS => false]);
-        $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
         $this->owned[] = $pdo;
-        $this->sessions[] = $this->scalar($pdo, 'SELECT CONNECTION_ID()'); // Read under the Host's own authority, before any root exists.
+        try {
+            $this->sessions[] = RootFixtureCleanup::register($pdo); // Exact session, read under the Host's own authority before any root exists.
+        } catch (Throwable $failure) {
+            $this->registered = false; // An opened session that could not be recorded: no DDL at teardown.
+
+            throw $failure;
+        }
+        $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
 
         return $pdo;
     }

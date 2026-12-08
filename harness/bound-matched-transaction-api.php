@@ -17,13 +17,6 @@ use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain
 
 require __DIR__ . '/vendor/autoload.php';
 
-function rootAssert(bool $condition, string $description): void
-{
-    if (!$condition) {
-        throw new RuntimeException($description);
-    }
-}
-
 function rootEnvironment(string $name): string
 {
     $value = getenv('PHP_PERSISTENCE_IT_' . $name);
@@ -44,6 +37,14 @@ function rootConnection(): PDO
     );
 }
 
+// ROOT-CLEANUP-BEGIN
+function rootAssert(bool $condition, string $description): void
+{
+    if (!$condition) {
+        throw new RuntimeException($description);
+    }
+}
+
 function rootValue(PDO $pdo, string $sql): string
 {
     $statement = $pdo->query($sql);
@@ -56,23 +57,29 @@ function rootValue(PDO $pdo, string $sql): string
     return (string) $value;
 }
 
-// The installed public surface: final, privately constructed, not cloneable, exact methods and signatures.
-$reflection = new ReflectionClass(Root::class);
-rootAssert($reflection->isFinal() && $reflection->getConstructor()?->isPrivate() === true && $reflection->getMethod('__clone')->isPrivate(), 'The root is final, privately constructed and not cloneable');
-$methods = array_values(array_filter(array_map(static fn(ReflectionMethod $method): string => $method->getName(), $reflection->getMethods(ReflectionMethod::IS_PUBLIC)), static fn(string $name): bool => !str_starts_with($name, '__')));
-sort($methods);
-rootAssert($methods === ['failureOf', 'run', 'settlement', 'transactionOutcome'], 'Unexpected installed root methods');
-rootAssert((string) (new ReflectionMethod(Owner::class, 'newTransaction'))->getReturnType() === Root::class, 'Unexpected installed newTransaction return type');
-rootAssert((string) (new ReflectionMethod(Root::class, 'failureOf'))->getReturnType() === '?' . TransactionAttemptSettlementDTO::class, 'Unexpected installed failureOf return type');
+/** The exact server session of a connection, read with an acknowledged cursor release. */
+function rootSessionId(PDO $pdo): string
+{
+    $session = rootValue($pdo, 'SELECT CONNECTION_ID()');
+    rootAssert(preg_match('/\A[1-9][0-9]*\z/', $session) === 1, 'Invalid consumer fixture session identity');
 
-/** Whether the observer positively reads that the server ended the session. A failed or missing read is no proof. */
+    return $session;
+}
+
+/** Whether the observer positively reads a canonical zero for the session, each read with an acknowledged cursor release. */
 function rootSessionEnded(PDO $observer, string $session): bool
 {
+    if (preg_match('/\A[1-9][0-9]*\z/', $session) !== 1) {
+        return false;
+    }
     for ($attempt = 0; $attempt < 30; ++$attempt) {
         gc_collect_cycles();
         try {
-            $count = rootValue($observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $session);
+            $count = rootValue($observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $session);
         } catch (Throwable) {
+            return false;
+        }
+        if (preg_match('/\A(?:0|[1-9][0-9]*)\z/', $count) !== 1) {
             return false;
         }
         if ($count === '0') {
@@ -84,12 +91,47 @@ function rootSessionEnded(PDO $observer, string $session): bool
     return false;
 }
 
+/**
+ * Cleanup of the consumer fixture. It never throws, so it cannot replace a primary failure, and it sends DDL only for a
+ * fixture this run created, after a verified completed run with the Host session proven ended and an acknowledged DROP.
+ *
+ * @return string 'dropped' or the reason the fixture is left to the disposable database
+ */
+function rootCleanup(PDO $observer, string $table, string $session, bool $created, bool $completed): string
+{
+    if (!$created) {
+        return 'the fixture was not created by this run';
+    }
+    if (!$completed) {
+        return 'the run did not complete';
+    }
+    try {
+        if (!rootSessionEnded($observer, $session)) {
+            return 'the Host session is not proven ended';
+        }
+
+        return $observer->exec("DROP TABLE $table") === false ? 'the DROP was not acknowledged' : 'dropped';
+    } catch (Throwable) {
+        return 'the cleanup failed';
+    }
+}
+// ROOT-CLEANUP-END
+
+// The installed public surface: final, privately constructed, not cloneable, exact methods and signatures.
+$reflection = new ReflectionClass(Root::class);
+rootAssert($reflection->isFinal() && $reflection->getConstructor()?->isPrivate() === true && $reflection->getMethod('__clone')->isPrivate(), 'The root is final, privately constructed and not cloneable');
+$methods = array_values(array_filter(array_map(static fn(ReflectionMethod $method): string => $method->getName(), $reflection->getMethods(ReflectionMethod::IS_PUBLIC)), static fn(string $name): bool => !str_starts_with($name, '__')));
+sort($methods);
+rootAssert($methods === ['failureOf', 'run', 'settlement', 'transactionOutcome'], 'Unexpected installed root methods');
+rootAssert((string) (new ReflectionMethod(Owner::class, 'newTransaction'))->getReturnType() === Root::class, 'Unexpected installed newTransaction return type');
+rootAssert((string) (new ReflectionMethod(Root::class, 'failureOf'))->getReturnType() === '?' . TransactionAttemptSettlementDTO::class, 'Unexpected installed failureOf return type');
+
 $pdo = rootConnection();
 $observer = rootConnection();
-$session = rootValue($pdo, 'SELECT CONNECTION_ID()'); // Read under the Host's own authority, before any root exists.
+$session = rootSessionId($pdo); // Exact session, read under the Host's own authority before any fixture work.
 $table = 'consumer_root_' . bin2hex(random_bytes(5));
 $schema = rootEnvironment('DATABASE');
-$observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL) ENGINE=InnoDB");
+$created = $observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL) ENGINE=InnoDB") !== false;
 $completed = false;
 
 try {
@@ -159,25 +201,15 @@ try {
     rootAssert(!$pdo->inTransaction() && rootValue($observer, "SELECT v FROM $table WHERE id = 1") === '8', 'No refused call wrote and the deliberate raw transaction is closed');
     $completed = true;
 } finally {
-    // The fixture is dropped only on a verified completed run and only once the Host connection's session is proven
-    // ended. Anything else leaves the table to the disposable database and never replaces the original failure.
-    $dropped = false;
-    $reason = $completed ? 'the Host session is not proven ended' : 'the run did not complete';
-    try {
-        unset($root, $failing, $owner, $children, $plan);
-        $pdo = null;
-        if ($completed && rootSessionEnded($observer, $session)) {
-            $observer->exec("DROP TABLE $table");
-            $dropped = true;
-        }
-    } catch (Throwable) {
-        $reason = 'the cleanup failed';
-    }
-    if (!$dropped) {
-        fwrite(STDERR, "Fixture $table left in place ($reason); it is left for the disposable cleanup.\n");
+    // Dropped only on a verified completed run with the Host session proven ended; the original failure is never replaced.
+    unset($root, $failing, $owner, $children, $plan);
+    $pdo = null;
+    $outcome = rootCleanup($observer, $table, $session, $created, $completed);
+    if ($outcome !== 'dropped') {
+        fwrite(STDERR, "Fixture $table left in place ($outcome); it is left for the disposable cleanup.\n");
     }
 }
-if (!$dropped) {
+if ($outcome !== 'dropped') {
     exit(1);
 }
 echo "Consumer bound root API verified.\n";
