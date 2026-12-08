@@ -179,6 +179,7 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         'guarded_non_strict_matched_identity_usage.php',
         'bound_matched_identity_usage.php',
         'bound_matched_transaction_usage.php',
+        'composite_resource_scope_usage.php',
         'pagination_static_sort_usage.php',
         'pagination_dynamic_sort_usage.php',
         'pagination_page_read_usage.php',
@@ -208,6 +209,7 @@ function runConsumerRoot(string $workspace, string $scenario, string $candidateR
         'safe-matched-identity-api.php',
         'bound-matched-identity-api.php',
         'bound-matched-transaction-api.php',
+        'composite-resource-scope-api.php',
         'safe-matched-mutation-contention.php',
     ];
     foreach ($publicApiScenarios as $publicApiScenario) {

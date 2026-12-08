@@ -43,6 +43,7 @@ $examples = [
     'guarded_non_strict_matched_identity_usage.php',
     'bound_matched_identity_usage.php',
     'bound_matched_transaction_usage.php',
+    'composite_resource_scope_usage.php',
     'pagination_keyset_usage.php',
     'ordering_basic_usage.php',
     'ordering_protected_usage.php',

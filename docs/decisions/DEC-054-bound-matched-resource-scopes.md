@@ -1,0 +1,32 @@
+# DEC-054 — Bound matched resource scopes, trusted Host work and the composite stop
+
+- **Decision ID:** `DEC-054`
+- **Title:** Bound matched resource scopes, trusted Host work and the composite stop
+- **Status:** `ACTIVE`
+- **Date:** `2026-12-08`
+- **Decision Authority:** The S1-U4 bounded implementation assignment of [#132](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7517450103), under the approved design of [STOP-1-R3](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7463138410) and its [Owner approval](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7463214438), the [R1-B resource-scope contract](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7454272589), the [R2 exception contract](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7454371602) and the [original design](https://github.com/Maatify-ltd/php-persistence/issues/132#issuecomment-7454132514) where not replaced.
+- **Scope / Concern:** S1-U4 only, as implemented. Public inventory: three additive methods of the final `Transaction\Repository\PdoMatchedMutationOwner`: `scope(callable $work): mixed`, `hostWork(callable $work): mixed` and `stopAfterCompositeFailure(Throwable $first, ?callable $cleanup = null): void`. Internal, not public API: `MatchedMutationResourceFrame`, `MatchedMutationResourceProof` and the frame, scope-lease, hostWork and CleanupOnly phases of `TransactionConnectionClaim`. Named-lock SQL exists only in the Host's trusted callbacks of tests, the harness and the example; the library sends none.
+- **Supersedes:** —
+- **Superseded By:** —
+- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation-unreleased). [DEC-051](./DEC-051-bound-matched-identity-attempt.md), [DEC-052](./DEC-052-matched-mutation-failure-evidence.md) and [DEC-053](./DEC-053-bound-matched-root-child-transaction.md) remain `ACTIVE` and unchanged in contract.
+
+## Context
+
+A Host often must hold a resource of the same session (a named lock, for example) across several bound matched operations and release it with its own code. Without a package-owned lease around the composite, another participant could use the connection between the operations, and after a failure the Host could not know whether a release on that connection is safe or would act on an unknown state.
+
+## Decision
+
+1. `scope()` outside any scope or root of the owner is a Basic resource scope: it takes the owner's exclusive lease in memory and, before the callback, proves the same qualified idle resource as a root (shared `MatchedMutationResourceProof`). It sends no START, COMMIT, ROLLBACK or witness. Attempts inside it run under sequential operation leases and stay `Owned` (a `true` is committed by its own end); an explicit `JoinHost` and a root inside it are refused.
+2. Inside the authentic current callback of the owner's root, `scope()` is one subordinate sequential resource scope under its own scope lease: attempts join the root (`PendingHost`), an explicit `Owned` is refused, and its handback releases only the scope lease. The attempt's authority relation (own lease or operation lease under a frame) is decided separately from its transaction ownership.
+3. Scopes never nest or overlap; a scope, `hostWork`, an operation or a root end is refused in memory while another of them or a cleanup is pending. The root gate stays closed while a scope, `hostWork`, an operation or a cleanup is pending.
+4. A scope payload returns only after a normal return, no recorded stop and a fresh same-session continuity proof in the expected state (idle for Basic, active inside a root). A callback Throwable stops the resource without further I/O and escapes unchanged; a return after a stop yields the exact recorded primary, otherwise a `TransactionExecutionException`. After a stop the scope lease is retired, not released.
+5. `hostWork()` invokes a trusted Host callback once with the exact PDO, only inside the current scope or root callback with nothing pending. Its failure (or an abandoned Fiber) records the exact Throwable and stops at once with zero release and no probe; a normal return requires the boundary continuity proof.
+6. `stopAfterCompositeFailure()` requires the current owning frame with nothing pending. The cleanup is qualified only for the exact first Throwable of the latest operation of that frame whose authentic handback proved a usable resource (`IdleConfirmed` in Basic, `HostActiveConfirmed` inside a root) with no intervening work. The one-use candidate is consumed and CleanupOnly entered before the closure is called once with no arguments; all participating access is refused during it; a closure Throwable is secondary only. In every case the frame is then stopped for good. `NoAccess`, `DiscardRequired`, stale, foreign, wrapped or translated failures get zero callback.
+7. Exceptions use the existing types only: `TransactionLifecycleException` for lifecycle misuse, `InvalidTransactionConfigurationException` for admission and authority prerequisites, `TransactionExecutionException` for library-detected proof or handoff failures, and the matched exception at the matched boundaries. A genuine external Throwable escapes unchanged.
+8. The one `TransactionConnectionClaim` registry is extended, not duplicated: the frame is held weakly and only the running call keeps it, its candidate and its Throwables alive; the legacy `exists`, `acquire` and `release` keep their meaning.
+
+## Consequences
+
+- **Public Contract Evolution:** `NON_BREAKING` target. Three methods are added to a final class, all absent from `1.1.0`; no published signature, default, receipt, DTO, enum, exception, JSON shape, clone or serialization behavior changes. The classification rests on the pull request evidence, the unchanged historical tests and CI, then Fresh Full Lead Review and Owner acceptance.
+- The Host keeps the connection, raw aliases, the correctness of its trusted callbacks and disposal; the library claims no PDO sandbox and promises no timing of a server-side release. A Basic write committed before a failed release can already be durable; inside a root, earlier pending writes may stay unsettled after a stop.
+- No release, tag, version, DEP entry, dependency, standards or CI change. STOP-2, LanguageCore #1 and Draft #9 and #135 are untouched.

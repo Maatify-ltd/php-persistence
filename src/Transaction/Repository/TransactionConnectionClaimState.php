@@ -40,8 +40,29 @@ final class TransactionConnectionClaimState
      */
     public bool $rootCallback = false;
 
-    /** The one sequential child lease inside a root callback. It never outlives the root lease. */
+    /**
+     * The one sequential operation (child) lease under the current owning frame: a root callback, its subordinate
+     * resource scope or a Basic resource scope. It never outlives the parent's lease, and it says nothing about who
+     * owns the transaction: that belongs to the frame.
+     */
     public ?TransactionConnectionLease $child = null;
+
+    /** The one subordinate resource scope lease inside the current root callback. It never outlives the root lease. */
+    public ?TransactionConnectionLease $scope = null;
+
+    /**
+     * Weak: the innermost owning frame whose work phase is running (root callback, subordinate scope or Basic scope).
+     * Null outside any such phase. Weak so the registry never keeps a frame, or a Throwable it holds, alive.
+     *
+     * @var WeakReference<MatchedMutationResourceFrame>|null
+     */
+    public ?WeakReference $frame = null;
+
+    /** A trusted hostWork callback of the current frame is running: no other participating access may start. */
+    public bool $hostWork = false;
+
+    /** The one bounded CleanupOnly window of a composite stop is running: every participating access is refused. */
+    public bool $cleanupOnly = false;
 
     /**
      * Weak, memory-only: the exact first Throwable of a child that stopped or retired the connection, so a root whose
@@ -60,6 +81,22 @@ final class TransactionConnectionClaimState
     public function liveRegistration(): ?MatchedMutationOwnerRegistration
     {
         return $this->registration?->get();
+    }
+
+    public function liveFrame(): ?MatchedMutationResourceFrame
+    {
+        return $this->frame?->get();
+    }
+
+    /** Clears every phase and subordinate fact of a lease that is being handed back or retired. */
+    public function clearPhases(): void
+    {
+        $this->child = null;
+        $this->scope = null;
+        $this->frame = null;
+        $this->rootCallback = false;
+        $this->hostWork = false;
+        $this->cleanupOnly = false;
     }
 
     public function isEmpty(): bool

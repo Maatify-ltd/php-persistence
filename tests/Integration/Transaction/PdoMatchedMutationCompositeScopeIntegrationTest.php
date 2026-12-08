@@ -1,0 +1,633 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
+
+use LogicException;
+use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
+use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan as Plan;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as MatchedOutcome;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum as HostAction;
+use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
+use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
+use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
+use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Bound;
+use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
+use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
+use PDO;
+use Pdo\Mysql;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Actual production entry points on a real engine for the owner's resource scopes, trusted Host work and the bounded
+ * composite stop (#132 S1-U4). A consumer-shaped composite takes a real named lock (GET_LOCK) and releases it
+ * (RELEASE_LOCK) inside trusted callbacks only: this domain SQL is test code, never a library feature. Persisted state
+ * and the lock are read from a second connection. Nothing here is a simulated driver; the scripted boundary faults
+ * are in the unit suite.
+ */
+final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationTestCase
+{
+    private PDO $observer;
+    private string $table;
+    private string $lock;
+    /** @var list<PDO> */
+    private array $owned = [];
+    /** @var list<string> Server sessions of the fixture's connections that are not yet proven ended. */
+    private array $sessions = [];
+    private bool $registered = true;
+    private bool $created = false;
+
+    protected function setUp(): void
+    {
+        $this->observer = $this->connect();
+        $this->table = 'it_scope_' . bin2hex(random_bytes(5));
+        $this->lock = 'it_lock_' . $this->table;
+        $this->created = $this->observer->exec('CREATE TABLE `' . $this->table . '` (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB') !== false;
+        $this->observer->exec("INSERT INTO `$this->table` VALUES (1,7,10),(2,7,20),(3,7,30)");
+    }
+
+    protected function tearDown(): void
+    {
+        try {
+            while ($this->owned !== []) {
+                array_pop($this->owned);
+            }
+            gc_collect_cycles();
+            $outcome = $this->created ? RootFixtureCleanup::dropWhenEnded($this->observer, $this->table, $this->sessions, $this->registered) : RootFixtureCleanup::LEFT_UNPROVEN;
+            if ($outcome !== RootFixtureCleanup::DROPPED) {
+                fwrite(STDERR, "Fixture {$this->table} {$outcome}; it is left for the disposable cleanup.\n");
+            }
+        } finally {
+            parent::tearDown();
+        }
+    }
+
+    /** @param class-string<PDO> $class */
+    private function connection(string $class = PDO::class, bool $emulated = false, int $mode = PDO::ERRMODE_EXCEPTION, bool $strict = true, bool $buffered = true): PDO
+    {
+        $dsn = 'mysql:host=' . self::setting('HOST') . ';port=' . self::setting('PORT') . ';dbname=' . self::setting('DATABASE') . ';charset=utf8mb4';
+        $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_MULTI_STATEMENTS => false, Mysql::ATTR_USE_BUFFERED_QUERY => $buffered]);
+        $this->owned[] = $pdo;
+        try {
+            $this->sessions[] = RootFixtureCleanup::register($pdo);
+        } catch (Throwable $failure) {
+            $this->registered = false;
+
+            throw $failure;
+        }
+        $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
+
+        return $pdo;
+    }
+
+    private function plan(): Plan
+    {
+        return new Plan(self::setting('DATABASE'), $this->table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
+    }
+
+    private function stored(string $column, int $id): string
+    {
+        return $this->scalar($this->observer, "SELECT $column FROM `$this->table` WHERE id=$id");
+    }
+
+    private function lockFree(): bool
+    {
+        return $this->scalar($this->observer, "SELECT IS_FREE_LOCK('$this->lock')") === '1';
+    }
+
+    /**
+     * The trusted, consumer-shaped acquisition: an affirmative GET_LOCK result and a confirmed cursor close, or a throw.
+     * In SILENT and WARNING modes a false return is turned into the caller's own genuine failure.
+     */
+    private function acquire(Owner $owner): void
+    {
+        $owner->hostWork(function (PDO $raw): void {
+            $statement = $raw->query("SELECT GET_LOCK('$this->lock', 0)");
+            if ($statement === false) {
+                throw new RuntimeException('The lock acquisition was not acknowledged.');
+            }
+            $acquired = $statement->fetchColumn();
+            if ($statement->closeCursor() !== true || (string) $acquired !== '1') {
+                throw new RuntimeException('The lock was not affirmatively acquired.');
+            }
+        });
+    }
+
+    /** The trusted release statement itself: an affirmative RELEASE_LOCK result and a confirmed cursor close, or a throw. */
+    private function releaseOn(PDO $raw): void
+    {
+        $statement = $raw->query("SELECT RELEASE_LOCK('$this->lock')");
+        if ($statement === false) {
+            throw new RuntimeException('The lock release was not acknowledged.');
+        }
+        $released = $statement->fetchColumn();
+        if ($statement->closeCursor() !== true || (string) $released !== '1') {
+            throw new RuntimeException('The lock was not affirmatively released.');
+        }
+    }
+
+    /** @return iterable<string, array{class-string<PDO>, bool, int, bool, bool}> */
+    public static function profiles(): iterable
+    {
+        foreach ([PDO::class, Mysql::class] as $class) {
+            foreach ([[false, PDO::ERRMODE_EXCEPTION, true], [true, PDO::ERRMODE_SILENT, true], [false, PDO::ERRMODE_WARNING, false], [true, PDO::ERRMODE_EXCEPTION, false]] as [$emulated, $mode, $buffered]) {
+                foreach ([true, false] as $guarded) {
+                    yield "$class-$emulated-$mode-" . ($buffered ? 'buffered' : 'unbuffered') . '-' . ($guarded ? 'guarded' : 'strict') => [$class, $emulated, $mode, $buffered, $guarded];
+                }
+            }
+        }
+    }
+
+    /** @param class-string<PDO> $class */
+    #[DataProvider('profiles')]
+    public function testABasicScopeHoldsItsResourceAcrossHostWorkAndSequentialOwnedOperationsWithoutTransactionControl(string $class, bool $emulated, int $mode, bool $buffered, bool $guarded): void
+    {
+        $pdo = $this->connection($class, $emulated, $mode, ! $guarded, $buffered);
+        $owner = $guarded ? Owner::guardedNonStrictIdentity($pdo) : Owner::strictIdentity($pdo);
+        $attempts = [];
+        $seen = [];
+        $payload = $owner->scope(function (Owner $context) use ($owner, $pdo, &$attempts, &$seen): string {
+            self::assertSame($owner, $context, 'The same owner is passed exactly once.');
+            $seen[] = $pdo->inTransaction();
+            $this->acquire($context);
+            self::assertFalse($this->lockFree(), 'The named lock is really held by the scope\'s session.');
+            foreach ([[1, 8, true], [999, 5, false], [2, 9, true]] as [$id, $value, $expected]) {
+                $attempt = $context->newAttempt();
+                self::assertSame($expected, $attempt->runByIdentity($pdo, $this->plan(), $id, ['v' => $value]));
+                $attempts[] = $attempt;
+                $seen[] = $pdo->inTransaction();
+            }
+            self::assertSame(['8', '9'], [$this->stored('v', 1), $this->stored('v', 2)], 'A Basic true is committed by its own confirmed end, inside the scope.');
+            $context->hostWork(fn(PDO $raw) => $this->releaseOn($raw));
+
+            return 'payload';
+        });
+
+        self::assertSame('payload', $payload);
+        self::assertSame([false, false, false, false], $seen, 'The scope itself never starts, commits or rolls back a transaction.');
+        foreach ($attempts as $index => $attempt) {
+            self::assertSame(Disposition::IdleConfirmed, $attempt->settlement()?->disposition, 'Every Owned operation confirmed its own idle end.');
+            self::assertSame($index === 1 ? MatchedOutcome::RolledBack : MatchedOutcome::Committed, $attempt->settlement()->transactionOutcome);
+        }
+        self::assertTrue($this->lockFree(), 'The normal path released the lock exactly once.');
+        self::assertFalse($owner->isStopped(), 'A proven scope handback leaves the owner usable.');
+        self::assertSame('done', $owner->scope(static fn(): string => 'done'), 'The next independent scope is admitted.');
+        self::assertTrue($owner->newAttempt()->runByIdentity($pdo, $this->plan(), 3, ['v' => 6]), 'A standalone Basic attempt still runs after the scopes.');
+        self::assertSame('6', $this->stored('v', 3));
+    }
+
+    /** @return iterable<string, array{bool, int, bool}> */
+    public static function rootProfiles(): iterable
+    {
+        yield 'native-exception-buffered' => [false, PDO::ERRMODE_EXCEPTION, true];
+        yield 'emulated-silent-buffered' => [true, PDO::ERRMODE_SILENT, true];
+        yield 'native-warning-unbuffered' => [false, PDO::ERRMODE_WARNING, false];
+    }
+
+    #[DataProvider('rootProfiles')]
+    public function testAProfessionalRootAndItsResourceScopeJoinTheRootAndCommitOnlyAtTheRoot(bool $emulated, int $mode, bool $buffered): void
+    {
+        $pdo = $this->connection(PDO::class, $emulated, $mode, true, $buffered);
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $direct = null;
+        $scoped = null;
+        $result = $root->run(function (Owner $context) use ($pdo, &$direct, &$scoped): ?bool {
+            $direct = $context->newAttempt();
+            self::assertTrue($direct->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]));
+            $context->hostWork(static fn(PDO $raw): bool => $raw->inTransaction());
+            $inner = $context->scope(function (Owner $scope) use ($pdo, &$scoped): bool {
+                $this->acquire($scope);
+                $scoped = $scope->newAttempt();
+                $matched = $scoped->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+                $scope->hostWork(fn(PDO $raw) => $this->releaseOn($raw));
+
+                return $matched;
+            });
+            self::assertTrue($inner);
+            self::assertSame(['7', '7'], [$this->stored('v', 1), $this->stored('v', 2)], 'Children stay pending until the root commits.');
+
+            return $direct->settlement() === null ? null : false;
+        });
+
+        self::assertFalse($result, 'A false payload is an ordinary result, not a rollback command.');
+        foreach ([$direct, $scoped] as $child) {
+            self::assertInstanceOf(Bound::class, $child);
+            self::assertSame(Effect::PendingHost, $child->settlement()?->operationOutcome, 'A child true is PendingHost, never committed.');
+            self::assertSame(Disposition::HostActiveConfirmed, $child->settlement()->disposition);
+        }
+        self::assertSame(Outcome::Committed, $root->settlement()?->transactionOutcome);
+        self::assertSame(['8', '9'], [$this->stored('v', 1), $this->stored('v', 2)]);
+        self::assertTrue($this->lockFree());
+        self::assertFalse($owner->isStopped());
+        self::assertSame('next', $owner->newTransaction()->run(static fn(): string => 'next'), 'The owner issues the next root.');
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function modes(): iterable
+    {
+        yield 'exception' => [PDO::ERRMODE_EXCEPTION];
+        yield 'silent' => [PDO::ERRMODE_SILENT];
+        yield 'warning' => [PDO::ERRMODE_WARNING];
+    }
+
+    #[DataProvider('modes')]
+    public function testAQualifiedBasicChildFailureGetsExactlyOneCleanupThenAStickyStop(int $mode): void
+    {
+        $pdo = $this->connection(PDO::class, false, $mode);
+        $owner = Owner::strictIdentity($pdo);
+        $calls = 0;
+        $first = null;
+        $failed = null;
+        $warnings = 0;
+        // WARNING mode really emits the driver's PHP warning; it is counted, never turned into a Throwable.
+        set_error_handler(static function () use (&$warnings): bool {
+            ++$warnings;
+
+            return true;
+        });
+        try {
+            $owner->scope(function (Owner $context) use ($pdo, &$calls, &$first, &$failed): void {
+                $this->acquire($context);
+                $failed = $context->newAttempt();
+                try {
+                    $failed->runByIdentity($pdo, $this->plan(), 2, ['u' => 30]);
+                    self::fail('The unique key rejects the UPDATE.');
+                } catch (Throwable $primary) {
+                    $first = $primary;
+                    $context->stopAfterCompositeFailure($primary, function () use ($pdo, &$calls): void {
+                        ++$calls;
+                        $this->releaseOn($pdo);
+                    });
+
+                    throw $primary;
+                }
+            });
+        } catch (Throwable $escaped) {
+            self::assertSame($first, $escaped, 'The exact primary escapes the scope unchanged.');
+        } finally {
+            restore_error_handler();
+        }
+        self::assertSame($mode === PDO::ERRMODE_WARNING ? 1 : 0, $warnings, 'Only WARNING mode emits the native warning, once.');
+        self::assertSame(Disposition::IdleConfirmed, $failed?->settlement()?->disposition, 'The failed operation confirmed its own rollback and idle end.');
+        self::assertSame(1, $calls, 'A qualified cleanup is called exactly once.');
+        self::assertTrue($this->lockFree(), 'The trusted cleanup really released the lock.');
+        self::assertSame('20', $this->stored('u', 2), 'The rejected UPDATE left no trace.');
+        self::assertTrue($owner->isStopped(), 'The composite stop is sticky even after a successful cleanup.');
+        $this->assertStoppedOwnerRefusesEverything($owner, $pdo);
+    }
+
+    public function testAQualifiedProfessionalChildFailureGetsOneCleanupAndTheRootSendsNothingMore(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $calls = 0;
+        $first = null;
+        $failed = null;
+        try {
+            $root->run(function (Owner $context) use ($pdo, &$calls, &$first, &$failed): void {
+                $this->acquire($context);
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                $failed = $context->newAttempt();
+                try {
+                    $failed->runByIdentity($pdo, $this->plan(), 2, ['u' => 30]);
+                } catch (Throwable $primary) {
+                    $first = $primary;
+                    $context->stopAfterCompositeFailure($primary, function () use ($pdo, &$calls): void {
+                        ++$calls;
+                        $this->releaseOn($pdo);
+                    });
+
+                    throw $primary;
+                }
+            });
+            self::fail('The primary escapes.');
+        } catch (Throwable $escaped) {
+            self::assertSame($first, $escaped, 'The root fails with the exact primary.');
+        }
+        self::assertSame(Disposition::HostActiveConfirmed, $failed?->settlement()?->disposition, 'The failed child confirmed its local undo with the root still active.');
+        self::assertSame(1, $calls);
+        self::assertTrue($this->lockFree());
+        $receipt = $root->settlement();
+        self::assertNotNull($receipt);
+        self::assertSame(Outcome::Unknown, $receipt->transactionOutcome, 'No COMMIT or ROLLBACK was sent after the stop.');
+        self::assertSame(HostAction::StopAndReconcileConnection, $receipt->hostAction);
+        self::assertSame('7', $this->stored('v', 1), 'The earlier pending write is not visible; it is unsettled, not described as rolled back.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    /**
+     * Every report that is not the exact, current, usable first failure of this scope gets no cleanup call, and the
+     * resource is still stopped.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function unqualified(): iterable
+    {
+        foreach (['missing-closure', 'look-alike', 'translated', 'stale-after-host-work', 'stale-after-later-operation', 'no-access', 'no-operation'] as $case) {
+            yield $case => [$case];
+        }
+    }
+
+    #[DataProvider('unqualified')]
+    public function testAnUnqualifiedReportGetsZeroCleanupAndStillStops(string $case): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $calls = 0;
+        $cleanup = function () use ($pdo, &$calls): void {
+            ++$calls;
+            $this->releaseOn($pdo);
+        };
+        $payload = null;
+        try {
+            $payload = $owner->scope(function (Owner $context) use ($pdo, $case, $cleanup): string {
+                $this->acquire($context);
+                $primary = null;
+                if ($case === 'no-access') {
+                    try {
+                        $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['v' => 1], Ownership::JoinHost);
+                    } catch (InvalidTransactionConfigurationException $refused) {
+                        $primary = $refused;
+                    }
+                } elseif ($case !== 'no-operation') {
+                    try {
+                        $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['u' => 30]);
+                    } catch (Throwable $failure) {
+                        $primary = $failure;
+                    }
+                } else {
+                    $primary = new LogicException('domain failure without an operation');
+                }
+                self::assertNotNull($primary);
+                if ($case === 'stale-after-host-work') {
+                    $context->hostWork(static fn(PDO $raw): bool => $raw->inTransaction());
+                }
+                if ($case === 'stale-after-later-operation') {
+                    $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                }
+                $reported = match ($case) {
+                    'look-alike' => new LogicException($primary->getMessage()),
+                    'translated' => new LogicException('translated', 0, $primary),
+                    default => $primary,
+                };
+                $context->stopAfterCompositeFailure($reported, $case === 'missing-closure' ? null : $cleanup);
+
+                return 'swallowed';
+            });
+        } catch (Throwable) {
+        }
+        self::assertNull($payload, 'A swallowed composite stop never returns the payload.');
+        self::assertSame(0, $calls, 'No cleanup is called without a current qualified eligibility.');
+        self::assertFalse($this->lockFree(), 'The lock stays held: no release is attempted on an unqualified report.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testAHostWorkFailureBeforeAnyOperationStopsAtOnceWithZeroReleaseAndTheLockStaysServerSide(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $failure = null;
+        $escapes = 0;
+        try {
+            $owner->scope(function (Owner $context) use (&$failure): void {
+                $this->acquire($context);
+                try {
+                    $context->hostWork(static fn(PDO $raw) => $raw->query('SELECT * FROM `it_missing_table_for_scope`'));
+                } catch (Throwable $read) {
+                    $failure = $read;
+                    // A later report cannot revive the resource: there is no operation receipt to qualify a cleanup.
+                    $context->stopAfterCompositeFailure($read, static function (): void {
+                        throw new LogicException('Never called.');
+                    });
+
+                    throw $read;
+                }
+            });
+        } catch (Throwable $escaped) {
+            ++$escapes;
+            self::assertInstanceOf(\PDOException::class, $escaped, 'The genuine driver failure of the trusted callback.');
+            self::assertSame($failure, $escaped, 'The exact external Throwable escapes unchanged.');
+        }
+        self::assertSame(1, $escapes);
+        self::assertFalse($this->lockFree(), 'No release was attempted: the lock stays with the stopped session.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testCleanupOnlyRefusesEveryParticipatingAccessAndAFailedCleanupIsSecondaryOnly(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $refusals = [];
+        $first = null;
+        $escaped = null;
+        try {
+            $owner->scope(function (Owner $context) use ($pdo, &$refusals, &$first): void {
+                $this->acquire($context);
+                try {
+                    $context->newAttempt()->runByIdentity($pdo, $this->plan(), 2, ['u' => 30]);
+                } catch (Throwable $primary) {
+                    $first = $primary;
+                    $context->stopAfterCompositeFailure($primary, function () use ($context, $pdo, $primary, &$refusals): void {
+                        foreach ([
+                            'hostWork' => static fn() => $context->hostWork(static fn(): int => 1),
+                            'operation' => fn() => $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]),
+                            'scope' => static fn() => $context->scope(static fn(): int => 1),
+                            'root' => static fn() => $context->newTransaction()->run(static fn(): int => 1),
+                            'stop' => static fn() => $context->stopAfterCompositeFailure($primary, static fn(): int => 1),
+                        ] as $name => $access) {
+                            try {
+                                $access();
+                                $refusals[$name] = 'allowed';
+                            } catch (Throwable $refused) {
+                                $refusals[$name] = $refused::class;
+                            }
+                        }
+
+                        throw new RuntimeException('The trusted release failed.');
+                    });
+
+                    throw $primary;
+                }
+            });
+        } catch (Throwable $out) {
+            $escaped = $out;
+        }
+        self::assertSame($first, $escaped, 'A failed cleanup never replaces the primary.');
+        self::assertSame([
+            'hostWork' => TransactionLifecycleException::class,
+            'operation' => InvalidTransactionConfigurationException::class,
+            'scope' => TransactionLifecycleException::class,
+            'root' => InvalidTransactionConfigurationException::class,
+            'stop' => TransactionLifecycleException::class,
+        ], $refusals, 'CleanupOnly refuses every participating access.');
+        self::assertFalse($this->lockFree(), 'The failed cleanup did not release, and nothing tried again.');
+        self::assertTrue($owner->isStopped());
+        self::assertSame('7', $this->stored('v', 1), 'The refused operation wrote nothing.');
+    }
+
+    public function testACommittedBasicWriteStaysDurableWhenTheNormalReleaseFails(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $release = new RuntimeException('release failed');
+        $escaped = null;
+        try {
+            $owner->scope(function (Owner $context) use ($pdo, $release): void {
+                $this->acquire($context);
+                $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                $context->hostWork(static function () use ($release): never {
+                    throw $release;
+                });
+            });
+        } catch (Throwable $out) {
+            $escaped = $out;
+        }
+        self::assertSame($release, $escaped, 'The release failure is the primary when no other exists.');
+        self::assertSame('8', $this->stored('v', 1), 'The Basic write was already committed by its own end.');
+        self::assertFalse($this->lockFree(), 'No second release is attempted.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testASwallowedStopInsideARootScopeNeverCommitsAndEscapesAsTheExactPrimary(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $root = $owner->newTransaction();
+        $first = null;
+        $escaped = null;
+        try {
+            $root->run(function (Owner $context) use ($pdo, &$first): string {
+                try {
+                    $context->scope(function (Owner $scope) use ($pdo, &$first): void {
+                        $scope->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]);
+                        $first = new LogicException('domain failure');
+                        $scope->stopAfterCompositeFailure($first);
+                    });
+                } catch (Throwable) {
+                }
+
+                return 'payload';
+            });
+        } catch (Throwable $out) {
+            $escaped = $out;
+        }
+        self::assertInstanceOf(LogicException::class, $first);
+        self::assertSame($first, $escaped, 'The root fails with the exact recorded primary, never with a payload.');
+        self::assertSame(Outcome::Unknown, $root->settlement()?->transactionOutcome, 'Nothing was ended after the stop.');
+        self::assertSame('7', $this->stored('v', 1));
+        self::assertTrue($owner->isStopped());
+    }
+
+    public function testRefusalsDecidedInMemoryAndARawActiveTransactionRefusedAfterAdmissionReads(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $outside = [];
+        foreach ([
+            'hostWork' => static fn() => $owner->hostWork(static fn(): int => 1),
+            'stop' => static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'), static fn(): int => 1),
+        ] as $name => $call) {
+            try {
+                $call();
+            } catch (Throwable $refused) {
+                $outside[$name] = $refused::class;
+            }
+        }
+        self::assertSame(['hostWork' => TransactionLifecycleException::class, 'stop' => TransactionLifecycleException::class], $outside);
+        self::assertFalse($owner->isStopped(), 'A misuse outside a scope changes nothing.');
+
+        $inside = [];
+        $owner->scope(function (Owner $context) use ($pdo, &$inside): void {
+            foreach ([
+                'nested-scope' => static fn() => $context->scope(static fn(): int => 1),
+                'root-in-basic' => static fn() => $context->newTransaction()->run(static fn(): int => 1),
+                'join-in-basic' => fn() => $context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8], Ownership::JoinHost),
+            ] as $name => $call) {
+                try {
+                    $call();
+                } catch (Throwable $refused) {
+                    $inside[$name] = $refused::class;
+                }
+            }
+        });
+        self::assertSame([
+            'nested-scope' => TransactionLifecycleException::class,
+            'root-in-basic' => InvalidTransactionConfigurationException::class,
+            'join-in-basic' => InvalidTransactionConfigurationException::class,
+        ], $inside);
+        self::assertFalse($owner->isStopped(), 'Known refusals inside a scope leave a usable resource.');
+
+        $owner->newTransaction()->run(function (Owner $context) use ($pdo): void {
+            $context->scope(function (Owner $scope) use ($pdo): void {
+                try {
+                    $scope->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8], Ownership::Owned);
+                    self::fail('An explicit Owned is refused inside a root scope.');
+                } catch (InvalidTransactionConfigurationException) {
+                }
+            });
+        });
+
+        $pdo->beginTransaction();
+        $ran = false;
+        try {
+            $owner->scope(static function () use (&$ran): void {
+                $ran = true;
+            });
+            self::fail('A raw active transaction is refused.');
+        } catch (InvalidTransactionConfigurationException) {
+        }
+        self::assertFalse($ran, 'No workload ran.');
+        self::assertTrue($pdo->inTransaction(), 'The Host transaction was not touched.');
+        $pdo->rollBack();
+        self::assertFalse($owner->isStopped(), 'A known refusal hands back only its own lease.');
+        self::assertSame('again', $owner->scope(static fn(): string => 'again'));
+    }
+
+    public function testAnAbandonedFiberInsideHostWorkStopsTheResourceWithoutAnyRelease(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $fiber = new \Fiber(function () use ($owner): void {
+            $owner->scope(function (Owner $context): void {
+                $this->acquire($context);
+                $context->hostWork(static function (): void {
+                    \Fiber::suspend();
+                });
+            });
+        });
+        $fiber->start();
+        self::assertTrue($fiber->isSuspended());
+        self::assertFalse($this->lockFree());
+        $fiber = null;
+        gc_collect_cycles();
+        self::assertTrue($owner->isStopped(), 'The interrupted lifecycle stopped the resource in memory.');
+        self::assertFalse($this->lockFree(), 'No release was sent on the interrupted path.');
+        $this->assertStoppedOwnerRefusesEverything($owner, $pdo);
+    }
+
+    /** A stopped owner refuses a previously issued attempt, a new scope and a new root. */
+    private function assertStoppedOwnerRefusesEverything(Owner $owner, PDO $pdo): void
+    {
+        $issued = $owner->newAttempt();
+        foreach ([
+            fn() => $issued->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]),
+            static fn() => $owner->scope(static fn(): int => 1),
+            static fn() => $owner->newTransaction()->run(static fn(): int => 1),
+        ] as $call) {
+            try {
+                $call();
+                self::fail('A stopped connection takes no new work.');
+            } catch (InvalidTransactionConfigurationException) {
+            }
+        }
+        self::assertTrue($owner->isStopped());
+    }
+}

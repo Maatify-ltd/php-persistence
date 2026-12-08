@@ -132,8 +132,11 @@ final class PdoBoundMatchedMutationTransaction
         $gate = static fn(): bool => TransactionConnectionClaim::isRootGateOpen($pdo, $lease);
         $guarded = $registration->guardedNonStrict;
         $admission = new MatchedMutationAdmissionRecord();
+        // The root's owning frame: the parent of its sequential children, its one subordinate resource scope and its
+        // hostWork. Held strongly by this call only; the registry refers to it weakly during the callback.
+        $frame = new MatchedMutationResourceFrame(true, false, $lease);
         $seam = new MatchedMutationRootSeam(
-            static function () use ($pdo, $gate, $guarded, $admission): ?string {
+            static function () use ($pdo, $gate, $guarded, $admission, $frame): ?string {
                 $recorder = new MatchedMutationFailureRecorder();
 
                 // Only holders and closures cross into the helper: no library frame of the admission carries the raw PDO.
@@ -146,14 +149,17 @@ final class PdoBoundMatchedMutationTransaction
                     $guarded,
                     $recorder,
                     $admission,
+                    $frame,
                 );
             },
-            static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease),
+            static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease, $frame),
             static function () use ($pdo, $lease): void {
                 TransactionConnectionClaim::leaveRootCallback($pdo, $lease);
             },
             $gate,
-            static fn(): ?Throwable => TransactionConnectionClaim::stopCause($pdo),
+            // The exact primary of a composite stop, or of a hostWork or subordinate scope that stopped the resource, kept
+            // strongly by this root's own frame; otherwise the weak registry cause, if still alive.
+            static fn(): ?Throwable => $frame->stopFirst ?? TransactionConnectionClaim::stopCause($pdo),
             function (bool $clean) use ($registration, $pdo, $lease): bool {
                 // Settles exactly this root's own lease. A stop recorded earlier is never published as clearance, and
                 // without the pre-handback terminal proof the lease is fenced, never released.
@@ -187,18 +193,13 @@ final class PdoBoundMatchedMutationTransaction
     }
 
     /**
-     * Memory-gated qualified admission on the shared matched driver. Returns the session id of a proven idle,
-     * eligible connection, or null for a known refusal; a probe that cannot be proven throws.
+     * The root's qualified admission as a session id, or null for a known refusal: the shared
+     * {@see MatchedMutationResourceProof::admit()} with this root's unconfirmed-admission message. The optional frame
+     * receives the verified session snapshot.
      *
-     * A failure the library itself detected or reported by return value while proving admission leaves as a
-     * {@see TransactionExecutionException}, with the facts proven at that exact call under current authority. A
-     * Throwable of an external call, or any other Throwable, leaves as the exact object, never relabelled.
-     *
-     * @param bool $exactClass Whether the connection is exactly PDO or Pdo\Mysql.
-     * @param \Closure(int): mixed $read The gated attribute read of the eligibility predicate.
-     * @param \Closure(): mixed $mode Reads the error mode, a driver call made only after the gate answered.
+     * @param \Closure(int): mixed $read
+     * @param \Closure(): mixed $mode
      * @param \Closure(): bool $gate
-     * @param MatchedMutationAdmissionRecord $admission Receives the exact failure and its proven facts for the engine.
      */
     private static function admit(
         bool $exactClass,
@@ -209,58 +210,15 @@ final class PdoBoundMatchedMutationTransaction
         bool $guarded,
         MatchedMutationFailureRecorder $recorder,
         MatchedMutationAdmissionRecord $admission,
+        ?MatchedMutationResourceFrame $frame = null,
     ): ?string {
-        try {
-            return self::qualify($exactClass, $read, $mode, $driver, $gate, $guarded, $recorder);
-        } catch (Throwable $failure) {
-            $source = $recorder->sourceOf($failure);
-            $out = $source === MatchedFailureSource::LibraryDetected || $source === MatchedFailureSource::DriverReturnedFailure
-                ? new TransactionExecutionException('The bound transaction admission could not be confirmed.', previous: $failure)
-                : $failure;
-            $admission->note($out, $recorder->factsOf($failure));
-
-            throw $out;
-        }
-    }
-
-    /**
-     * @param \Closure(int): mixed $read
-     * @param \Closure(): mixed $mode
-     * @param \Closure(): bool $gate
-     */
-    private static function qualify(bool $exactClass, \Closure $read, \Closure $mode, MatchedMutationDriver $driver, \Closure $gate, bool $guarded, MatchedMutationFailureRecorder $recorder): ?string
-    {
-        if (! MatchedMutationDriver::eligibleThrough($exactClass, $read)) {
-            return null;
-        }
-        if (! $gate()) {
-            throw new TransactionExecutionException('The bound transaction authority is no longer current.');
-        }
-        if (! in_array($mode(), [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true)) {
-            return null;
-        }
-        $prior = $driver->activityHint();
-        [$session, $active] = $driver->inspect(MatchedStage::Probe, $guarded);
-        if ($prior !== $active) {
-            $drift = new MatchedMutationExecutionException('The transaction state changed while the bound transaction was admitted.', MatchedStage::Probe);
-            $recorder->record($drift, MatchedFailureSource::LibraryDetected, MatchedFailureSite::AdmissionEligibility);
-
-            throw $drift;
-        }
-        $modes = explode(',', $session['sqlMode']);
-        $strict = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);
-        if ($active
-            || $session['autocommit'] !== 1
-            || ! in_array($session['isolation'], ['READ-COMMITTED', 'REPEATABLE-READ'], true)
-            || (! $strict && ! $guarded)
-            || $session['readOnly'] !== 0
-            || $session['foreignKeys'] !== 1
-            || $session['uniqueChecks'] !== 1
-        ) {
-            return null;
+        $session = MatchedMutationResourceProof::admit($exactClass, $read, $mode, $driver, $gate, $guarded, $recorder, $admission, 'The bound transaction admission could not be confirmed.');
+        if ($frame !== null) {
+            // The verified snapshot the root's hostWork and subordinate scope boundary proofs compare against.
+            $frame->session = $session;
         }
 
-        return $session['id'];
+        return $session['id'] ?? null;
     }
 
     /**
