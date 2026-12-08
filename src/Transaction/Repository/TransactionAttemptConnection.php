@@ -15,7 +15,11 @@ use Throwable;
  * @internal Holds the Host PDO for the transaction attempt so library frames
  * carry this holder, not the driver, as an ordinary argument. A call that
  * reports failure by return value records the failing object's SQLSTATE and
- * driver code at that call; every later call clears them.
+ * driver code at that call; every later call clears them. A bound holder (the
+ * opt-in gate below) also records, when a driver call itself throws, fresh
+ * facts read from the emitting handle while the authority is current; that
+ * decision rests on the call that threw, never on the type or properties of
+ * the Throwable.
  *
  * A bound root transaction opts in with a memory-only authority gate. The gate
  * runs before every PDO or statement interaction of this holder, attribute
@@ -165,8 +169,11 @@ final class TransactionAttemptConnection
     }
 
     /**
-     * The SQLSTATE and numeric code of the most recent call, only when that
-     * call reported failure by return value. Read locally without SQL.
+     * The SQLSTATE and numeric code of the most recent call. Without a gate,
+     * only when that call reported failure by return value (unchanged legacy
+     * behavior). A bound holder also keeps verified same-handle facts when the
+     * call itself threw, only while its authority was current. Read locally
+     * without SQL.
      *
      * @return array{?string, ?int}
      */

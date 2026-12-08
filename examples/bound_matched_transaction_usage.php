@@ -56,7 +56,10 @@ try {
     $owner = Owner::strictIdentity($pdo);
     $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v']);
 
-    // Simple use: both children commit together, or neither does.
+    // Simple use: both children's writes belong to one root transaction. They commit together when the root's commit is
+    // confirmed, or a thrown failure requests that the root rolls them back together. A false child result is not a
+    // rollback command: successful child work commits despite a false payload, so a unit that needs every row to match
+    // must be rejected explicitly by throwing.
     $receipt = null; // Bound to this root immediately: no earlier receipt may clear the cleanup below.
     $pendingInside = null;
     $changed = false;
@@ -84,8 +87,9 @@ try {
     php_persistence_example_assert($receipt?->transactionOutcome === Outcome::Committed && $receipt->connectionObservation === Observation::IdleObserved, 'The root receipt confirms the commit and an idle session');
     php_persistence_example_assert($scalar($observer, "SELECT v FROM $table WHERE id=2") === '9', 'The observer sees both durable writes');
 
-    // Professional use: a failure inside the unit of work rolls every child back. The intended rejection is a known
-    // exact object, consumed only when this root's own receipt proves the settled case. Anything else is rethrown.
+    // Professional use: a failure thrown inside the unit of work requests a rollback of every child; only this root's
+    // own receipt proves that it happened. The intended rejection is a known exact object, consumed only when that
+    // receipt proves the settled case. Anything else is rethrown.
     $receipt = null; // Never let the receipt of the root above stand for this one.
     $rejection = new DomainException('the unit of work is rejected');
     $root = $owner->newTransaction();

@@ -132,7 +132,8 @@ final class TransactionAttemptEvidence
     /**
      * Bound root: a Throwable that a step or cleanup call threw is never a source of driver codes, whatever its type
      * or properties (a Host handler can raise a PDOException of its own). Only the fresh same-handle facts that the
-     * holder captured at the failing call, with the authority still current, are used; otherwise they stay null.
+     * holder captured at the failing call (by return value, or read from the emitting handle when that driver call
+     * threw), with the authority still current, are used; otherwise they stay null.
      */
     public function boundaryFactsOnly(): void
     {
@@ -244,9 +245,11 @@ final class TransactionAttemptEvidence
     }
 
     /**
-     * Accepts only a well-formed SQLSTATE and a positive driver code. A thrown
-     * driver error carries its own errorInfo; any other Throwable uses only
-     * the facts recorded at a holder call that reported failure.
+     * Accepts only a well-formed SQLSTATE and a positive driver code. For a
+     * non-bound attempt a thrown PDOException carries its own errorInfo; any
+     * other Throwable uses only the facts recorded at a holder call. A bound
+     * root never takes a code from a thrown object ($thrownFacts false): it
+     * uses only the boundary facts its holder verified at the failing call.
      *
      * @param array{?string, ?int} $boundaryFacts
      * @return array{?string, ?int}

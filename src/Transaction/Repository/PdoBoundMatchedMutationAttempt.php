@@ -29,10 +29,13 @@ use Throwable;
  *
  * It runs the same matched window as {@see PdoSafeMatchedMutationAttempt::runByIdentity()}, on the same
  * engine, with the same plans, domains, admission rules, strict or guarded non-strict profile, result and
- * {@see MatchedMutationSettlementDTO}. It is Owned only: it starts its own transaction on an idle
- * connection with autocommit enabled and ends it explicitly. An explicit JoinHost, and any connection that
- * already has an active transaction, are refused; there is no hidden join and no fallback. It adds no
- * integer-key entry point.
+ * {@see MatchedMutationSettlementDTO}. Outside a root transaction (Basic) it is Owned: it starts its own
+ * transaction on an idle connection with autocommit enabled and ends it explicitly. There, an explicit JoinHost,
+ * and any connection that already has an active transaction, are refused; there is no hidden join and no
+ * fallback. Inside the authentic current callback of the same owner's {@see PdoBoundMatchedMutationTransaction}
+ * the same attempt is a sequential child instead: an automatic (null) or explicit JoinHost ownership joins the
+ * root's transaction, an explicit Owned is refused, and a true result is PendingHost, never committed. It adds
+ * no integer-key entry point.
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
  * in memory and without any driver call, that the PDO is exactly the owner's PDO and that no other
@@ -41,10 +44,13 @@ use Throwable;
  * diagnostics, first confirms in memory that this exact lease is still current.
  *
  * Before the result returns or the failure escapes, its own terminal handoff settles exactly its own
- * lease. While it holds its current lease and no stop or retirement is recorded: a confirmed idle
- * connection, or its own known refusal that sent nothing to settle, hands the lease back; any other
- * outcome, including every uncertain one, retires the connection for as long as the PDO object lives.
- * A known refusal before any lease was taken touches nothing. When the lease is missing or stale, or a
+ * lease. While it holds its current lease and no stop or retirement is recorded: a Basic attempt that ended
+ * with a confirmed idle connection (IdleConfirmed), a child whose local window ended with the Host
+ * transaction confirmed still active (HostActiveConfirmed, which releases only its own child lease), or an
+ * attempt's own known refusal that sent nothing to settle (NoAccess), hands the lease back; any other outcome,
+ * including every uncertain one, retires the connection for as long as the PDO object lives. NoAccess means
+ * that no workload was admitted: it is no clearance, no proof that no admission read was sent and no
+ * ownership of any other claim. A known refusal before any lease was taken touches nothing. When the lease is missing or stale, or a
  * stop is already recorded, the handoff fails closed instead: the stop is recorded, the disposition
  * becomes DiscardRequired and no normal result is published, but the holder may still end its own token.
  * The confirmed COMMIT or ROLLBACK facts stay, and a handoff-only failure after an engine result invents
@@ -54,7 +60,9 @@ use Throwable;
  *
  * {@see self::settlement()} is null before and during the call, then the same immutable receipt, once, even
  * after a failure. Read it, and act on its disposition, before any further SQL on the PDO. The receipt and
- * the Host action it names belong only to the first invocation and the PDO it used.
+ * the Host action it names belong only to the first invocation and the PDO it used. A child's receipt and its
+ * {@see PdoMatchedMutationOwner::failureOf()} evidence describe the child as it returned and are never
+ * rewritten by the end of the root.
  *
  * A repeated or reentrant call, and a call on an object that was not issued by an owner, are refused with
  * {@see TransactionLifecycleException} before any driver access, without touching the receipt or any lease.
@@ -86,14 +94,14 @@ final class PdoBoundMatchedMutationAttempt
      * @param SafeMatchedIdentityMutationPlan $plan Host-reviewed permanent target, identity domains and allowed columns.
      * @param int|string|array<string, int|string> $identity One value for a single-column plan, or the exact column name => value map in any order. Mixed at runtime so that a bool, float, null or object is refused, never coerced.
      * @param array<array-key, mixed> $assignments Non-empty exact registered names mapped to int, string, bool or null.
-     * @param MatchedMutationOwnershipEnum|null $ownership Null or Owned. JoinHost is refused.
+     * @param MatchedMutationOwnershipEnum|null $ownership Null selects Owned outside a root and JoinHost (a child) inside the authentic callback of this owner's root. Outside a root an explicit JoinHost is refused; inside a root callback an explicit Owned is refused.
      *
-     * @return bool True for an accepted UPDATE of a matched row, including a no-op, after the confirmed commit. False for a confirmed absence and a settled window.
+     * @return bool True for an accepted UPDATE of a matched row, including a no-op: after the confirmed commit for a Basic attempt, and PendingHost (not committed) for a child. False for a confirmed absence and a settled window.
      *
      * @throws TransactionLifecycleException If this attempt already started, or was not issued by an owner.
      * @throws InvalidTransactionConfigurationException If the PDO, owner authority, identity, assignment, ownership or connection state is ineligible.
      * @throws MatchedMutationExecutionException For an unacknowledged driver return, unconfirmed execution or settlement, or a lost authority.
-     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation, or the attempt's lease could not be handed back.
+     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation (a Basic attempt) or a confirmed active Host transaction (a child), or the attempt's lease could not be handed back.
      * @throws Throwable The first driver or Host throwable is preserved unchanged.
      */
     public function runByIdentity(
@@ -167,7 +175,7 @@ final class PdoBoundMatchedMutationAttempt
             if ($execution->settlement()?->disposition !== ($asChild ? Disposition::HostActiveConfirmed : Disposition::IdleConfirmed)) {
                 $retire = true;
 
-                throw self::detected($recorder, new TransactionExecutionException('The bound matched mutation did not end with a confirmed idle connection.'), Site::TerminalHandoff);
+                throw self::detected($recorder, new TransactionExecutionException($asChild ? 'The bound matched mutation child did not end with a confirmed active Host transaction.' : 'The bound matched mutation did not end with a confirmed idle connection.'), Site::TerminalHandoff);
             }
 
             return $matched;

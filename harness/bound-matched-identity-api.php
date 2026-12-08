@@ -127,7 +127,7 @@ try {
     }
     boundAssert($attempt->settlement() === $receipt, 'The first receipt is unchanged');
 
-    // Owned only: a foreign connection, an explicit JoinHost and a Host transaction are refused with nothing sent.
+    // Basic, outside a root, is Owned only: a foreign connection, an explicit JoinHost and a Host transaction are refused with nothing sent.
     $foreign = boundConnection();
     foreach ([[$foreign, null], [$pdo, Ownership::JoinHost]] as [$connection, $mode]) {
         $refusedAttempt = $owner->newAttempt();

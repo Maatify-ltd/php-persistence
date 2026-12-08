@@ -29,21 +29,28 @@ use Throwable;
  *
  * {@see self::run()} consumes this object before any validation or I/O, takes the owner's exclusive lease and
  * starts one explicit READ WRITE transaction on an idle, eligible connection, on the same verified lifecycle as
- * {@see PdoOneShotTransactionAttempt}: same-session proof, a witness savepoint, exactly one COMMIT after the
- * callback returned (ROLLBACK after it threw), never a chain or release, and no blind end after a lost reply.
- * It passes the owner to the callback exactly once. Inside the callback every attempt created from that same owner
- * runs as a sequential child: its true is PendingHost, never committed, and its own receipt and E1 view stay
- * historical. An explicit Owned child is refused; so is any raw, legacy or foreign claim, a nested root or a
- * reentry. The root itself sends no SQL while the callback runs or a child is pending.
+ * {@see PdoOneShotTransactionAttempt}: same-session proof and a witness savepoint, then, only while the root's
+ * authority is current, no child is pending and every preceding step and proof succeeded, one COMMIT after the
+ * callback returned (a ROLLBACK is requested after it threw, under the same conditions, and is never guaranteed),
+ * never a chain or release, and no blind end after a lost reply or an unconfirmed step. An acknowledged end stays
+ * acknowledged even when the idle confirmation or the handoff then fails; the payload returns only after the
+ * verified settlement and the authentic handback. It passes the owner to the callback exactly once. Inside the
+ * callback every attempt created from that same owner runs as a sequential child: its true is PendingHost, never
+ * committed, and its own receipt and E1 view stay historical. An explicit Owned child is refused; so is any raw,
+ * legacy or foreign claim, a nested root or a reentry. A raw active transaction is detected by the admission reads
+ * and refused before any transaction control or write; a refusal decided in memory (nested root, reentry, a claimed,
+ * retired or stopped connection) performs no I/O. The root itself sends no SQL while the callback runs or a child
+ * is pending. A known pre-admission refusal publishes NotAdmitted ownership and a NotStarted outcome, sends no
+ * transaction control and hands back only its own lease.
  *
  * Eligibility is the one of {@see PdoBoundMatchedMutationAttempt} (exact native class, mysql, non-persistent,
  * default statement class, same-session stable idle with autocommit, READ-COMMITTED or REPEATABLE-READ, read-write,
  * foreign key and unique checks on, strict or the owner's guarded non-strict profile), under error mode EXCEPTION,
  * WARNING or SILENT. Nothing in the Host's attributes or session is changed.
  *
- * A callback that throws keeps its exact Throwable. Only while the authority is current and every handoff is
- * usable does the root roll back; when the authority is stopped, lost or a child is unfinished it sends nothing
- * more. A callback that swallowed a stop never commits and never returns a payload: the recorded stop cause, or a
+ * A callback that throws keeps its exact Throwable and requests a rollback; the rollback is sent only while the
+ * authority is current and every handoff is usable, and is never guaranteed. When the authority is stopped, lost
+ * or a child is unfinished it sends nothing more, and the receipt stays conservative (no fabricated driver code). A callback that swallowed a stop never commits and never returns a payload: the recorded stop cause, or a
  * {@see TransactionExecutionException}, escapes. A payload of false or null is not a rollback command and no
  * decision or retry exists. The connection stays the Host's: it keeps serialized use, raw aliases, DDL and open
  * cursors out of the callback, and this class is not a sandbox for them.
