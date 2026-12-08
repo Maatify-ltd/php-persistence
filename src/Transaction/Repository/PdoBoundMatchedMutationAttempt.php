@@ -38,10 +38,12 @@ use Throwable;
  * no integer-key entry point.
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
- * in memory and without any driver call, that the PDO is exactly the owner's PDO and that no other
- * participant holds, has retired or has claimed the connection. Only then does it take the owner's
- * exclusive lease. Every driver interaction after that, including attribute reads, cursor release and
- * diagnostics, first confirms in memory that this exact lease is still current.
+ * in memory and without any driver call, that the PDO is exactly the owner's PDO, in both contexts. Outside a
+ * root it then checks that no other participant holds, has retired or has claimed the connection and takes the
+ * owner's exclusive lease on an eligible idle connection. Inside the authentic current callback of the same
+ * owner's root it instead takes one sequential child lease under the root's lease, never the root lease itself.
+ * Every driver interaction after that, including attribute reads, cursor release and diagnostics, first
+ * confirms in memory that this exact lease, exclusive or child, is still current.
  *
  * Before the result returns or the failure escapes, its own terminal handoff settles exactly its own
  * lease. While it holds its current lease and no stop or retirement is recorded: a Basic attempt that ended
@@ -88,7 +90,7 @@ final class PdoBoundMatchedMutationAttempt
 
     /**
      * Reads one complete unique identity under a lock before issuing at most one UPDATE, in an owned
-     * transaction. Register the trusted plan once and pass only the identity and the changed values.
+     * transaction outside a root, or inside the root's transaction as a child. Register the trusted plan once and pass only the identity and the changed values.
      *
      * @param PDO $pdo Must be the exact PDO object of the owner. Another object is refused before any I/O.
      * @param SafeMatchedIdentityMutationPlan $plan Host-reviewed permanent target, identity domains and allowed columns.
@@ -101,7 +103,7 @@ final class PdoBoundMatchedMutationAttempt
      * @throws TransactionLifecycleException If this attempt already started, or was not issued by an owner.
      * @throws InvalidTransactionConfigurationException If the PDO, owner authority, identity, assignment, ownership or connection state is ineligible.
      * @throws MatchedMutationExecutionException For an unacknowledged driver return, unconfirmed execution or settlement, or a lost authority.
-     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation (a Basic attempt) or a confirmed active Host transaction (a child), or the attempt's lease could not be handed back.
+     * @throws TransactionExecutionException If the terminal handoff was not an idle confirmation (a Basic attempt) or a confirmed active Host transaction (a child), or the attempt's lease could not be handed back. The library creates it for that final check only when the engine returned without the required disposition or the authentic own handback failed and no earlier first Throwable exists; an earlier first Throwable is preserved.
      * @throws Throwable The first driver or Host throwable is preserved unchanged.
      */
     public function runByIdentity(

@@ -9,8 +9,10 @@ declare(strict_types=1);
  *
  * Simple use: a fresh root per unit of work from the one owner of the connection, and ordinary attempts inside it.
  * Meaning of the results: inside the root an attempt that returns true is PENDING in the root transaction, not
- * committed. Only the root's confirmed COMMIT makes it durable, and `$root->transactionOutcome()` says when that
- * happened. A false or null payload is not a rollback command; throw to roll back.
+ * committed. The server's actual COMMIT makes it durable; the library acknowledges it only for a confirmed COMMIT,
+ * and `$root->transactionOutcome()` reports `Committed` at that point (an unacknowledged end is `Unknown`, which is
+ * not proof of a rollback). A false or null payload is not a rollback command; throw to request a rollback, which
+ * is never guaranteed.
  *
  * Professional use: bind the receipt to each current root, read `$root->settlement()` after every return or throw
  * before classifying anything, and never run cleanup or DDL on a connection whose own receipt does not confirm an
