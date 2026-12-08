@@ -39,8 +39,10 @@ use Throwable;
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
  * in memory and without any driver call, that the PDO is exactly the owner's PDO, in both contexts. Outside a
- * root it then checks that no other participant holds, has retired or has claimed the connection and takes the
- * owner's exclusive lease on an eligible idle connection. Inside the authentic current callback of the same
+ * root it then checks that no other participant holds, has retired or has claimed the connection, takes the
+ * owner's exclusive lease in memory, and proves eligibility and an idle session under that lease before any
+ * transaction control. The mode (Basic or child) is selected at invocation, not when the attempt is issued;
+ * issuing it performs no I/O and takes no lease. Inside the authentic current callback of the same
  * owner's root it instead takes one sequential child lease under the root's lease, never the root lease itself.
  * Every driver interaction after that, including attribute reads, cursor release and diagnostics, first
  * confirms in memory that this exact lease, exclusive or child, is still current.

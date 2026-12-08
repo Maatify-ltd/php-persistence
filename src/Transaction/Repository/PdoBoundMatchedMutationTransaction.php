@@ -35,7 +35,8 @@ use Throwable;
  * never a chain or release, and no blind end after a lost reply or an unconfirmed step. An acknowledged end stays
  * acknowledged even when the idle confirmation or the handoff then fails; the payload returns only after the
  * verified settlement and the authentic handback. It passes the owner to the callback exactly once. Inside the
- * callback every attempt created from that same owner runs as a sequential child: its true is PendingHost, never
+ * callback every attempt of that same owner, whose mode is selected when it is invoked and not when it is
+ * issued, runs as a sequential child: its true is PendingHost, never
  * committed, and its own receipt and E1 view stay historical. An explicit Owned child is refused; so is any raw,
  * legacy or foreign claim, a nested root or a reentry. A raw active transaction is detected by the admission reads
  * and refused before any transaction control or write; a refusal decided in memory (nested root, reentry, a claimed,
@@ -283,10 +284,12 @@ final class PdoBoundMatchedMutationTransaction
     }
 
     /**
-     * The receipt of this root, only for the exact first Throwable this root recorded at its terminal handoff.
-     * Memory only and historical: a call before or during the run, a repeated or refused call's exception, a
-     * foreign, wrapped or translated Throwable, and a root without a first failure all give null. It is never
-     * authority and keeps answering after the lease ended, the connection was retired or it was collected.
+     * The same terminal receipt of this root, only for the exact first Throwable of its first completed
+     * invocation: including a known first-invocation admission refusal, or the exact translated or wrapped object
+     * that escaped its callback. Before or during that invocation, for a later repeat or reentry refusal, for a
+     * different or foreign object (including a later wrapper or translation of the first), or when no first failure
+     * exists, it returns null. Memory only, historical, never authority; it remains readable after the lease ended,
+     * the connection was retired or the root was collected.
      */
     public function failureOf(Throwable $failure): ?TransactionAttemptSettlementDTO
     {
