@@ -692,6 +692,7 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
             'guardedNonStrictIdentity' => 'static (PDO $pdo): Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner',
             'isStopped' => '(): bool',
             'newAttempt' => '(): Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt',
+            'newTransaction' => '(): Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationTransaction',
             'strictIdentity' => 'static (PDO $pdo): Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner',
         ], self::shape(Owner::class));
         self::assertSame([

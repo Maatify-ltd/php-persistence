@@ -52,6 +52,20 @@ final class MatchedMutationScriptedStatement extends PDOStatement
         return array_shift($this->rows) ?? false;
     }
 
+    /**
+     * @param mixed ...$args
+     *
+     * @return list<mixed>
+     */
+    public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
+    {
+        $this->failed = $this->pdo->fault("fetch:$this->name");
+        $rows = $this->rows;
+        $this->rows = [];
+
+        return $rows;
+    }
+
     public function rowCount(): int
     {
         ++$this->pdo->rowCountReads;
@@ -73,6 +87,9 @@ final class MatchedMutationScriptedStatement extends PDOStatement
     public function errorInfo(): array
     {
         ++$this->pdo->diagnosticReads;
+        if ($this->pdo->onDiagnostic !== null) {
+            ($this->pdo->onDiagnostic)();
+        }
         if ($this->pdo->errorInfoFault !== null) {
             throw $this->pdo->errorInfoFault;
         }
@@ -85,6 +102,8 @@ final class MatchedMutationScriptedStatement extends PDOStatement
 
     public function errorCode(): ?string
     {
+        // Additive ledger of every errorCode() call by statement name, before any configured answer or fault.
+        $this->pdo->errorCodeLog[] = $this->name;
         if ($this->name === 'read') {
             ++$this->pdo->readErrorCodeChecks;
         }

@@ -41,6 +41,8 @@ final class TransactionAttemptEvidence
     private bool $terminal = false;
     private bool $transactionMayExist = false;
     private bool $lost = false;
+    private bool $handoffLost = false;
+    private bool $thrownFacts = true;
 
     public function enter(Stage $stage): void
     {
@@ -103,6 +105,42 @@ final class TransactionAttemptEvidence
         }
     }
 
+    /**
+     * Read-only live view for a bound root: Unknown once START was dispatched and no end was acknowledged,
+     * otherwise the recorded state. Never mutates the evidence.
+     */
+    public function liveTransaction(): Transaction
+    {
+        return $this->transactionMayExist ? Transaction::Unknown : $this->transaction;
+    }
+
+    /** Whether a terminal state was recorded and it proves an idle, cleared connection with no Host action. */
+    public function isIdleCleared(): bool
+    {
+        return $this->terminal && $this->observation === Observation::IdleObserved && $this->action === HostAction::None;
+    }
+
+    /**
+     * The terminal authority handoff of a bound root was missing, stale or refused: acknowledged facts stay, the
+     * receipt no longer claims a cleared connection, and no failure stage or driver code is invented for it.
+     */
+    public function handoffLost(): void
+    {
+        $this->handoffLost = true;
+    }
+
+    /**
+     * Bound root: a Throwable that a step or cleanup call threw is never a source of driver codes, whatever its type
+     * or properties (a Host handler can raise a PDOException of its own). Only the fresh same-handle facts that the
+     * holder captured at the failing call (by return value, or, for an instrumented call, read from the emitting handle
+     * when that call threw), with the authority still current, or, for the root admission, the facts the internal
+     * admission record proved for that same exact failure, are used; otherwise they stay null.
+     */
+    public function boundaryFactsOnly(): void
+    {
+        $this->thrownFacts = false;
+    }
+
     public function isLost(): bool
     {
         return $this->lost;
@@ -112,22 +150,24 @@ final class TransactionAttemptEvidence
      * Records the first failure with the driver facts captured at the failed
      * call. A later failure never replaces it.
      *
-     * @param array{?string, ?int} $boundaryFacts Facts recorded at the holder call that reported failure by return value.
+     * @param array{?string, ?int} $boundaryFacts Boundary facts: those the holder recorded at the failing call (by return value, or, for a bound holder's instrumented call, verified same-handle facts when it threw, only while the authority was current) or, for the root admission, those the admission record proved for that exact failure.
+     * @param bool $thrownFacts False for a Throwable whose driver provenance is not proven (a bound root's Host callback
+     *     or admission probe): no code is then taken from it, only from the boundary facts.
      */
-    public function failed(Throwable $failure, array $boundaryFacts = [null, null]): void
+    public function failed(Throwable $failure, array $boundaryFacts = [null, null], bool $thrownFacts = true): void
     {
         if ($this->failureStage !== null) {
             return;
         }
         $this->failureStage = $this->stage;
-        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts);
+        [$this->failureSqlState, $this->failureDriverCode] = self::facts($failure, $boundaryFacts, $thrownFacts && $this->thrownFacts);
     }
 
     /**
      * Records the first cleanup command that failed, with its own driver
      * facts. A later cleanup failure never replaces it.
      *
-     * @param array{?string, ?int} $boundaryFacts
+     * @param array{?string, ?int} $boundaryFacts Facts the holder recorded at the failing cleanup call (by return value, or best-effort verified same-handle facts of a thrown instrumented call for a bound holder).
      */
     public function cleanupFailed(Stage $stage, Throwable $failure, array $boundaryFacts = [null, null]): void
     {
@@ -135,7 +175,7 @@ final class TransactionAttemptEvidence
             return;
         }
         $this->cleanupStage = $stage;
-        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $boundaryFacts);
+        [$this->cleanupSqlState, $this->cleanupDriverCode] = self::facts($failure, $boundaryFacts, $this->thrownFacts);
     }
 
     /** Owed cleanup could not be attempted or authorized. No stage or facts are invented. */
@@ -183,6 +223,12 @@ final class TransactionAttemptEvidence
             }
         }
 
+        if ($this->handoffLost) {
+            // Acknowledged ends and undos stay; only the claim of a cleared connection is withdrawn.
+            $this->observation = $this->observation === Observation::NotObserved ? Observation::NotObserved : Observation::Unconfirmed;
+            $this->action = HostAction::StopAndReconcileConnection;
+        }
+
         return new TransactionAttemptSettlementDTO(
             $this->ownership,
             $this->operation,
@@ -200,16 +246,27 @@ final class TransactionAttemptEvidence
     }
 
     /**
-     * Accepts only a well-formed SQLSTATE and a positive driver code. A thrown
-     * driver error carries its own errorInfo; any other Throwable uses only
-     * the facts recorded at a holder call that reported failure.
+     * Accepts only a well-formed SQLSTATE and a positive driver code. For a
+     * non-bound attempt a thrown PDOException carries its own errorInfo; any
+     * other Throwable uses only the facts recorded at a holder call. A bound
+     * root never takes a code from a thrown object ($thrownFacts false): it
+     * uses only the boundary facts its holder verified at the failing call.
      *
-     * @param array{?string, ?int} $boundaryFacts
+     * @param array{?string, ?int} $boundaryFacts Boundary facts of the failing call (holder facts, or the admission record's facts for the root admission).
      * @return array{?string, ?int}
      */
-    private static function facts(Throwable $failure, array $boundaryFacts): array
+    private static function facts(Throwable $failure, array $boundaryFacts, bool $thrownFacts = true): array
     {
-        $info = $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
+        $info = $boundaryFacts;
+        if ($thrownFacts && $failure instanceof PDOException) {
+            try {
+                $thrown = $failure->errorInfo;
+                $info = is_array($thrown) ? $thrown : $boundaryFacts;
+            } catch (Throwable) {
+                // An extensible Host class may throw from the diagnostic accessor: it never replaces the first Throwable.
+                $info = $boundaryFacts;
+            }
+        }
         $state = $info[0] ?? null;
         $code = $info[1] ?? null;
 

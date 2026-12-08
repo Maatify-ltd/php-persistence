@@ -26,5 +26,5 @@ A caller that catches the first `Throwable` of a bound attempt cannot tell from 
 ## Consequences
 
 - **Public Contract Evolution:** `NON_BREAKING` target. The additions (one method, one DTO, two enums) are absent from `1.1.0`; no published signature, receipt, enum, DTO, exception or serialized form changes and no JSON shape is added. The classification rests on the pull request evidence, the unchanged historical tests and CI, then Fresh Full Lead Review and Owner acceptance.
-- No release, tag, version, DEP entry, standards or CI change. S1-U3 and S1-U4 stay design only.
+- No release, tag, version, DEP entry, standards or CI change. S1-U3 was implemented afterwards by [DEC-053](./DEC-053-bound-matched-root-child-transaction.md), which keeps this evidence unchanged on children; S1-U4 stays design only.
 - The recorder holds the Throwable weakly and compares identity at read time; the attempt keeps its own first Throwable as in DEC-051.

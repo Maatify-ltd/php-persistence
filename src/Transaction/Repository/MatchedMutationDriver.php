@@ -24,6 +24,7 @@ use Throwable;
  */
 final class MatchedMutationDriver
 {
+    private readonly MatchedMutationConnectionHandle $pdoHandle;
     private bool $cursorReleased = true;
     private bool $transportUsable = true;
     private ?Throwable $diagnosedFailure = null;
@@ -42,7 +43,9 @@ final class MatchedMutationDriver
         private readonly PDO $pdo,
         private readonly ?Closure $gate = null,
         private readonly ?MatchedMutationFailureRecorder $recorder = null,
-    ) {}
+    ) {
+        $this->pdoHandle = new MatchedMutationConnectionHandle($pdo);
+    }
 
     /** Memory-only: no driver call, no SQL, no probe. */
     private function gate(Stage $stage): void
@@ -108,7 +111,22 @@ final class MatchedMutationDriver
      */
     public static function eligibleForIdentity(#[SensitiveParameter] PDO $pdo, ?Closure $gate = null, ?MatchedMutationFailureRecorder $recorder = null): bool
     {
-        $read = static function (int $attribute) use ($pdo, $gate, $recorder): mixed {
+        return self::eligibleThrough(
+            $pdo::class === PDO::class || $pdo::class === \Pdo\Mysql::class,
+            self::attributeReader($pdo, $gate, $recorder),
+        );
+    }
+
+    /**
+     * The gated attribute read of {@see eligibleForIdentity()} as a closure, so a caller can run the predicate
+     * without the raw PDO appearing as an argument of any library frame.
+     *
+     * @param (Closure(): bool)|null $gate
+     * @return Closure(int): mixed
+     */
+    public static function attributeReader(#[SensitiveParameter] PDO $pdo, ?Closure $gate = null, ?MatchedMutationFailureRecorder $recorder = null): Closure
+    {
+        return static function (int $attribute) use ($pdo, $gate, $recorder): mixed {
             if ($gate !== null && ! $gate()) {
                 $refusal = new MatchedMutationExecutionException('The matched mutation authority is no longer current.', Stage::Admission);
                 $recorder?->record($refusal, Source::LibraryDetected, Site::AuthorityGate);
@@ -124,8 +142,15 @@ final class MatchedMutationDriver
                 throw $failure;
             }
         };
+    }
 
-        return ($pdo::class === PDO::class || $pdo::class === \Pdo\Mysql::class)
+    /**
+     * @param bool $exactClass Whether the connection is exactly PDO or Pdo\Mysql; decided without any driver call.
+     * @param Closure(int): mixed $read
+     */
+    public static function eligibleThrough(bool $exactClass, Closure $read): bool
+    {
+        return $exactClass
             && $read(PDO::ATTR_DRIVER_NAME) === 'mysql'
             && ! $read(PDO::ATTR_PERSISTENT)
             && $read(PDO::ATTR_STATEMENT_CLASS) === [PDOStatement::class];
@@ -208,8 +233,8 @@ final class MatchedMutationDriver
     public function control(string $sql, Stage $stage): void
     {
         $this->gate($stage);
-        if ($this->driverCall($this->pdo, fn(): int|false => $this->pdo->exec($sql), Site::TransactionControl) === false) {
-            throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation transaction command was not acknowledged.', Site::TransactionControl);
+        if ($this->driverCall($this->pdoHandle, fn(): int|false => $this->pdo->exec($sql), Site::TransactionControl) === false) {
+            throw $this->unacknowledged($this->pdoHandle, $stage, 'The matched mutation transaction command was not acknowledged.', Site::TransactionControl);
         }
     }
 
@@ -325,7 +350,7 @@ final class MatchedMutationDriver
     }
 
     /** Count only; no details, classification, coercion or invented driver evidence. */
-    private function requireZeroDiagnostics(#[SensitiveParameter] PDOStatement $statement): void
+    private function requireZeroDiagnostics(#[SensitiveParameter] MatchedMutationStatementHandle $statement): void
     {
         $zero = $this->withinCursor($statement, Stage::Update, Site::DiagnosticCursorRelease, function () use ($statement): bool {
             $this->execute($statement, Stage::Update, Site::DiagnosticExecute);
@@ -370,10 +395,12 @@ final class MatchedMutationDriver
     private function queryOne(string $sql, Stage $stage): array
     {
         $this->gate($stage);
-        $statement = $this->driverCall($this->pdo, fn(): PDOStatement|false => $this->pdo->query($sql), Site::SessionProbeQuery);
+        $statement = $this->driverCall($this->pdoHandle, fn(): PDOStatement|false => $this->pdo->query($sql), Site::SessionProbeQuery);
         if ($statement === false) {
-            throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation session probe was not acknowledged.', Site::SessionProbeQuery);
+            throw $this->unacknowledged($this->pdoHandle, $stage, 'The matched mutation session probe was not acknowledged.', Site::SessionProbeQuery);
         }
+
+        $statement = new MatchedMutationStatementHandle($statement);
 
         return $this->withinCursor($statement, $stage, Site::SessionProbeCursorRelease, function () use ($statement, $stage): array {
             $row = $this->fetch($statement, $stage, Site::SessionProbeFetch, Site::SessionProbeErrorCode);
@@ -385,20 +412,20 @@ final class MatchedMutationDriver
         });
     }
 
-    private function prepare(string $sql, Stage $stage, Site $site): PDOStatement
+    private function prepare(string $sql, Stage $stage, Site $site): MatchedMutationStatementHandle
     {
         $this->gate($stage);
-        $statement = $this->driverCall($this->pdo, fn(): PDOStatement|false => $this->pdo->prepare($sql), $site);
+        $statement = $this->driverCall($this->pdoHandle, fn(): PDOStatement|false => $this->pdo->prepare($sql), $site);
         if ($statement === false) {
-            throw $this->unacknowledged($this->pdo, $stage, 'The matched mutation statement could not be prepared.', $site);
+            throw $this->unacknowledged($this->pdoHandle, $stage, 'The matched mutation statement could not be prepared.', $site);
         }
 
-        return $statement;
+        return new MatchedMutationStatementHandle($statement);
     }
 
     private function bind(
         #[SensitiveParameter]
-        PDOStatement $statement,
+        MatchedMutationStatementHandle $statement,
         string $parameter,
         #[SensitiveParameter]
         int|string|bool|null $value,
@@ -418,7 +445,7 @@ final class MatchedMutationDriver
         }
     }
 
-    private function execute(#[SensitiveParameter] PDOStatement $statement, Stage $stage, Site $site, bool $gated = true): void
+    private function execute(#[SensitiveParameter] MatchedMutationStatementHandle $statement, Stage $stage, Site $site, bool $gated = true): void
     {
         if ($gated) {
             $this->gate($stage);
@@ -429,10 +456,10 @@ final class MatchedMutationDriver
     }
 
     /** @return list<mixed>|false */
-    private function fetch(#[SensitiveParameter] PDOStatement $statement, Stage $stage, Site $fetchSite, Site $errorCodeSite): array|false
+    private function fetch(#[SensitiveParameter] MatchedMutationStatementHandle $statement, Stage $stage, Site $fetchSite, Site $errorCodeSite): array|false
     {
         $this->gate($stage);
-        $row = $this->driverCall($statement, static fn(): mixed => $statement->fetch(PDO::FETCH_NUM), $fetchSite);
+        $row = $this->driverCall($statement, static fn(): mixed => $statement->fetchNum(), $fetchSite);
         if ($row === false) {
             $this->gate($stage);
             $code = $this->external($errorCodeSite, static fn(): ?string => $statement->errorCode());
@@ -466,7 +493,7 @@ final class MatchedMutationDriver
      */
     private function withinCursor(
         #[SensitiveParameter]
-        PDOStatement $statement,
+        MatchedMutationStatementHandle $statement,
         Stage $stage,
         Site $cursorSite,
         #[SensitiveParameter]
@@ -530,7 +557,7 @@ final class MatchedMutationDriver
      */
     private function driverCall(
         #[SensitiveParameter]
-        PDO|PDOStatement $handle,
+        MatchedMutationHandle $handle,
         #[SensitiveParameter]
         Closure $call,
         Site $site,
@@ -603,7 +630,7 @@ final class MatchedMutationDriver
      */
     private function unacknowledged(
         #[SensitiveParameter]
-        PDO|PDOStatement $handle,
+        MatchedMutationHandle $handle,
         Stage $stage,
         string $message,
         Site $site,
@@ -648,7 +675,7 @@ final class MatchedMutationDriver
     }
 
     /** @return array{?string, ?int} */
-    private function readEvidence(#[SensitiveParameter] PDO|PDOStatement $handle): array
+    private function readEvidence(#[SensitiveParameter] MatchedMutationHandle $handle): array
     {
         try {
             if (! $this->gateOpen()) {

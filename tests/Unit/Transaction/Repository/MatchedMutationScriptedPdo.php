@@ -57,6 +57,9 @@ final class MatchedMutationScriptedPdo extends PDO
     /** Times the locking read's statement was asked for its error code after an unsuccessful fetch. */
     public int $readErrorCodeChecks = 0;
 
+    /** @var list<string> Every statement errorCode() call by statement name, including configured answers and faults. Additive test seam. */
+    public array $errorCodeLog = [];
+
     /** Attribute reads on this connection. */
     public int $attributeReads = 0;
 
@@ -104,8 +107,14 @@ final class MatchedMutationScriptedPdo extends PDO
     /** Throws from every errorInfo() read when set. Additive test seam. */
     public ?Throwable $errorInfoFault = null;
 
+    /** @var (\Closure(): void)|null Runs inside every diagnostic read, after it started and before it answers. */
+    public ?\Closure $onDiagnostic = null;
+
     /** @var array<string, string|null> Statement errorCode() answers by statement name. Additive test seam. */
     public array $errorCodeValues = [];
+
+    /** @var array<string, list<list<mixed>>> Rows a table-free probe returns, by probe name. Additive test seam. */
+    public array $queryRows = [];
 
     /** Throws from rowCount() when set. Additive test seam. */
     public ?Throwable $rowCountFault = null;
@@ -208,6 +217,7 @@ final class MatchedMutationScriptedPdo extends PDO
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
         $name = match (true) {
+            $query === 'SELECT CONNECTION_ID()' => 'id',
             str_starts_with($query, 'SELECT CONNECTION_ID(),') => 'probe',
             $query === 'SELECT @@SESSION.sql_mode IS NOT NULL, LENGTH(@@SESSION.sql_mode)' => 'empty-mode',
             str_starts_with($query, 'SELECT @@SESSION.transaction_isolation'),
@@ -221,10 +231,11 @@ final class MatchedMutationScriptedPdo extends PDO
         $values = $this->sessionValues["$name:" . $this->occurrences["query:$name"]] ?? match ($name) {
             'probe' => [14, $this->autocommit, $this->version, $this->sqlMode, 1, 1],
             'isolation' => [$this->isolation, $this->readOnly],
+            'id' => [14],
             'empty-mode' => [1, 0],
         };
 
-        return new MatchedMutationScriptedStatement($this, $name, [$values]);
+        return new MatchedMutationScriptedStatement($this, $name, $this->queryRows[$name] ?? [$values]);
     }
 
     /** @param array<int, mixed> $options */
@@ -257,6 +268,9 @@ final class MatchedMutationScriptedPdo extends PDO
     public function errorInfo(): array
     {
         ++$this->diagnosticReads;
+        if ($this->onDiagnostic !== null) {
+            ($this->onDiagnostic)();
+        }
         if ($this->errorInfoFault !== null) {
             throw $this->errorInfoFault;
         }

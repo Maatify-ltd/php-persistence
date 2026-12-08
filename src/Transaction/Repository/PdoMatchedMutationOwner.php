@@ -92,6 +92,24 @@ final class PdoMatchedMutationOwner
     }
 
     /**
+     * Creates a fresh one-shot root transaction bound to this owner and its PDO, for several bound matched
+     * mutations that must commit or roll back together. Creating it performs no I/O and takes no lease, and it
+     * creates no public authority: see {@see PdoBoundMatchedMutationTransaction}.
+     *
+     * @throws TransactionLifecycleException When this object was not created by one of the factories.
+     */
+    public function newTransaction(): PdoBoundMatchedMutationTransaction
+    {
+        $issue = Closure::bind(
+            static fn(MatchedMutationOwnerRegistration $registration, PdoMatchedMutationOwner $owner): PdoBoundMatchedMutationTransaction => new PdoBoundMatchedMutationTransaction($registration, $owner),
+            null,
+            PdoBoundMatchedMutationTransaction::class,
+        );
+
+        return $issue($this->issued(), $this);
+    }
+
+    /**
      * Read-only observation, never proof that the connection is usable or clear: true when this owner retired
      * its connection, when an operation of this owner lost its authority without an authentic handoff, when a
      * sticky stop is recorded for this connection object (whichever registration recorded it), or when the

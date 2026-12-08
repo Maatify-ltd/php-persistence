@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Basic bound matched identity mutation: configure one owner per connection and one plan, then create a fresh
  * attempt per operation. Unreleased: available from this candidate only, not from tagged 1.1.0.
  * The Host owns this disposable example connection, its SQL mode, its serialized use and its disposal; the library
- * never changes a setting. Owned only: a connection with an active transaction is refused, not joined.
+ * never changes a setting. Basic, outside a root: Owned only; a connection with an active transaction is refused, not joined.
  * Read the receipt before any later SQL. A failed or retired attempt grants no permission for outer cleanup or retry.
  * After a failure, `$owner->failureOf($attempt, $first)` returns evidence about that exact first Throwable: where it
  * occurred and, for the intended UPDATE, whether a duplicate key was verified. It is evidence, never authority: this
