@@ -16,4 +16,8 @@ final class PendingChildHolder
     public ?PdoBoundMatchedMutationAttempt $child = null;
 
     public ?bool $inside = null;
+
+    public ?bool $earlierReturned = null;
+
+    public ?PdoBoundMatchedMutationAttempt $earlier = null;
 }
