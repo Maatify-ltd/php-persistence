@@ -41,6 +41,8 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
     private string $table;
     /** @var list<PDO> */
     private array $owned = [];
+    /** @var list<string> Server sessions of the fixture's connections that are not yet proven ended. */
+    private array $sessions = [];
     private string|false|null $previousIgnoreArgs = null;
 
     protected function setUp(): void
@@ -60,9 +62,11 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
             array_pop($this->owned);
         }
         try {
-            $this->observer->exec('DROP TABLE `' . $this->table . '`');
-        } catch (Throwable) {
-            fwrite(STDERR, "Fixture {$this->table} left for the disposable cleanup.\n");
+            // Dropped only once every fixture session is proven ended; otherwise left to the disposable database.
+            $outcome = RootFixtureCleanup::dropWhenEnded($this->observer, $this->table, $this->sessions);
+            if ($outcome !== RootFixtureCleanup::DROPPED) {
+                fwrite(STDERR, "Fixture {$this->table} {$outcome}; it is left for the disposable cleanup.\n");
+            }
         } finally {
             parent::tearDown();
         }
@@ -75,6 +79,7 @@ final class PdoBoundMatchedMutationTransactionIntegrationTest extends Integratio
         $pdo = new $class($dsn, self::setting('USER'), self::setting('PASSWORD'), [PDO::ATTR_ERRMODE => $mode, PDO::ATTR_EMULATE_PREPARES => $emulated, Mysql::ATTR_MULTI_STATEMENTS => false]);
         $pdo->exec($strict ? "SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'" : "SET SESSION sql_mode = ''");
         $this->owned[] = $pdo;
+        $this->sessions[] = $this->scalar($pdo, 'SELECT CONNECTION_ID()'); // Read under the Host's own authority, before any root exists.
 
         return $pdo;
     }

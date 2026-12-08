@@ -65,11 +65,32 @@ rootAssert($methods === ['failureOf', 'run', 'settlement', 'transactionOutcome']
 rootAssert((string) (new ReflectionMethod(Owner::class, 'newTransaction'))->getReturnType() === Root::class, 'Unexpected installed newTransaction return type');
 rootAssert((string) (new ReflectionMethod(Root::class, 'failureOf'))->getReturnType() === '?' . TransactionAttemptSettlementDTO::class, 'Unexpected installed failureOf return type');
 
+/** Whether the observer positively reads that the server ended the session. A failed or missing read is no proof. */
+function rootSessionEnded(PDO $observer, string $session): bool
+{
+    for ($attempt = 0; $attempt < 30; ++$attempt) {
+        gc_collect_cycles();
+        try {
+            $count = rootValue($observer, 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . (int) $session);
+        } catch (Throwable) {
+            return false;
+        }
+        if ($count === '0') {
+            return true;
+        }
+        usleep(100_000);
+    }
+
+    return false;
+}
+
 $pdo = rootConnection();
 $observer = rootConnection();
+$session = rootValue($pdo, 'SELECT CONNECTION_ID()'); // Read under the Host's own authority, before any root exists.
 $table = 'consumer_root_' . bin2hex(random_bytes(5));
 $schema = rootEnvironment('DATABASE');
 $observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL) ENGINE=InnoDB");
+$completed = false;
 
 try {
     $observer->exec("INSERT INTO $table VALUES (1,7),(2,7)");
@@ -135,8 +156,28 @@ try {
         rootAssert($pdo->inTransaction(), 'The Host transaction is untouched');
     }
     $pdo->rollBack();
-    rootAssert(rootValue($observer, "SELECT v FROM $table WHERE id = 1") === '8', 'No refused call wrote');
-    echo "Consumer bound root API verified.\n";
+    rootAssert(!$pdo->inTransaction() && rootValue($observer, "SELECT v FROM $table WHERE id = 1") === '8', 'No refused call wrote and the deliberate raw transaction is closed');
+    $completed = true;
 } finally {
-    $observer->exec("DROP TABLE IF EXISTS $table");
+    // The fixture is dropped only on a verified completed run and only once the Host connection's session is proven
+    // ended. Anything else leaves the table to the disposable database and never replaces the original failure.
+    $dropped = false;
+    $reason = $completed ? 'the Host session is not proven ended' : 'the run did not complete';
+    try {
+        unset($root, $failing, $owner, $children, $plan);
+        $pdo = null;
+        if ($completed && rootSessionEnded($observer, $session)) {
+            $observer->exec("DROP TABLE $table");
+            $dropped = true;
+        }
+    } catch (Throwable) {
+        $reason = 'the cleanup failed';
+    }
+    if (!$dropped) {
+        fwrite(STDERR, "Fixture $table left in place ($reason); it is left for the disposable cleanup.\n");
+    }
 }
+if (!$dropped) {
+    exit(1);
+}
+echo "Consumer bound root API verified.\n";
