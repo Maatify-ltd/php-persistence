@@ -139,7 +139,8 @@ final class PdoBoundMatchedMutationAttempt
 
     /**
      * The same one-shot matched window as {@see self::runByIdentity()}, for a plan with exactly one integer identity
-     * column, which also accepts a canonical integer outside the plan's declared range and settles it as an absence.
+     * column, which also accepts a canonical integer outside the plan's declared range, sends its read and reports an
+     * actually empty read as an absence.
      *
      * The plan's declared range is the Host-reviewed physical domain of the column and is not widened: an integer
      * inside it runs exactly the target, SQL, binding and proof of {@see self::runByIdentity()}. An integer outside it,
@@ -148,12 +149,13 @@ final class PdoBoundMatchedMutationAttempt
      * typed binding. False is returned only after that read is actually empty with confirmed end of results, cursor
      * release, continuity, acknowledged settlement (NoMatch) and authentic handoff, as for an in-range absence, with no
      * UPDATE; a failure on the way, a failed recovery included, stays that failure and is never turned into false. A
-     * row that read returns, even one carrying the exact requested value, is an observed contradiction of the declared
-     * domain: it is refused before any UPDATE with {@see MatchedMutationExecutionException} at the Read stage, detected
-     * by the library at the target read validation, and settled by the existing recovery. The library neither
-     * introspects nor certifies the schema (a wider column can still match an in-range value) and never decides the
-     * absence without that read. The caller makes one call for every value and never chooses the out-of-range path:
-     * it is computed from the plan.
+     * row that read returns, even one carrying the exact requested value, is an observed contradiction of the
+     * declared-domain and exact-lookup premise (not a proof of unequal values or of a schema cause): it is refused
+     * before any UPDATE with {@see MatchedMutationExecutionException} at the Read stage, detected by the library at the
+     * target read validation, after which the existing recovery and settlement rules apply, with no guaranteed rollback
+     * or clearance. The library neither introspects nor certifies the schema (a wider column can still match an
+     * in-range value) and never decides the absence without that read. The caller makes one call for every value and
+     * never chooses the out-of-range path: it is computed from the plan.
      *
      * Ownership, the Basic, scope, root-child and subordinate-scope behavior, the strict or guarded non-strict
      * profile, the receipt, the evidence and the terminal handoff are exactly those of {@see self::runByIdentity()}.

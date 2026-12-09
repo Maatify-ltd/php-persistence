@@ -544,15 +544,19 @@ final class PdoBoundMatchedIntegerLookupTest extends TestCase
     /**
      * Through the new entry, a fresh invocation that is refused (by its ownership, by its value or by its plan) is still
      * the latest operation of the current frame and invalidates an earlier cleanup candidate, while issuance alone and a
-     * refused repeat of an already consumed lookup do not.
+     * refused repeat of an already consumed attempt do not, in either mixed direction of the two public entries (an
+     * attempt consumed by runByIdentity() repeated through runByIntegerLookup(), and the reverse).
      */
     public function testAFreshRefusedLookupInvalidatesTheFramesEarlierCandidateButARepeatDoesNot(): void
     {
-        foreach (['control', 'refused ownership', 'refused value', 'refused plan', 'issuance only', 'repeat of a consumed lookup'] as $case) {
+        $repeats = ['lookup repeat of an identity-consumed attempt', 'identity repeat of a lookup-consumed attempt'];
+        foreach (['control', 'refused ownership', 'refused value', 'refused plan', 'issuance only', ...$repeats] as $case) {
             $pdo = self::scripted();
             [$owner, $registration, $frame] = self::basicFrame($pdo);
             $consumed = $owner->newAttempt();
-            self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::failure(static fn() => $consumed->runByIntegerLookup($pdo, self::lowPlan(), '4294967296', ['v' => 1], Ownership::JoinHost)));
+            self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::failure(static fn() => $case === $repeats[0]
+                ? $consumed->runByIdentity($pdo, self::lowPlan(), 1, ['v' => 1], Ownership::JoinHost)
+                : $consumed->runByIntegerLookup($pdo, self::lowPlan(), '4294967296', ['v' => 1], Ownership::JoinHost)));
             $first = new LogicException('first');
             $operation = Claim::acquireChildLease($pdo, $registration);
             Claim::releaseChildLease($pdo, $operation);
@@ -563,7 +567,8 @@ final class PdoBoundMatchedIntegerLookupTest extends TestCase
                 'refused ownership' => self::failure(static fn() => $owner->newAttempt()->runByIntegerLookup($pdo, self::lowPlan(), '4294967296', ['v' => 1], Ownership::JoinHost)),
                 'refused value' => self::failure(static fn() => (new ReflectionMethod(Bound::class, 'runByIntegerLookup'))->invoke($owner->newAttempt(), $pdo, self::lowPlan(), '04294967296', ['v' => 1])),
                 'refused plan' => self::failure(static fn() => $owner->newAttempt()->runByIntegerLookup($pdo, new Plan('fixture', 'ledger', ['code' => Domain::text()], ['v']), '4294967296', ['v' => 1])),
-                'repeat of a consumed lookup' => self::failure(static fn() => $consumed->runByIntegerLookup($pdo, self::lowPlan(), '4294967296', ['v' => 1])),
+                $repeats[0] => self::failure(static fn() => $consumed->runByIntegerLookup($pdo, self::lowPlan(), '4294967296', ['v' => 1])),
+                $repeats[1] => self::failure(static fn() => $consumed->runByIdentity($pdo, self::lowPlan(), 1, ['v' => 1])),
                 default => null,
             };
             if ($case === 'issuance only') {
@@ -572,8 +577,8 @@ final class PdoBoundMatchedIntegerLookupTest extends TestCase
             $fresh = in_array($case, ['refused ownership', 'refused value', 'refused plan'], true);
             if ($fresh) {
                 self::assertInstanceOf(InvalidTransactionConfigurationException::class, $refusal, $case);
-            } elseif ($case === 'repeat of a consumed lookup') {
-                self::assertInstanceOf(TransactionLifecycleException::class, $refusal);
+            } elseif (in_array($case, $repeats, true)) {
+                self::assertInstanceOf(TransactionLifecycleException::class, $refusal, $case);
             }
 
             $cleanups = new CompositeCallCounter();
