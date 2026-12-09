@@ -556,8 +556,8 @@ final class PdoMatchedMutationOwner
      */
     private static function stopFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, ?Throwable $cause): void
     {
-        // A late continuation of an ended frame records its new cause only as the registry's weak stop cause: it is not
-        // kept as the stopFirst of the ended frame or of an ended parent.
+        // Ended frames do not acquire a new stopFirst. The registry holds its first still-live stop cause weakly. A
+        // parent frame that has not ended can retain a first cause when its own stopFirst is empty.
         if (! $frame->hasEnded()) {
             $frame->stopFirst ??= TransactionConnectionClaim::stopCause($pdo) ?? $cause;
         }
