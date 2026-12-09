@@ -490,8 +490,7 @@ final class PdoMatchedMutationOwner
             // payload it will not return. While a Throwable escapes (or an abandoned Fiber unwinds) nothing of that
             // release can escape in front of it.
             if (! $returning) {
-                $frame->release(true, false);
-                MatchedMutationResourceFrame::discard($payload);
+                $frame->endWithheld($payload);
             }
         }
         if ($failure !== null) {
@@ -507,8 +506,7 @@ final class PdoMatchedMutationOwner
             $returning = $released === null;
         } finally {
             if (! $returning) {
-                $frame->release(true, false);
-                MatchedMutationResourceFrame::discard($payload);
+                $frame->endWithheld($payload);
             }
         }
         if ($released !== null) {

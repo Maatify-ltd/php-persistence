@@ -12,16 +12,18 @@ use Throwable;
  * sequential operation lease, kept separate from transaction ownership: a Basic scope's operations are Owned, a root's
  * (and its subordinate scope's) operations join the root transaction.
  *
- * It is held strongly only by the call frame of the scope or root that created it, and referred to weakly by the
- * single claim record of {@see TransactionConnectionClaim} while its work phase runs. It holds no PDO, owner,
- * registration or attempt, so no strong path from the weak registry reaches the connection or an owner. The exact
- * Throwables it keeps live only as long as that call frame.
+ * It is held strongly by the call frame of the scope or root that created it and by any continuation of that scope
+ * still suspended in an unfinished Fiber (a cleanup or hostWork that captured it), and referred to weakly by the single
+ * claim record of {@see TransactionConnectionClaim} while its work phase runs. It holds no PDO, owner, registration or
+ * attempt, so no strong path from the weak registry reaches the connection or an owner. Once it has ended it retains
+ * nothing new; what it still held is let go of by its final release, which may itself still be running.
  *
  * Letting go of a retained Throwable can run Host code (its destruction, or that of an object it owns), and that code
  * may throw or reenter the owner. No authority transition therefore drops one: {@see self::invalidateCandidate()} only
  * moves an invalidated candidate aside, and {@see self::release()} lets go of them at a point where the transition is
- * complete, under the caller's exception precedence: when a fresh operation starts (inside its own protected
- * invocation) and when the frame ends (after its handback or fence).
+ * complete, under the caller's exception precedence: when a fresh operation finds its frame idle (inside its own
+ * protected invocation) and when the frame ends (after its handback or fence). Each reference is let go of from the
+ * pending finally of the one before, so a Fiber abandoned inside one destruction still lets go of the rest.
  *
  * @internal
  */
@@ -176,35 +178,71 @@ final class MatchedMutationResourceFrame
     public function release(bool $all, bool $keepFirst): ?Throwable
     {
         if ($all) {
+            // Ended: nothing new is retained from here on; the drain below may still be running.
             $this->ended = true;
         }
-        while (true) {
-            try {
-                if ($this->invalidated !== []) {
-                    array_pop($this->invalidated);
-                } elseif (! $keepFirst && $this->kept !== null) {
-                    $this->kept = null;
-                } elseif ($all && $this->candidate !== null) {
-                    $this->candidate = null;
-                } elseif ($all && $this->secondary !== null) {
-                    $this->secondary = null;
-                } elseif ($all && $this->stopFirst !== null) {
-                    $this->stopFirst = null;
-                } else {
-                    $kept = $keepFirst ? $this->kept : null;
-                    $this->kept = null;
+        $this->drain($all, $keepFirst);
+        if (! $keepFirst) {
+            return null;
+        }
+        $kept = $this->kept;
+        $this->kept = null;
 
-                    return $kept;
-                }
-            } catch (Throwable $thrown) {
-                if ($keepFirst && $this->kept === null) {
-                    $this->kept = $thrown;
-                } else {
-                    // Let go of it the same controlled way on the next pass.
-                    $this->invalidated[] = $thrown;
-                }
-                unset($thrown);
+        return $kept;
+    }
+
+    /**
+     * Lets go of one held reference, then of the rest from a finally block: when Host code run by a destruction
+     * suspends a Fiber that is then abandoned, the unwinding still runs that pending finally, so every later reference
+     * is let go of the same controlled way (a suspension during that unwinding cannot happen again).
+     */
+    private function drain(bool $all, bool $keepFirst): void
+    {
+        $more = false;
+        try {
+            $more = $this->invalidated !== [] || (! $keepFirst && $this->kept !== null)
+                || ($all && ($this->candidate !== null || $this->secondary !== null || $this->stopFirst !== null));
+            if (! $more) {
+                return;
             }
+            if ($this->invalidated !== []) {
+                array_pop($this->invalidated);
+            } elseif (! $keepFirst && $this->kept !== null) {
+                $this->kept = null;
+            } elseif ($this->candidate !== null) {
+                $this->candidate = null;
+            } elseif ($this->secondary !== null) {
+                $this->secondary = null;
+            } else {
+                $this->stopFirst = null;
+            }
+        } catch (Throwable $thrown) {
+            if ($keepFirst && $this->kept === null) {
+                $this->kept = $thrown;
+            } else {
+                // Let go of it the same controlled way on a later pass.
+                $this->invalidated[] = $thrown;
+            }
+            unset($thrown);
+        } finally {
+            if ($more) {
+                $this->drain($all, $keepFirst);
+            }
+        }
+    }
+
+    /**
+     * The controlled end of a frame that returns nothing (a failure, a fence, an escaping release Throwable or an
+     * abandoned Fiber): lets go of everything it still retains, then of the withheld payload. The payload step is the
+     * pending finally of the release, so a Fiber abandoned inside the release still lets go of the payload during its
+     * unwinding; called from a finally block that is already running, it keeps every step reachable.
+     */
+    public function endWithheld(mixed &$payload): void
+    {
+        try {
+            $this->release(true, false);
+        } finally {
+            self::discard($payload);
         }
     }
 }

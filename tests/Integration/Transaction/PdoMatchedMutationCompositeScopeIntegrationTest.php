@@ -774,9 +774,10 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
 
     /**
      * Lead R9 F143-08 (3), native root (the retained reference is SEEDED into the actual root frame): after a confirmed
-     * COMMIT and handback, the root lets go of what its frame retained only then. During that release the receipt and
-     * failureOf() stay withheld while transactionOutcome() is live and Committed; afterwards there is one receipt, and a
-     * release that threw first is the exact escaping Throwable that failureOf() maps to it. The commit stands.
+     * COMMIT and handback, the root lets go of what its frame retained only then. During that release settlement() and
+     * failureOf($known), read directly, stay null while transactionOutcome() is live and Committed; afterwards there is
+     * one receipt, and when the release threw the known Throwable first, it is the exact escaping Throwable that
+     * failureOf() maps to that receipt. The commit stands.
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('rootReleases')]
     public function testARootReleasesItsFrameOnlyAfterItsCommitAndPublishesOneReceiptForTheExactFirst(bool $throws): void
@@ -789,16 +790,18 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         $log = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
         $escaped = null;
         $payload = null;
+        $known = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('release failed');
         try {
-            $payload = $root->run(function (Owner $context) use ($pdo, $registration, $root, $log, $throws): string {
+            $payload = $root->run(function (Owner $context) use ($pdo, $registration, $root, $log, $throws, $known): string {
                 self::assertTrue($context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 41]));
                 $frame = \Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim::currentFrame($pdo, $registration);
                 self::assertNotNull($frame);
-                $frame->candidate = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('held', $log, static function () use ($root, $log, $throws): void {
+                $frame->candidate = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('held', $log, static function () use ($root, $log, $throws, $known): void {
                     $log->events[] = 'during: settlement ' . ($root->settlement() === null ? 'withheld' : 'visible')
+                        . ', failureOf ' . ($root->failureOf($known) === null ? 'withheld' : 'visible')
                         . ', outcome ' . ($root->transactionOutcome()->name ?? 'none');
                     if ($throws) {
-                        throw new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('release failed');
+                        throw $known;
                     }
                 });
 
@@ -808,16 +811,16 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
             $escaped = $caught;
         }
 
-        self::assertSame(['destroyed:held', 'during: settlement withheld, outcome Committed'], $log->events);
+        self::assertSame(['destroyed:held', 'during: settlement withheld, failureOf withheld, outcome Committed'], $log->events);
         $settlement = $root->settlement();
         self::assertNotNull($settlement, 'One receipt after the call.');
         self::assertSame(\Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum::Committed, $settlement->transactionOutcome);
         self::assertSame(\Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum::Committed, $root->transactionOutcome());
         self::assertSame('41', $this->stored('v', 1), 'The commit stands.');
         if ($throws) {
-            self::assertInstanceOf(\Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst::class, $escaped, 'The release failure escapes itself.');
+            self::assertSame($known, $escaped, 'The release failure escapes itself.');
             self::assertNull($escaped->getPrevious());
-            self::assertSame($settlement, $root->failureOf($escaped), 'The receipt maps the exact first.');
+            self::assertSame($settlement, $root->failureOf($known), 'The receipt maps the exact first.');
             self::assertNull($payload);
         } else {
             self::assertNull($escaped);
@@ -953,6 +956,168 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         self::assertNull($root->failureOf(new LogicException('any')), 'No invented first failure.');
         self::assertSame($settlement, $root->settlement(), 'Immutable.');
         self::assertSame('44', $this->stored('v', 1), 'The commit stands.');
+    }
+
+    /**
+     * Lead R11 F143-08 (1), native root (the retained reference and the object payload are SEEDED into / returned by
+     * the actual root; COMMIT and handback actual): after the confirmed COMMIT the frame release throws a known
+     * Throwable first, and the first suspension happens while the library lets go of the withheld payload inside that
+     * cleanup; the Fiber is then abandoned. During the release, the payload release and the suspension, settlement()
+     * and failureOf($known) read directly stay null while transactionOutcome() is Committed; once the call has unwound
+     * there is one receipt, Committed, that failureOf($known) maps by identity. The commit stands.
+     */
+    public function testARootAbandonedWhileItLetsGoOfItsWithheldPayloadAfterAFailedReleasePublishesOneReceipt(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $registration = (\Closure::bind(static fn(Owner $bound): ?\Maatify\PhpPersistence\Transaction\Repository\MatchedMutationOwnerRegistration => $bound->registration, null, Owner::class))($owner);
+        self::assertNotNull($registration);
+        $root = $owner->newTransaction();
+        $log = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
+        $known = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('release failed');
+        $observe = static function (string $at) use ($root, $log, $known): void {
+            $log->events[] = $at . ': settlement ' . ($root->settlement() === null ? 'withheld' : 'visible')
+                . ', failureOf ' . ($root->failureOf($known) === null ? 'withheld' : 'visible')
+                . ', outcome ' . ($root->transactionOutcome()->name ?? 'none');
+        };
+        $fiber = new \Fiber(function () use ($root, $pdo, $registration, $log, $observe, $known): void {
+            $root->run(function (Owner $context) use ($pdo, $registration, $log, $observe, $known): \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe {
+                self::assertTrue($context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 45]));
+                $frame = \Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim::currentFrame($pdo, $registration);
+                self::assertNotNull($frame);
+                $frame->candidate = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('held', $log, static function () use ($observe, $known): void {
+                    $observe('release');
+
+                    throw $known;
+                });
+
+                return new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('payload', $log, static function () use ($observe): void {
+                    $observe('payload');
+                    \Fiber::suspend('inside the payload release');
+                });
+            });
+        });
+        self::assertSame('inside the payload release', $fiber->start());
+        $observe('suspended');
+        $abandon = static function () use (&$fiber): void {
+            $fiber = null;
+            gc_collect_cycles();
+        };
+        $escaped = null;
+        try {
+            $abandon();
+        } catch (Throwable $caught) {
+            $escaped = $caught;
+        }
+
+        self::assertNull($escaped, 'Nothing escapes the unwinding.');
+        self::assertSame([
+            'destroyed:held',
+            'release: settlement withheld, failureOf withheld, outcome Committed',
+            'destroyed:payload',
+            'payload: settlement withheld, failureOf withheld, outcome Committed',
+            'suspended: settlement withheld, failureOf withheld, outcome Committed',
+        ], $log->events);
+        $settlement = $root->settlement();
+        self::assertNotNull($settlement, 'One receipt once the abandoned call has unwound.');
+        self::assertSame(Outcome::Committed, $settlement->transactionOutcome);
+        self::assertSame(Outcome::Committed, $root->transactionOutcome());
+        self::assertSame($settlement, $root->failureOf($known), 'The proven first release failure, by identity.');
+        self::assertSame($settlement, $root->settlement(), 'Immutable.');
+        self::assertSame('45', $this->stored('v', 1), 'The commit stands.');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function failedRootEnds(): iterable
+    {
+        yield 'control: the cleanup continues' => [false];
+        yield 'the first suspension is in the failure cleanup, then abandoned' => [true];
+    }
+
+    /**
+     * Lead R11 F143-08 (2), native root (retained references and the object payload SEEDED / returned; the stop, the
+     * rollback and the fence actual): the callback writes, records a composite stop with a known primary and returns a
+     * payload, so the root ends without COMMIT and withholds the payload. In the interrupted case the first suspension
+     * happens inside the failure cleanup's own release and the Fiber is abandoned; the unwinding still lets go of the
+     * rest and of the payload, and only then does the one receipt appear, mapping the known primary by identity. The
+     * continuing case is the control. The write is not committed and the stop stays.
+     */
+    #[DataProvider('failedRootEnds')]
+    public function testAFailedRootLetsGoOfTheRestAndItsWithheldPayloadBeforeItsReceiptEvenWhenAbandoned(bool $interrupt): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $registration = (\Closure::bind(static fn(Owner $bound): ?\Maatify\PhpPersistence\Transaction\Repository\MatchedMutationOwnerRegistration => $bound->registration, null, Owner::class))($owner);
+        self::assertNotNull($registration);
+        $root = $owner->newTransaction();
+        $log = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
+        $primary = new LogicException('primary');
+        $observe = static function (string $at) use ($root, $log, $primary): void {
+            $log->events[] = $at . ': settlement ' . ($root->settlement() === null ? 'withheld' : 'visible')
+                . ', failureOf ' . ($root->failureOf($primary) === null ? 'withheld' : 'visible');
+        };
+        $call = function () use ($root, $pdo, $registration, $log, $observe, $primary, $interrupt): void {
+            $root->run(function (Owner $context) use ($pdo, $registration, $log, $observe, $primary, $interrupt): \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe {
+                self::assertTrue($context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 46]));
+                $context->stopAfterCompositeFailure($primary);
+                $frame = \Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim::currentFrame($pdo, $registration);
+                self::assertNotNull($frame);
+                $frame->candidate = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('first held', $log, static function () use ($observe, $interrupt): void {
+                    $observe('release');
+                    if ($interrupt) {
+                        \Fiber::suspend('inside the failure cleanup');
+                    }
+                });
+                $frame->secondary = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('rest', $log, static function () use ($observe): void {
+                    $observe('rest');
+
+                    throw new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('rest failed');
+                });
+
+                return new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('payload', $log, static function () use ($observe): void {
+                    $observe('payload');
+
+                    throw new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('payload failed');
+                });
+            });
+        };
+        $escaped = null;
+        if ($interrupt) {
+            $fiber = new \Fiber($call);
+            self::assertSame('inside the failure cleanup', $fiber->start());
+            $observe('suspended');
+            $abandon = static function () use (&$fiber): void {
+                $fiber = null;
+                gc_collect_cycles();
+            };
+            try {
+                $abandon();
+            } catch (Throwable $caught) {
+                $escaped = $caught;
+            }
+            self::assertNull($escaped, 'Nothing escapes the unwinding.');
+        } else {
+            try {
+                $call();
+            } catch (Throwable $caught) {
+                $escaped = $caught;
+            }
+            self::assertSame($primary, $escaped, 'The known primary escapes unchanged.');
+        }
+
+        $during = 'settlement withheld, failureOf withheld';
+        self::assertSame(array_merge(
+            ['destroyed:first held', 'release: ' . $during],
+            $interrupt ? ['suspended: ' . $during] : [],
+            ['destroyed:rest', 'rest: ' . $during, 'destroyed:payload', 'payload: ' . $during],
+        ), $log->events, 'The rest and the withheld payload, then the receipt.');
+        $settlement = $root->settlement();
+        self::assertNotNull($settlement, 'One receipt after the call, continued or unwound.');
+        self::assertNotSame(Outcome::Committed, $settlement->transactionOutcome);
+        self::assertSame($settlement, $root->failureOf($primary), 'The proven primary, by identity.');
+        self::assertSame($settlement, $root->settlement(), 'Immutable.');
+        self::assertTrue($owner->isStopped(), 'The stop stays.');
+        self::assertSame('7', $this->stored('v', 1), 'Nothing was committed.');
     }
 
     /** @return iterable<string, array{bool}> */

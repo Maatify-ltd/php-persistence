@@ -1554,4 +1554,46 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         self::assertTrue($owner->isStopped());
         self::assertFalse(Claim::isFrameGateOpen($pdo, $frame));
     }
+
+    /**
+     * Lead R11 F143-08 (2), SIMULATED root (seeded), actual subordinate scope: the scope's callback records a stop and
+     * returns a payload, so the scope is fenced and withholds it. The first suspension happens inside that failure
+     * path's own release of what the frame retained, and the Fiber is abandoned: the unwinding still lets go of the
+     * rest and of the withheld payload under control, nothing escapes, and the stop stays.
+     */
+    public function testAFiberAbandonedInsideAFencedScopeReleaseStillLetsGoOfTheRestAndTheWithheldPayload(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $log = new CompositeCallCounter();
+        $primary = new LogicException('primary');
+        $fiber = new Fiber(static fn() => $owner->scope(static function (Owner $scope) use ($pdo, $registration, $log, $primary): DestructionProbe {
+            $current = Claim::currentFrame($pdo, $registration);
+            self::assertNotNull($current);
+            $current->candidate = new DestructionProbe('suspending', $log, static function (): void {
+                Fiber::suspend('inside the failure release');
+            });
+            $current->secondary = new DestructionProbe('rest', $log, static function (): void {
+                throw new DuplicateFirst('rest failed');
+            });
+            $scope->stopAfterCompositeFailure($primary);
+
+            return new DestructionProbe('payload', $log, static function (): void {
+                throw new DuplicateFirst('payload failed');
+            });
+        }));
+        self::assertSame('inside the failure release', $fiber->start());
+        self::assertSame(['destroyed:suspending'], $log->events);
+        self::assertTrue(Claim::isStopped($pdo), 'The stop was recorded before the release.');
+        $escaped = self::thrown(static function () use (&$fiber): void {
+            $fiber = null;
+            gc_collect_cycles();
+        });
+
+        self::assertNull($escaped, 'Nothing escapes the unwinding.');
+        self::assertSame(['destroyed:suspending', 'destroyed:rest', 'destroyed:payload'], $log->events, 'The rest and the withheld payload, under control.');
+        self::assertTrue(Claim::isStopped($pdo), 'The stop stays.');
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $root));
+        Claim::leaveRootCallback($pdo, $lease);
+    }
 }

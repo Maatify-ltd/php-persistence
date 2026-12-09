@@ -145,7 +145,8 @@ final class PdoBoundMatchedMutationTransaction
         $guarded = $registration->guardedNonStrict;
         $admission = new MatchedMutationAdmissionRecord();
         // The root's owning frame: the parent of its sequential children, its one subordinate resource scope and its
-        // hostWork. Held strongly by this call only; the registry refers to it weakly during the callback.
+        // hostWork. Held strongly by this call and by any of its continuations still suspended in an unfinished Fiber
+        // (a cleanup or hostWork that captured it); the registry refers to it weakly during the callback.
         $frame = new MatchedMutationResourceFrame(true, false, $lease);
         $seam = new MatchedMutationRootSeam(
             static function () use ($pdo, $gate, $guarded, $admission, $frame): ?string {
@@ -210,29 +211,34 @@ final class PdoBoundMatchedMutationTransaction
         $returning = false;
         try {
             try {
-                $execution->root(new TransactionAttemptConnection($pdo, $gate), $callback, $seam);
-            } catch (Throwable $caught) {
-                $failure = $caught;
-            }
-            if ($failure === null) {
-                // The engine has ended, proven and handed back internally. Only now does the frame let go of what it
-                // retained; the first Throwable of that release is this call's first failure (the confirmed end stays,
-                // and the one receipt maps exactly it), with no driver failure stage, SQLSTATE, rollback or retry.
-                $released = $frame->release(true, true);
-                if ($released !== null) {
-                    $this->first = $released;
+                try {
+                    $execution->root(new TransactionAttemptConnection($pdo, $gate), $callback, $seam);
+                } catch (Throwable $caught) {
+                    $failure = $caught;
                 }
-                $returning = $released === null;
+                if ($failure === null) {
+                    // The engine has ended, proven and handed back internally. Only now does the frame let go of what
+                    // it retained; the first Throwable of that release is this call's first failure (the confirmed end
+                    // stays, and the one receipt maps exactly it), with no driver failure stage, SQLSTATE, rollback or
+                    // retry.
+                    $released = $frame->release(true, true);
+                    if ($released !== null) {
+                        $this->first = $released;
+                    }
+                    $returning = $released === null;
+                }
+            } finally {
+                // After a failure, an escaping release Throwable, or a Fiber abandoned anywhere above (the engine's own
+                // decision standing), what is left and a payload that will not be returned are let go of under
+                // control, no Throwable of that escaping in front of the one already escaping (or of the unwinding).
+                if (! $returning) {
+                    $frame->endWithheld($payload);
+                }
             }
         } finally {
-            // Every release the library controls at the end of this call happens before the receipt becomes public:
-            // after a failure, an escaping release Throwable, or a Fiber abandoned anywhere above (the engine's own
-            // decision standing), what is left and a payload that will not be returned are let go of under control, no
-            // Throwable of that escaping in front of the one already escaping (or of the unwinding).
-            if (! $returning) {
-                $frame->release(true, false);
-                MatchedMutationResourceFrame::discard($payload);
-            }
+            // The publication boundary runs no Host code and is the pending finally of every release above: even when
+            // the first suspension happens inside that cleanup and the Fiber is abandoned, it is still reached, after
+            // all of them. Nothing the Host can observe runs after it in this call.
             $this->completed = true;
         }
         if ($failure !== null) {
