@@ -55,6 +55,9 @@ use Throwable;
  * and inside a resource scope of the owner one sequential operation lease under that scope's lease. Any fresh
  * invocation, even one refused before a lease and even while an earlier operation is pending, invalidates the
  * enclosing frame's cleanup candidate durably: that earlier operation can no longer offer one at its handoff.
+ * That invalidation runs inside the consumed invocation's protection; only after it does the frame let go of its
+ * invalidated references, and a Throwable of that release is this invocation's exact first failure, with its one
+ * terminal record.
  * Every driver interaction after that, including attribute reads, cursor release and diagnostics, first
  * confirms in memory that this exact lease, exclusive or child, is still current.
  *
@@ -138,13 +141,6 @@ final class PdoBoundMatchedMutationAttempt
             throw new TransactionLifecycleException('A bound matched mutation attempt can only be started once.');
         }
         $this->started = true;
-        $owned = $registration->connection();
-        if ($owned !== null) {
-            // Memory only: this fresh first invocation is now the latest operation of the owner's current frame, so an
-            // earlier cleanup candidate of that frame is invalidated even if this invocation is refused below.
-            TransactionConnectionClaim::beginOperation($owned, $registration);
-        }
-        unset($owned);
 
         $execution = null;
         $asChild = false;
@@ -156,6 +152,15 @@ final class PdoBoundMatchedMutationAttempt
         // One recorder per operation, owned by this attempt: it names where the first Throwable occurred.
         $recorder = new MatchedMutationFailureRecorder();
         try {
+            $owned = $registration->connection();
+            // Memory only, inside this consumed invocation's protection: it is now the latest operation of the owner's
+            // current frame, so an earlier cleanup candidate of that frame is invalidated even if it is refused below.
+            // A Throwable of letting go of an invalidated reference is this invocation's exact first failure.
+            $released = $owned === null ? null : TransactionConnectionClaim::beginOperation($owned, $registration);
+            unset($owned);
+            if ($released !== null) {
+                throw $released;
+            }
             if ($registration->connection() !== $pdo) {
                 throw self::detected($recorder, new InvalidTransactionConfigurationException('The connection is not the owner\'s connection.'), Site::AdmissionAuthority);
             }

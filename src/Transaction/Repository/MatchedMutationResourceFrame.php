@@ -17,6 +17,12 @@ use Throwable;
  * registration or attempt, so no strong path from the weak registry reaches the connection or an owner. The exact
  * Throwables it keeps live only as long as that call frame.
  *
+ * Letting go of a retained Throwable can run Host code (its destruction, or that of an object it owns), and that code
+ * may throw or reenter the owner. No authority transition therefore drops one: {@see self::invalidateCandidate()} only
+ * moves an invalidated candidate aside, and {@see self::release()} lets go of them at a point where the transition is
+ * complete, under the caller's exception precedence: when a fresh operation starts (inside its own protected
+ * invocation) and when the frame ends (after its handback or fence).
+ *
  * @internal
  */
 final class MatchedMutationResourceFrame
@@ -54,6 +60,13 @@ final class MatchedMutationResourceFrame
     public ?Throwable $secondary = null;
 
     /**
+     * Invalidated candidates, retained only until the next controlled release of this frame. Never a candidate.
+     *
+     * @var list<Throwable>
+     */
+    private array $invalidated = [];
+
+    /**
      * The verified session snapshot of this resource, from its qualified admission (Basic scope or root). A subordinate
      * scope shares its root's snapshot. Boundary proofs compare against it; they never accept a fresh unrelated session.
      *
@@ -75,4 +88,47 @@ final class MatchedMutationResourceFrame
         public readonly TransactionConnectionLease $lease,
         public readonly ?MatchedMutationResourceFrame $parent = null,
     ) {}
+
+    /** Invalidates the current candidate without letting go of it, so no Host code runs inside a transition. */
+    public function invalidateCandidate(): void
+    {
+        if ($this->candidate !== null) {
+            $this->invalidated[] = $this->candidate;
+            $this->candidate = null;
+        }
+    }
+
+    /**
+     * Lets go of the Host Throwables this frame retains, one reference at a time: the invalidated candidates, and with
+     * $all (the frame has ended) also its candidate, secondary and stop cause. A Throwable thrown by such a release
+     * never stops the others. With $keepFirst the first of them is returned for the caller to throw; every other one is
+     * let go the same way and discarded, so this method never throws.
+     */
+    public function release(bool $all, bool $keepFirst): ?Throwable
+    {
+        $kept = null;
+        while (true) {
+            try {
+                if ($this->invalidated !== []) {
+                    array_pop($this->invalidated);
+                } elseif ($all && $this->candidate !== null) {
+                    $this->candidate = null;
+                } elseif ($all && $this->secondary !== null) {
+                    $this->secondary = null;
+                } elseif ($all && $this->stopFirst !== null) {
+                    $this->stopFirst = null;
+                } else {
+                    return $kept;
+                }
+            } catch (Throwable $thrown) {
+                if ($keepFirst && $kept === null) {
+                    $kept = $thrown;
+                } else {
+                    // Let go of it the same controlled way on the next pass.
+                    $this->invalidated[] = $thrown;
+                }
+                unset($thrown);
+            }
+        }
+    }
 }

@@ -766,6 +766,49 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
     }
 
     /** @return iterable<string, array{bool}> */
+    public static function translatedEnds(): iterable
+    {
+        yield 'Basic scope' => [false];
+        yield 'root transaction' => [true];
+    }
+
+    /**
+     * Lead R8 F143-08 (c), native: the reported primary is held only by the frame, its destruction throws, and the Host
+     * escapes its own translation. Ending the frame lets go of the primary under the library's control: the translation
+     * escapes unchanged (no destruction failure in front of it), the stop stays and the destruction did run.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('translatedEnds')]
+    public function testAFrameEndingWhileATranslationEscapesNeverLetsTheHeldPrimaryDestructionReplaceIt(bool $root): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $log = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
+        $work = static function (Owner $context) use ($log): never {
+            $context->stopAfterCompositeFailure(new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('reported primary', $log, static function (): void {
+                throw new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('destruction failed');
+            }));
+
+            throw new RuntimeException('the Host translation');
+        };
+        $transaction = $root ? $owner->newTransaction() : null;
+        $escaped = null;
+        try {
+            $transaction === null ? $owner->scope($work) : $transaction->run($work);
+        } catch (Throwable $caught) {
+            $escaped = $caught;
+        }
+
+        self::assertInstanceOf(RuntimeException::class, $escaped);
+        self::assertSame('the Host translation', $escaped->getMessage(), 'The Host translation escapes unchanged.');
+        self::assertNull($escaped->getPrevious(), 'No destruction failure was chained in front of it.');
+        self::assertSame(['destroyed:reported primary'], $log->events, 'The frame let go of the primary when it ended.');
+        self::assertTrue($owner->isStopped(), 'The sticky stop stays.');
+        if ($transaction !== null) {
+            self::assertNotNull($transaction->failureOf($escaped), 'The root receipt maps the escaping Throwable.');
+        }
+    }
+
+    /** @return iterable<string, array{bool}> */
     public static function contradictions(): iterable
     {
         yield 'Basic scope: expected idle, a raw alias opened a transaction' => [false];

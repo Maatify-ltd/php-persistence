@@ -193,7 +193,9 @@ final class PdoMatchedMutationOwner
      * that never returned (an abandoned Fiber) is fenced with its phase pending and no invented cause. A
      * callback that returns after a stop returns no payload: the exact recorded primary escapes, or a
      * {@see TransactionExecutionException} when none is alive. After any stop the scope's lease is retired, never
-     * released, for as long as the PDO object lives.
+     * released, for as long as the PDO object lives. Only when the scope has ended (handed back or fenced) does its
+     * frame let go of the Host Throwables it retained: a Throwable of that release never replaces an escaping one, and
+     * after an authentic handback it escapes itself, the handback standing.
      *
      * @template TResult
      *
@@ -398,9 +400,11 @@ final class PdoMatchedMutationOwner
         if (TransactionConnectionClaim::isPhaseBusy($pdo)) {
             throw new TransactionLifecycleException('A composite stop cannot be reported while an operation, hostWork, cleanup or proof is pending.');
         }
-        // Memory only and atomic: the current candidate is consumed whether or not it qualifies.
+        // Memory only and atomic: the current candidate is consumed whether or not it qualifies. It is only moved
+        // aside: the frame lets go of it when it ends, so no Host destruction runs before the primary and the stop are
+        // recorded.
         $opened = $cleanup !== null && TransactionConnectionClaim::enterCleanup($pdo, $frame, $first);
-        $frame->candidate = null;
+        $frame->invalidateCandidate();
         // The stop and its first cause are recorded before the closure runs, so a suspended or interrupted cleanup can
         // never leave the resource unstopped or the cause unrecorded.
         self::stopFrame($pdo, $frame, $first);
@@ -474,6 +478,13 @@ final class PdoMatchedMutationOwner
             if (! $settled) {
                 self::fenceFrame($pdo, $frame, $failure);
             }
+            // The frame has ended (handed back or fenced): only now does it let go of the Host Throwables it retained.
+            // A Throwable of that release never replaces an escaping one (or an abandoned Fiber's unwinding); after an
+            // authentic handback it escapes itself, the handback standing.
+            $released = $frame->release(true, $settled);
+            if ($released !== null) {
+                throw $released;
+            }
         }
     }
 
@@ -524,7 +535,7 @@ final class PdoMatchedMutationOwner
         for ($parent = $frame->parent; $parent !== null; $parent = $parent->parent) {
             $parent->stopFirst ??= $frame->stopFirst;
         }
-        $frame->candidate = null;
+        $frame->invalidateCandidate();
         TransactionConnectionClaim::stopAuthority($pdo);
     }
 

@@ -1015,4 +1015,205 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         self::assertSame([], $pdo->workloadSql, 'No matched attempt.');
         self::assertTrue(Claim::isFrameGateOpen($pdo, $root), 'The root frame is current and usable after the handback.');
     }
+
+    /** @return iterable<string, array{bool}> */
+    public static function unqualifiedReports(): iterable
+    {
+        yield 'report without a cleanup' => [false];
+        yield 'unqualified report with a cleanup' => [true];
+    }
+
+    /**
+     * Lead R8 F143-08 (a), SIMULATED (seeded Basic frame, actual owner and registry methods): an earlier eligible
+     * failure held only by the frame, whose destruction runs Host code that throws. An authentic report of another
+     * primary, with or without a cleanup, must record that exact primary and the sticky stop; the cleanup is never
+     * called, nothing escapes, and the library does not let go of that reference inside the report.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('unqualifiedReports')]
+    public function testAnUnqualifiedReportRecordsItsPrimaryAndStopsEvenWhenTheHeldCandidateDestructionThrows(bool $withCleanup): void
+    {
+        $pdo = self::pdo();
+        [$owner, , $frame] = self::basic($pdo);
+        $log = new CompositeCallCounter();
+        $frame->candidate = new DestructionProbe('earlier eligible failure', $log, static function (): void {
+            throw new DuplicateFirst('destruction failed');
+        });
+        $primary = new LogicException('the reported primary');
+        $cleanups = new CompositeCallCounter();
+        $seen = $pdo->calls;
+
+        $reported = self::thrown(static fn() => $owner->stopAfterCompositeFailure($primary, $withCleanup ? static function () use ($cleanups): void {
+            ++$cleanups->calls;
+        } : null));
+
+        self::assertNull($reported, 'Nothing escapes a restriction-only report.');
+        self::assertSame(0, $cleanups->calls, 'Unqualified: the cleanup never runs.');
+        self::assertSame($primary, $frame->stopFirst, 'The exact primary is recorded.');
+        self::assertTrue($owner->isStopped());
+        self::assertTrue(Claim::isStopped($pdo), 'The sticky stop is recorded.');
+        self::assertNull($frame->candidate);
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $frame));
+        self::assertSame([], $log->events, 'The library let go of nothing inside the report.');
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::thrown(static fn() => $owner->hostWork(static fn() => null)));
+        self::assertSame($seen, $pdo->calls, 'No driver work afterwards.');
+        // The seeded frame ends here as its scope would end it: the controlled release returns the destruction failure.
+        self::assertInstanceOf(DuplicateFirst::class, $frame->release(true, true));
+        self::assertSame(['destroyed:earlier eligible failure'], $log->events);
+        self::assertNull($frame->stopFirst);
+        self::assertTrue(Claim::isStopped($pdo), 'The sticky stop outlives the release.');
+    }
+
+    /**
+     * Lead R8 F143-08 (b), SIMULATED (seeded Basic frame, actual hostWork): entering hostWork invalidates the held
+     * candidate without running its destruction inside the transition, so a destruction that reenters the owner cannot
+     * start overlapping participating work. Control: the hostWork itself runs once and hands back normally.
+     */
+    public function testEnteringHostWorkLetsNoHeldCandidateDestructionRunParticipatingWorkInsideTheTransition(): void
+    {
+        $pdo = self::pdo();
+        [$owner, , $frame] = self::basic($pdo);
+        $log = new CompositeCallCounter();
+        $nested = new CompositeCallCounter();
+        $frame->candidate = new DestructionProbe('earlier eligible failure', $log, static function () use ($owner, $nested): void {
+            try {
+                $owner->hostWork(static function () use ($nested): void {
+                    ++$nested->calls;
+                });
+            } catch (Throwable $refused) {
+                $nested->events[] = $refused::class;
+            }
+        });
+        $runs = new CompositeCallCounter();
+
+        self::assertSame('done', $owner->hostWork(static function () use ($runs, $log): string {
+            ++$runs->calls;
+            $runs->events = $log->events;
+
+            return 'done';
+        }));
+
+        self::assertSame(1, $runs->calls);
+        self::assertSame([], $runs->events, 'No held reference was let go between the entry and the callback.');
+        self::assertSame(0, $nested->calls, 'No participating work ran from a destruction inside the transition.');
+        self::assertNull($frame->candidate, 'The candidate is invalidated by the hostWork.');
+        self::assertFalse($owner->isStopped());
+        self::assertTrue(Claim::isFrameGateOpen($pdo, $frame), 'Control: the normal hostWork handback leaves the frame usable.');
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function freshInvocationReleases(): iterable
+    {
+        yield 'control: the release succeeds' => [false];
+        yield 'the release throws' => [true];
+    }
+
+    /**
+     * Lead R8 F143-08 (b), SIMULATED (seeded Basic frame, actual attempt): a fresh consumed invocation first advances
+     * the frame's freshness and invalidates its candidate, then lets go of the retained reference inside its own
+     * protected invocation. A throwing destruction is that invocation's exact first Throwable, with its one terminal
+     * record (NoAccess: no lease was taken) and no driver work; the frame stays usable.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('freshInvocationReleases')]
+    public function testAFreshInvocationPublishesItsTerminalRecordEvenWhenReleasingTheInvalidatedCandidateThrows(bool $throws): void
+    {
+        $pdo = self::pdo();
+        [$owner, , $frame] = self::basic($pdo);
+        $log = new CompositeCallCounter();
+        $frame->candidate = new DestructionProbe('earlier eligible failure', $log, static function () use ($throws): void {
+            if ($throws) {
+                throw new DuplicateFirst('destruction failed');
+            }
+        });
+        $attempt = $owner->newAttempt();
+        $seen = $pdo->calls;
+        // A foreign PDO: the control is refused in memory right after the release.
+        $escaped = self::thrown(static fn() => $attempt->runByIdentity(self::pdo(), self::plan(), 1, ['v' => 1]));
+
+        self::assertSame(['destroyed:earlier eligible failure'], $log->events, 'Released inside the invocation.');
+        self::assertSame(1, $frame->invocations, 'Freshness advanced before the release.');
+        self::assertNull($frame->candidate);
+        $settlement = $attempt->settlement();
+        self::assertNotNull($settlement, 'The consumed invocation published its terminal record.');
+        self::assertSame(Disposition::NoAccess, $settlement->disposition);
+        self::assertNotNull($escaped);
+        self::assertSame($settlement, $owner->failureOf($attempt, $escaped)?->settlement, 'Its exact first maps to that record.');
+        if ($throws) {
+            self::assertInstanceOf(DuplicateFirst::class, $escaped, 'The destruction failure is the exact first, unchanged.');
+        } else {
+            self::assertInstanceOf(InvalidTransactionConfigurationException::class, $escaped);
+        }
+        self::assertSame($seen, $pdo->calls, 'No driver work.');
+        self::assertFalse($owner->isStopped());
+        self::assertTrue(Claim::isFrameGateOpen($pdo, $frame));
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function scopeEnds(): iterable
+    {
+        yield 'control: an ordinary failure' => [false];
+        yield 'the retained secondary destruction throws' => [true];
+    }
+
+    /**
+     * Lead R8 F143-08 (c), SIMULATED root (seeded), actual subordinate scope, report and finalization: a qualified
+     * cleanup throws a Throwable whose destruction throws; the frame keeps it as the secondary. When the scope ends with
+     * the exact primary escaping, the controlled release of that secondary never replaces the primary or the fence.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('scopeEnds')]
+    public function testReleasingARetainedSecondaryAtTheScopeEndNeverReplacesTheEscapingPrimary(bool $throws): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $log = new CompositeCallCounter();
+        $first = new LogicException('the operation\'s exact first');
+        $escaped = self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($pdo, $registration, $first, $log, $throws): never {
+            // SEEDED: the scope's latest operation proved a usable handback with this exact first.
+            $current = Claim::currentFrame($pdo, $registration);
+            self::assertNotNull($current);
+            $current->candidate = $first;
+            $scope->stopAfterCompositeFailure($first, static function () use ($log, $throws): void {
+                throw new DestructionProbe('cleanup failure', $log, static function () use ($throws): void {
+                    if ($throws) {
+                        throw new DuplicateFirst('destruction failed');
+                    }
+                });
+            });
+
+            throw $first;
+        }));
+
+        self::assertSame($first, $escaped, 'The exact primary escapes the scope.');
+        self::assertNull($escaped->getPrevious());
+        self::assertSame(['destroyed:cleanup failure'], $log->events, 'The retained secondary was released at the scope end.');
+        self::assertSame($first, $root->stopFirst, 'The root names the same first cause.');
+        self::assertTrue(Claim::isStopped($pdo), 'The sticky fence stays.');
+        Claim::leaveRootCallback($pdo, $lease);
+        self::assertFalse(Claim::isRootGateOpen($pdo, $lease));
+        self::assertSame([], $pdo->controls);
+    }
+
+    /**
+     * Lead R8 F143-08, control, SIMULATED root (seeded), actual subordinate scope: a normal handback releases a candidate
+     * the frame still held (never reported) only after the authentic handback; a clean release returns the payload.
+     */
+    public function testANormalScopeHandbackReleasesItsHeldCandidateOnlyAfterTheHandback(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $log = new CompositeCallCounter();
+        $payload = $owner->scope(static function () use ($pdo, $registration, $root, $log): string {
+            $current = Claim::currentFrame($pdo, $registration);
+            self::assertNotNull($current);
+            $current->candidate = new DestructionProbe('unreported failure', $log, static function () use ($pdo, $root, $log): void {
+                $log->events[] = Claim::isFrameGateOpen($pdo, $root) ? 'root usable' : 'root closed';
+            });
+
+            return 'payload';
+        });
+
+        self::assertSame('payload', $payload);
+        self::assertSame(['destroyed:unreported failure', 'root usable'], $log->events, 'Released after the authentic handback restored the root.');
+        self::assertFalse($owner->isStopped());
+        self::assertTrue(Claim::isFrameGateOpen($pdo, $root));
+    }
 }

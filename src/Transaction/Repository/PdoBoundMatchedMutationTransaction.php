@@ -190,11 +190,25 @@ final class PdoBoundMatchedMutationTransaction
             },
         );
 
-        return $execution->root(
-            new TransactionAttemptConnection($pdo, $gate),
-            static fn(): mixed => $work($owner),
-            $seam,
-        );
+        $ended = false;
+        try {
+            $result = $execution->root(
+                new TransactionAttemptConnection($pdo, $gate),
+                static fn(): mixed => $work($owner),
+                $seam,
+            );
+            $ended = true;
+
+            return $result;
+        } finally {
+            // The root has ended and its receipt is published: only now does its frame let go of the Host Throwables it
+            // retained. A Throwable of that release never replaces an escaping one (or an abandoned Fiber's unwinding);
+            // after a normal end it escapes itself and is not part of the receipt.
+            $released = $frame->release(true, $ended);
+            if ($released !== null) {
+                throw $released;
+            }
+        }
     }
 
     /**

@@ -242,15 +242,22 @@ final class TransactionConnectionClaim
      * acquisition: the latest operation of the owner's current frame is now this one, so any earlier cleanup candidate
      * of that frame is invalidated, whether this invocation is later refused or not. Another owner's frame, issuance,
      * read-only evidence and a refused repeat of a consumed attempt never reach it.
+     *
+     * Only once that freshness and invalidation are established does it let go of the frame's invalidated references,
+     * from inside the caller's protected invocation; the first Throwable such a release threw is returned (never
+     * thrown) for the invocation to treat as its own first failure.
      */
-    public static function beginOperation(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): void
+    public static function beginOperation(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): ?\Throwable
     {
         $frame = self::currentFrame($pdo, $registration);
-        if ($frame !== null) {
-            $frame->candidate = null;
-            // Durable: a pending earlier operation of this frame can no longer offer a candidate at its own handoff.
-            ++$frame->invocations;
+        if ($frame === null) {
+            return null;
         }
+        // Durable: a pending earlier operation of this frame can no longer offer a candidate at its own handoff.
+        ++$frame->invocations;
+        $frame->invalidateCandidate();
+
+        return $frame->release(false, true);
     }
 
     /**
@@ -271,7 +278,7 @@ final class TransactionConnectionClaim
         }
         $state->child = new TransactionConnectionLease();
         if ($frame !== null) {
-            $frame->candidate = null;
+            $frame->invalidateCandidate();
             $frame->operation = $state->child;
             $frame->operationInvocation = $frame->invocations;
         }
@@ -310,6 +317,7 @@ final class TransactionConnectionClaim
             $frame->operation = null;
             // Only the latest invocation of this frame may become eligible: a fresh invocation since this operation took
             // its lease (refused or not) keeps the candidate cleared.
+            $frame->invalidateCandidate();
             $frame->candidate = $frame->operationInvocation === $frame->invocations ? $first : null;
         }
     }
@@ -451,7 +459,7 @@ final class TransactionConnectionClaim
         if ($state === null || $root->subordinate || ! $root->joinsHost || ! self::isFrameGateOpen($pdo, $root)) {
             return null;
         }
-        $root->candidate = null;
+        $root->invalidateCandidate();
         $state->scope = new TransactionConnectionLease();
 
         return $state->scope;
@@ -477,7 +485,7 @@ final class TransactionConnectionClaim
         if ($state === null || ! self::isFrameGateOpen($pdo, $frame)) {
             return false;
         }
-        $frame->candidate = null;
+        $frame->invalidateCandidate();
         $state->hostWork = true;
 
         return true;
@@ -539,7 +547,7 @@ final class TransactionConnectionClaim
         $state = self::state($pdo);
         $eligible = $state !== null && ! $frame->cleanupUsed && $frame->candidate !== null && $frame->candidate === $first
             && self::isFrameGateOpen($pdo, $frame);
-        $frame->candidate = null;
+        $frame->invalidateCandidate();
         if (! $eligible) {
             return false;
         }
