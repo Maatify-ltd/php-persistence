@@ -181,7 +181,7 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
         foreach ([PDO::class, Mysql::class] as $class) {
             foreach ([[false, true, PDO::ERRMODE_EXCEPTION], [true, false, PDO::ERRMODE_SILENT], [false, false, PDO::ERRMODE_WARNING], [true, true, PDO::ERRMODE_EXCEPTION]] as [$emulated, $buffered, $mode]) {
                 foreach ([true, false] as $guarded) {
-                    yield "$class-" . ($emulated ? 'emulated' : 'native') . '-' . ($buffered ? 'buffered' : 'unbuffered') . "-$mode-" . ($guarded ? 'guarded' : 'strict') => [$class, $emulated, $buffered, $mode, $guarded];
+                    yield "$class-$emulated-$buffered-$mode-" . ($guarded ? 'guarded' : 'strict') => [$class, $emulated, $buffered, $mode, $guarded];
                 }
             }
         }
