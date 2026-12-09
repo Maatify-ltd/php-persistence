@@ -95,3 +95,34 @@ function fixtureCleanup(PDO $observer, string $table, array $sessions, bool $cre
         return 'the cleanup failed';
     }
 }
+
+/**
+ * A composite scenario's one expected failure, decided from the actual tracked facts only: the escaping Throwable is
+ * exactly the tracked operation's first, `failureOf()` maps it to that operation's same historical receipt, the failure
+ * is the verified intended duplicate key (DEC-052 E1), its own rollback and idle end are confirmed, the owner is
+ * stopped, the trusted acquisition was affirmative and the qualified release ran exactly once and completed
+ * affirmatively with its cursor closed. Anything else is not expected: the caller rethrows the exact escaping Throwable.
+ */
+function compositeFailureExpected(
+    Throwable $escaped,
+    ?Throwable $first,
+    ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO $evidence,
+    ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO $receipt,
+    bool $stopped,
+    bool $acquired,
+    int $releases,
+    bool $released,
+): bool {
+    return $first !== null
+        && $escaped === $first
+        && $evidence !== null
+        && $receipt !== null
+        && $evidence->settlement === $receipt
+        && $evidence->verifiedTargetExecuteDuplicate
+        && $receipt->disposition === Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum::IdleConfirmed
+        && $receipt->transactionOutcome === Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum::RolledBack
+        && $stopped
+        && $acquired
+        && $releases === 1
+        && $released;
+}

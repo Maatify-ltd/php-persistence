@@ -247,6 +247,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         $first = null;
         $failed = null;
         $warnings = 0;
+        $escapedFirst = null;
         // WARNING mode really emits the driver's PHP warning; it is counted, never turned into a Throwable.
         set_error_handler(static function () use (&$warnings): bool {
             ++$warnings;
@@ -272,11 +273,17 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
             });
         } catch (Throwable $escaped) {
             self::assertSame($first, $escaped, 'The exact primary escapes the scope unchanged.');
+            $escapedFirst = $escaped;
         } finally {
             restore_error_handler();
         }
         self::assertSame($mode === PDO::ERRMODE_WARNING ? 1 : 0, $warnings, 'Only WARNING mode emits the native warning, once.');
         self::assertSame(Disposition::IdleConfirmed, $failed?->settlement()?->disposition, 'The failed operation confirmed its own rollback and idle end.');
+        self::assertInstanceOf(Throwable::class, $escapedFirst);
+        $evidence = $owner->failureOf($failed, $escapedFirst);
+        self::assertNotNull($evidence);
+        self::assertSame($failed->settlement(), $evidence->settlement, 'The same historical receipt.');
+        self::assertTrue($evidence->verifiedTargetExecuteDuplicate, 'E1: the verified intended duplicate, in every error mode.');
         self::assertSame(1, $calls, 'A qualified cleanup is called exactly once.');
         self::assertTrue($this->lockFree(), 'The trusted cleanup really released the lock.');
         self::assertSame('20', $this->stored('u', 2), 'The rejected UPDATE left no trace.');
@@ -293,6 +300,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         $first = null;
         $failed = null;
         $ledger = new CompositeLedger();
+        $escapedFirst = null;
         try {
             $root->run(function (Owner $context) use ($pdo, &$calls, &$first, &$failed, $ledger): void {
                 $this->acquire($context);
@@ -302,6 +310,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
                     $failed->runByIdentity($pdo, $this->plan(), 2, ['u' => 30]);
                 } catch (Throwable $primary) {
                     $first = $primary;
+                    $ledger->childReceipt = $failed->settlement(); // As the child returned, before the root decides.
                     $context->stopAfterCompositeFailure($primary, function () use ($pdo, &$calls, $ledger): void {
                         ++$calls;
                         $this->releaseOn($pdo);
@@ -314,8 +323,15 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
             self::fail('The primary escapes.');
         } catch (Throwable $escaped) {
             self::assertSame($first, $escaped, 'The root fails with the exact primary.');
+            $escapedFirst = $escaped;
         }
         self::assertSame(Disposition::HostActiveConfirmed, $failed?->settlement()?->disposition, 'The failed child confirmed its local undo with the root still active.');
+        self::assertSame($ledger->childReceipt, $failed->settlement(), 'The child receipt is never rewritten by the root\'s end.');
+        self::assertInstanceOf(Throwable::class, $escapedFirst);
+        $evidence = $owner->failureOf($failed, $escapedFirst);
+        self::assertNotNull($evidence);
+        self::assertSame($failed->settlement(), $evidence->settlement);
+        self::assertTrue($evidence->verifiedTargetExecuteDuplicate, 'E1 of the child stays as it returned.');
         self::assertSame(1, $calls);
         self::assertTrue($this->lockFree());
         $receipt = $root->settlement();
@@ -679,6 +695,106 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         self::assertSame($ledger->questions + 1, $this->questions($pdo), 'Statement ledger: no handback proof or other library statement after the scope returned.');
         self::assertSame('8', $this->stored('v', 1), 'The earlier Basic write was committed by its own end.');
         self::assertSame('7', $this->stored('v', 2), 'The refused operation sent no START and no write.');
+        self::assertTrue($owner->isStopped());
+    }
+
+    /**
+     * Consumer-shaped Basic path with no mutation: an affirmative acquisition (cursor closed), an operation that matches
+     * nothing (an Owned rollback and confirmed idle end), and the normal affirmative release; the payload returns after
+     * the handback proof and nothing stops.
+     */
+    public function testABasicScopeWithANoMatchOperationAndANormalReleaseReturnsItsPayload(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = null;
+        $payload = $owner->scope(function (Owner $scope) use ($pdo, &$attempt): string {
+            $this->acquire($scope);
+            self::assertFalse($this->lockFree());
+            $attempt = $scope->newAttempt();
+            self::assertFalse($attempt->runByIdentity($pdo, $this->plan(), 999, ['v' => 9]), 'No row matched.');
+            $scope->hostWork(fn(PDO $raw) => $this->releaseOn($raw));
+
+            return 'payload';
+        });
+
+        self::assertSame('payload', $payload);
+        self::assertSame(Effect::NoMatch, $attempt?->settlement()?->operationOutcome);
+        self::assertSame(Disposition::IdleConfirmed, $attempt->settlement()->disposition);
+        self::assertSame(MatchedOutcome::RolledBack, $attempt->settlement()->transactionOutcome);
+        self::assertTrue($this->lockFree());
+        self::assertSame(['7', '7'], [$this->stored('v', 1), $this->stored('v', 2)], 'No mutation.');
+        self::assertFalse($owner->isStopped());
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function contradictions(): iterable
+    {
+        yield 'Basic scope: expected idle, a raw alias opened a transaction' => [false];
+        yield 'scope inside a root: expected active, a raw alias ended the root transaction' => [true];
+    }
+
+    /**
+     * Lead R2 F143-02, native: the same verified session, but its positively observed activity contradicts the
+     * already qualified enclosing frame. The next operation's admission reads it; that is a loss of the enclosing
+     * resource (DiscardRequired, retired), never an ordinary NoAccess refusal, and nothing further runs on it.
+     */
+    #[DataProvider('contradictions')]
+    public function testAnOperationThatObservesContradictedExpectedActivityFencesItsEnclosingScope(bool $insideRoot): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $failed = null;
+        $first = null;
+        $refused = null;
+        $calls = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
+        $ledger = new CompositeLedger();
+        $body = function (Owner $scope) use ($pdo, $insideRoot, &$failed, &$first, &$refused, $calls, $ledger): string {
+            $this->acquire($scope);
+            // Host misuse outside hostWork: the raw alias changes only the transaction state.
+            $pdo->exec($insideRoot ? 'COMMIT' : 'START TRANSACTION');
+            $failed = $scope->newAttempt();
+            try {
+                $failed->runByIdentity($pdo, $this->plan(), 2, ['v' => 9]);
+            } catch (Throwable $caught) {
+                $first = $caught;
+            }
+            try {
+                $scope->hostWork(static function () use ($calls): void {
+                    ++$calls->calls;
+                });
+            } catch (Throwable $caught) {
+                $refused = $caught;
+            }
+            $scope->stopAfterCompositeFailure($first ?? new RuntimeException('missing'), static function () use ($calls): void {
+                ++$calls->calls;
+            });
+            $ledger->questions = $this->questions($pdo);
+
+            return 'payload';
+        };
+        $escaped = null;
+        try {
+            $insideRoot
+                ? $owner->newTransaction()->run(static fn(Owner $context): string => $context->scope($body))
+                : $owner->scope($body);
+        } catch (Throwable $out) {
+            $escaped = $out;
+        }
+
+        self::assertInstanceOf(\Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException::class, $first);
+        self::assertSame($first, $escaped, 'The exact first escapes; no payload and nothing manufactured.');
+        self::assertSame(Disposition::DiscardRequired, $failed?->settlement()?->disposition, 'Not the NoAccess of a known refusal.');
+        self::assertSame($insideRoot ? MatchedOutcome::HostLost : MatchedOutcome::Unknown, $failed->settlement()->transactionOutcome);
+        $evidence = $owner->failureOf($failed, $first);
+        self::assertNotNull($evidence);
+        self::assertSame([null, null], [$evidence->sqlState, $evidence->driverCode], 'No invented driver evidence.');
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, $refused, 'The next trusted callback is refused.');
+        self::assertSame(0, $calls->calls, 'No trusted callback and no cleanup ran.');
+        self::assertIsInt($ledger->questions);
+        self::assertSame($ledger->questions + 1, $this->questions($pdo), 'No proof, end or other library statement afterwards.');
+        self::assertFalse($this->lockFree(), 'The lock stays with the Host session; nothing released it.');
+        self::assertSame('7', $this->stored('v', 2), 'No write was sent.');
         self::assertTrue($owner->isStopped());
     }
 

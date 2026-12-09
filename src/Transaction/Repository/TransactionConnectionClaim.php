@@ -248,6 +248,8 @@ final class TransactionConnectionClaim
         $frame = self::currentFrame($pdo, $registration);
         if ($frame !== null) {
             $frame->candidate = null;
+            // Durable: a pending earlier operation of this frame can no longer offer a candidate at its own handoff.
+            ++$frame->invocations;
         }
     }
 
@@ -271,6 +273,7 @@ final class TransactionConnectionClaim
         if ($frame !== null) {
             $frame->candidate = null;
             $frame->operation = $state->child;
+            $frame->operationInvocation = $frame->invocations;
         }
 
         return $state->child;
@@ -295,16 +298,19 @@ final class TransactionConnectionClaim
 
     /**
      * Memory only, from the child's own authentic terminal handoff after its lease was settled: when this exact lease is
-     * the latest operation of the current frame, its exact first Throwable becomes that frame's one-use cleanup
-     * candidate if its usable handback was proven, and any other end (success, an unusable or unproven end) clears it.
-     * A stale lease, another frame or another owner changes nothing.
+     * the latest operation of the current frame and no fresh invocation of this owner was seen since it took its lease,
+     * its exact first Throwable becomes that frame's one-use cleanup candidate if its usable handback was proven, and
+     * any other end (success, an unusable or unproven end, a later fresh invocation) clears it. A stale lease, another
+     * frame or another owner changes nothing.
      */
     public static function offerCandidate(#[SensitiveParameter] PDO $pdo, TransactionConnectionLease $lease, ?\Throwable $first): void
     {
         $frame = self::state($pdo)?->liveFrame();
         if ($frame !== null && $frame->operation === $lease) {
             $frame->operation = null;
-            $frame->candidate = $first;
+            // Only the latest invocation of this frame may become eligible: a fresh invocation since this operation took
+            // its lease (refused or not) keeps the candidate cleared.
+            $frame->candidate = $frame->operationInvocation === $frame->invocations ? $first : null;
         }
     }
 

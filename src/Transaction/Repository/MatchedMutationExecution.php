@@ -179,6 +179,14 @@ final class MatchedMutationExecution
             // Not the enclosing frame's resource: no transaction control, no recovery SQL; the operation is retired.
             throw $this->detected(new MatchedMutationExecutionException('The matched mutation session is not the enclosing resource scope\'s verified session.', Stage::Probe), Site::AdmissionEligibility);
         }
+        if ($this->enclosing !== null && $active !== $this->host) {
+            // The same session, but its positively observed activity contradicts the already qualified enclosing frame
+            // (idle for a Basic scope, active inside a root). That is a loss of the enclosing resource, never an ordinary
+            // NoAccess refusal: no transaction control, no recovery SQL; the operation is retired and the frame stopped.
+            $this->transaction = $this->host ? Transaction::HostLost : Transaction::Unknown;
+
+            throw $this->detected(new MatchedMutationExecutionException('The enclosing resource scope\'s expected transaction state was contradicted at admission.', Stage::Probe), Site::AdmissionEligibility);
+        }
 
         $modes = explode(',', $session['sqlMode']);
         $strictSql = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);

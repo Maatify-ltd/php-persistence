@@ -29,28 +29,32 @@ use Throwable;
  *
  * It runs the same matched window as {@see PdoSafeMatchedMutationAttempt::runByIdentity()}, on the same
  * engine, with the same plans, domains, admission rules, strict or guarded non-strict profile, result and
- * {@see MatchedMutationSettlementDTO}. Outside a root transaction (Basic) it is Owned: it starts its own
- * transaction on an idle connection with autocommit enabled and ends it explicitly. There, an explicit JoinHost,
- * and any connection that already has an active transaction, are refused; there is no hidden join and no
- * fallback. Inside the authentic current callback of the same owner's {@see PdoBoundMatchedMutationTransaction}
+ * {@see MatchedMutationSettlementDTO}. Standalone, outside every owning frame of its owner (Basic), it is Owned: it
+ * starts its own transaction on an idle connection with autocommit enabled and ends it explicitly. There, an
+ * explicit JoinHost, and any connection that already has an active transaction, are refused; there is no hidden
+ * join and no fallback. Inside the authentic current callback of the same owner's {@see PdoBoundMatchedMutationTransaction}
  * the same attempt is a sequential child instead: an automatic (null) or explicit JoinHost ownership joins the
  * root's transaction, an explicit Owned is refused, and a true result is PendingHost, never committed. Inside
- * the authentic current callback of the same owner's Basic resource scope it stays a Basic Owned operation (its
- * own transaction and witness, a true committed by its own end) but runs under one sequential operation lease of
- * that scope instead of the exclusive lease; its handback releases only that operation lease, never the scope's,
- * and the scope itself sends no transaction control. Inside a subordinate scope of a root it is a child of that
- * root as above. In any scope it must run on the session the scope verified at admission. It adds no
- * integer-key entry point.
+ * the authentic current callback of the same owner's Basic resource scope it stays a Basic Owned operation (the
+ * existing matched Owned window without a witness: its own START and explicit end, a true committed by that end) but
+ * runs under one sequential operation lease of that scope instead of the exclusive lease; its handback releases only
+ * that operation lease, never the scope's, and the scope itself sends no transaction control. A witness savepoint
+ * belongs only to the generic transaction attempt and the root. Inside a subordinate scope of a root it is a JoinHost
+ * child of that root as above. In any frame its admission must observe the session the frame verified, in the
+ * frame's expected state: another session, a contradicting transaction state or a failed eligibility predicate under
+ * that already qualified frame is a loss of the frame's resource (DiscardRequired, retired), never a NoAccess
+ * refusal. It adds no integer-key entry point.
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
- * in memory and without any driver call, that the PDO is exactly the owner's PDO, in both contexts. Outside a
- * root it then checks that no other participant holds, has retired or has claimed the connection, takes the
- * owner's exclusive lease in memory, and proves eligibility and an idle session under that lease before any
+ * in memory and without any driver call, that the PDO is exactly the owner's PDO, in every context. Standalone,
+ * outside every owning frame, it then checks that no other participant holds, has retired or has claimed the
+ * connection, takes the owner's exclusive lease in memory, and proves eligibility and an idle session under that lease before any
  * transaction control. The mode (Basic or child) is selected at invocation, not when the attempt is issued;
  * issuing it performs no I/O and takes no lease. Inside the authentic current callback of the same
  * owner's root it instead takes one sequential child lease under the root's lease, never the root lease itself,
  * and inside a resource scope of the owner one sequential operation lease under that scope's lease. Any fresh
- * invocation, even one refused before a lease, invalidates the enclosing frame's cleanup candidate.
+ * invocation, even one refused before a lease and even while an earlier operation is pending, invalidates the
+ * enclosing frame's cleanup candidate durably: that earlier operation can no longer offer one at its handoff.
  * Every driver interaction after that, including attribute reads, cursor release and diagnostics, first
  * confirms in memory that this exact lease, exclusive or child, is still current.
  *
@@ -192,6 +196,13 @@ final class PdoBoundMatchedMutationAttempt
                 ? static fn(): bool => TransactionConnectionClaim::isChildLeaseCurrent($pdo, $lease)
                 : static fn(): bool => TransactionConnectionClaim::isLeaseCurrent($pdo, $lease);
             if (! MatchedMutationDriver::eligibleForIdentity($pdo, $gate, $recorder)) {
+                if ($enclosing !== null) {
+                    // The enclosing frame already qualified this connection: a failed predicate now is a contradiction of
+                    // that frame's resource, not a standalone known refusal. Retire the operation; the frame is stopped.
+                    $retire = true;
+
+                    throw self::detected($recorder, new TransactionExecutionException('The enclosing resource scope\'s connection no longer qualifies.'), Site::AdmissionEligibility);
+                }
                 $knownRefusal = true;
 
                 throw self::detected($recorder, new InvalidTransactionConfigurationException('An eligible non-persistent pdo_mysql connection with the default statement class is required.'), Site::AdmissionEligibility);

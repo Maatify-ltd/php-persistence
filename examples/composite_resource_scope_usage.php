@@ -16,15 +16,16 @@ declare(strict_types=1);
  * at most once, only when the library itself proves the failure qualified; the resource is stopped afterwards in every
  * case. The exact primary is then rethrown unchanged, never replaced by a cleanup failure, and no SQL is sent on the
  * stopped connection: it is disposed of by its real owner. The expected failure is recognized only as the exact first
- * Throwable of the tracked operation, proven by `failureOf()` and an idle-confirmed receipt, never by its class; any
- * other Throwable propagates unchanged.
+ * Throwable of the tracked operation with its same receipt from `failureOf()`, a verified duplicate key (E1), a
+ * confirmed rollback and idle end, a stopped owner, an affirmative acquisition and exactly one completed affirmative
+ * release, never by its class; anything else, a failed release included, propagates as the exact escaping Throwable.
  *
  * Teardown: the Host session id is read before any fixture work. The fixture is dropped only after a completed run
  * and an independent observer's positive proof that exactly this session ended; otherwise it is left to the
- * disposable environment and a completed run fails, without ever replacing a failure already in flight.
+ * disposable environment and a completed run fails, without ever replacing a failure already in flight. The success
+ * line is printed only after that verified teardown.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
-use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
 use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Attempt;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
@@ -95,6 +96,7 @@ try {
         public ?Attempt $attempt = null;
         public ?Throwable $first = null;
         public int $releases = 0;
+        public bool $released = false;
     };
     try {
         $owner->scope(static function (Owner $scope) use ($pdo, $plan, $lock, $lockCall, $track): void {
@@ -108,7 +110,8 @@ try {
                 // Called at most once, only when qualified; the resource is stopped afterwards in every case.
                 $scope->stopAfterCompositeFailure($primary, static function () use ($pdo, $lock, $lockCall, $track): void {
                     ++$track->releases;
-                    $lockCall($pdo, "SELECT RELEASE_LOCK('$lock')"); // Throws unless the release was affirmative.
+                    $lockCall($pdo, "SELECT RELEASE_LOCK('$lock')"); // Throws unless affirmative with its cursor closed.
+                    $track->released = true; // Only after the trusted release completed.
                 });
 
                 throw $primary; // The exact primary, never replaced.
@@ -116,23 +119,17 @@ try {
         });
         php_persistence_example_assert(false, 'The rejected operation must fail');
     } catch (Throwable $escaped) {
-        // Only the exact first Throwable of the tracked operation is the expected path. Anything else (an acquisition,
-        // admission or proof failure) is not interpreted here and propagates unchanged.
-        if ($track->first === null || $escaped !== $track->first) {
+        // Only the fully proven expected failure is handled here. Anything else (an acquisition, admission or proof
+        // failure, another failure, missing evidence, a failed or unfinished release) propagates as the exact Throwable.
+        $rejected = $track->attempt;
+        $evidence = $rejected === null || $track->first === null ? null : $owner->failureOf($rejected, $track->first);
+        if (!php_persistence_example_composite_failure_expected($escaped, $track->first, $evidence, $rejected?->settlement(), $owner->isStopped(), $track->acquired, $track->releases, $track->released)) {
             throw $escaped;
         }
     }
     unset($escaped);
-    $rejected = $track->attempt;
-    $evidence = $rejected === null || $track->first === null ? null : $owner->failureOf($rejected, $track->first);
-    php_persistence_example_assert(
-        $track->acquired && $evidence !== null && $evidence->settlement->disposition === Disposition::IdleConfirmed && $rejected->settlement() === $evidence->settlement,
-        'The known primary is the tracked operation\'s exact first failure with its confirmed idle end',
-    );
-    php_persistence_example_assert($track->releases === 1 && $owner->isStopped(), 'One qualified release ran, then the composite stop is sticky');
     php_persistence_example_assert($scalar($observer, "SELECT IS_FREE_LOCK('$lock')") === '1', 'The qualified cleanup released the lock');
     php_persistence_example_assert($scalar($observer, "SELECT u FROM $table WHERE id=2") === '20', 'The rejected write left no trace');
-    echo "Resource scopes: Basic Owned commit under a held Host lock, one root commit for a joined scope, one qualified release then a sticky stop.\n";
 } catch (Throwable $caught) {
     $failure = $caught;
     throw $caught;
@@ -152,3 +149,5 @@ try {
         }
     }
 }
+// Reached only after the verified teardown dropped the fixture.
+echo "Resource scopes: Basic Owned commit under a held Host lock, one root commit for a joined scope, one qualified release then a sticky stop.\n";

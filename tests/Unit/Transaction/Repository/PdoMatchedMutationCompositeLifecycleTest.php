@@ -8,9 +8,14 @@ use Closure;
 use Fiber;
 use LogicException;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum as Ownership;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\MatchedMutationExecutionException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionExecutionException;
@@ -22,13 +27,16 @@ use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationOwnerRegistrati
 use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationResourceProof;
 use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationResourceFrame as Frame;
 use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationTarget;
+use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Attempt;
 use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
 use Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim as Claim;
 use Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionLease;
 use Maatify\PhpPersistence\Transaction\ValueObject\MatchedMutationIdentityDomain as Domain;
 use PDO;
 use PDOException;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -456,5 +464,367 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         $execution = new MatchedMutationExecution($pdo, static fn(): bool => true, new MatchedMutationFailureRecorder(), $same);
         self::assertTrue($execution->runTarget(MatchedMutationTarget::identity(self::plan(), self::plan()->normalizeIdentity(1)), ['v' => 1], Ownership::Owned, false), 'Control: the same session runs normally.');
         self::assertSame(['begin', 'commit'], $pdo->controls);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function enclosingKinds(): iterable
+    {
+        yield 'Basic scope, expected idle, observed active' => [false];
+        yield 'root or subordinate scope, expected active, observed idle' => [true];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('enclosingKinds')]
+    public function testTheSameSessionWithContradictedExpectedActivityIsALossOfTheEnclosingResourceNotANoAccessRefusal(bool $joinsHost): void
+    {
+        // The actual shared engine, with the frame's exact snapshot: only the stable activity contradicts the frame.
+        $pdo = self::pdo(! $joinsHost);
+        $snapshot = self::snapshot($pdo);
+        $recorder = new MatchedMutationFailureRecorder();
+        $execution = new MatchedMutationExecution($pdo, static fn(): bool => true, $recorder, $snapshot);
+
+        $failure = self::thrown(static fn() => $execution->runTarget(MatchedMutationTarget::identity(self::plan(), self::plan()->normalizeIdentity(1)), ['v' => 1], $joinsHost ? Ownership::JoinHost : Ownership::Owned, false));
+
+        self::assertInstanceOf(MatchedMutationExecutionException::class, $failure);
+        $settlement = $execution->settlement();
+        self::assertNotNull($settlement);
+        self::assertSame(Disposition::DiscardRequired, $settlement->disposition, 'Never the NoAccess of a known refusal.');
+        self::assertSame($joinsHost ? Transaction::HostLost : Transaction::Unknown, $settlement->transactionOutcome);
+        self::assertNull($settlement->sqlState, 'No invented driver evidence.');
+        $evidence = $recorder->evidenceFor($failure, $settlement);
+        self::assertSame([Source::LibraryDetected, Site::AdmissionEligibility], [$evidence->source, $evidence->site]);
+        self::assertSame([], $pdo->controls, 'No transaction control and no recovery SQL.');
+
+        // Control: the same observation without an enclosing frame stays the ordinary standalone known refusal.
+        $pdo = self::pdo(! $joinsHost);
+        $standalone = new MatchedMutationExecution($pdo, static fn(): bool => true, new MatchedMutationFailureRecorder());
+        $refusal = self::thrown(static fn() => $standalone->runTarget(MatchedMutationTarget::identity(self::plan(), self::plan()->normalizeIdentity(1)), ['v' => 1], $joinsHost ? Ownership::JoinHost : Ownership::Owned, false));
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, $refusal);
+        self::assertSame(Disposition::NoAccess, $standalone->settlement()?->disposition);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('enclosingKinds')]
+    public function testAnOperationWhoseEligibilityFailsUnderAQualifiedFrameStopsItAndTheNextHostWorkIsRefused(bool $joinsHost): void
+    {
+        // The scripted class fails the actual eligibility predicate; under a frame that already qualified the connection
+        // that is a contradiction of the frame, not a standalone NoAccess refusal.
+        $pdo = self::pdo($joinsHost);
+        [$owner, , $frame] = $joinsHost ? self::root($pdo) : self::basic($pdo); // The frame is held, as its call frame does.
+        $attempt = $owner->newAttempt();
+        $failure = self::thrown(static fn() => $attempt->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
+
+        self::assertInstanceOf(TransactionExecutionException::class, $failure);
+        self::assertSame(Disposition::DiscardRequired, $attempt->settlement()?->disposition);
+        $evidence = $owner->failureOf($attempt, $failure);
+        self::assertNotNull($evidence, 'The exact first is the attempt\'s own first.');
+        self::assertSame($attempt->settlement(), $evidence->settlement);
+        self::assertSame([Source::LibraryDetected, Site::AdmissionEligibility], [$evidence->source, $evidence->site]);
+        self::assertTrue(Claim::isRetired($pdo));
+        $callbacks = new CompositeCallCounter();
+        $refused = self::thrown(static fn() => $owner->hostWork(static function () use ($callbacks): void {
+            ++$callbacks->calls;
+        }));
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, $refused);
+        $owner->stopAfterCompositeFailure($failure, static function () use ($callbacks): void {
+            ++$callbacks->calls;
+        });
+        self::assertSame(0, $callbacks->calls, 'No trusted callback and no cleanup for a contradicted resource.');
+        self::assertSame([], $pdo->calls, 'No outer driver call.');
+        self::assertSame([], $pdo->controls);
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $frame), 'The contradicted frame is fenced.');
+
+        // Control: outside every frame the same predicate is the ordinary known refusal, and nothing is stopped.
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $attempt = $owner->newAttempt();
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::thrown(static fn() => $attempt->runByIdentity($pdo, self::plan(), 1, ['v' => 1])));
+        self::assertSame(Disposition::NoAccess, $attempt->settlement()?->disposition);
+        self::assertFalse($owner->isStopped());
+    }
+
+    /**
+     * The attempt's own private terminal handoff, the exact code path every bound operation ends with.
+     */
+    private static function handOff(Attempt $attempt, MatchedMutationOwnerRegistration $registration, PDO $pdo, TransactionConnectionLease $lease, MatchedMutationSettlementDTO $settlement, ?Throwable $first): void
+    {
+        $call = Closure::bind(static function (Attempt $bound) use ($registration, $pdo, $lease, $settlement, $first): void {
+            $bound->handOff($registration, $pdo, $lease, false, $settlement, $first, null, true, false);
+        }, null, Attempt::class);
+        $call($attempt);
+    }
+
+    public function testAFreshInvocationWhileAnEarlierOperationIsPendingKeepsThatOperationFromReopeningEligibility(): void
+    {
+        foreach (['control', 'fresh refusal while pending'] as $case) {
+            $pdo = self::pdo();
+            [$owner, $registration, $frame] = self::basic($pdo);
+            // SEEDED: the earlier operation's lease is taken through the registry exactly as its attempt takes it.
+            $earlier = $owner->newAttempt();
+            $lease = Claim::acquireChildLease($pdo, $registration);
+            if ($case !== 'control') {
+                $refusal = self::thrown(static fn() => $owner->newAttempt()->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
+                self::assertInstanceOf(InvalidTransactionConfigurationException::class, $refusal, 'Refused in memory while the earlier operation is pending.');
+                self::assertTrue(Claim::isChildLeaseCurrent($pdo, $lease), 'The earlier operation keeps its own lease and gate.');
+            }
+            $first = new LogicException('the earlier operation\'s exact first');
+            $idle = new MatchedMutationSettlementDTO(Effect::NoMatch, Transaction::RolledBack, Disposition::IdleConfirmed, null, null, null);
+
+            self::handOff($earlier, $registration, $pdo, $lease, $idle, $first);
+
+            self::assertSame(Disposition::IdleConfirmed, $earlier->settlement()?->disposition, "$case: its normal result is unchanged.");
+            self::assertFalse($owner->isStopped(), "$case: an authentic handback.");
+            self::assertTrue(Claim::isFrameGateOpen($pdo, $frame), "$case: the lease was handed back.");
+            self::assertSame($case === 'control' ? $first : null, $frame->candidate, $case);
+            $cleanups = new CompositeCallCounter();
+            $owner->stopAfterCompositeFailure($first, static function () use ($cleanups): void {
+                ++$cleanups->calls;
+            });
+            self::assertSame($case === 'control' ? 1 : 0, $cleanups->calls, $case);
+            self::assertSame([], $pdo->calls, "$case: no driver call by the library.");
+        }
+    }
+
+    /** The consumer-shaped trusted lock statement on the exact raw PDO: affirmative with its cursor closed, or a throw. */
+    private static function lockCall(PDO $raw, string $sql): void
+    {
+        $statement = $raw->query($sql);
+        if (! $statement instanceof PDOStatement) {
+            throw new RuntimeException('The lock call was not acknowledged.');
+        }
+        $row = $statement->fetch(PDO::FETCH_NUM);
+        if ($statement->closeCursor() !== true || ! is_array($row) || ! in_array($row[0] ?? null, [1, '1'], true)) {
+            throw new RuntimeException('The lock call was not affirmative.');
+        }
+    }
+
+    private static function idle(): MatchedMutationSettlementDTO
+    {
+        return new MatchedMutationSettlementDTO(Effect::NoMatch, Transaction::RolledBack, Disposition::IdleConfirmed, null, null, null);
+    }
+
+    /** @return iterable<string, array{string, array<string, Throwable|false>, array<string, list<int|string|null>>}> */
+    public static function lockFailures(): iterable
+    {
+        yield 'acquisition cursor close failed' => ['acquire', ['close:lock:1' => false], []];
+        yield 'acquisition not affirmative' => ['acquire', [], ['lock:1' => [0]]];
+        yield 'acquisition not acknowledged' => ['acquire', ['query:lock:1' => false], []];
+        yield 'release not affirmative' => ['release', [], ['lock:2' => [0]]];
+        yield 'release threw' => ['release', ['query:lock:2' => new PDOException('server gone')], []];
+        yield 'release freed the lock but its cursor close failed' => ['release', ['close:lock:2' => false], []];
+    }
+
+    /**
+     * SIMULATED through the actual owner hostWork with a scripted emitting statement: a trusted acquisition or release
+     * that fails (a false or non-affirmative result, a throw, a failed cursor close) escapes as its exact Throwable, an
+     * earlier operation's receipt stays as it was, and nothing participates afterwards: no probe, no cleanup.
+     */
+    /**
+     * @param array<string, Throwable|false> $faults
+     * @param array<string, list<int|string|null>> $values
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('lockFailures')]
+    public function testAFailedTrustedLockCallInsideHostWorkEscapesExactlyAndNothingParticipatesAfterwards(string $at, array $faults, array $values): void
+    {
+        $pdo = self::pdo();
+        $pdo->faults = $faults;
+        $pdo->sessionValues = $values;
+        [$owner, $registration, $frame] = self::basic($pdo);
+        $earlier = null;
+        $failure = self::thrown(static function () use ($owner, $pdo, $registration, &$earlier): void {
+            $owner->hostWork(static fn(PDO $raw) => self::lockCall($raw, "SELECT GET_LOCK('l', 0)"));
+            // SEEDED earlier operation, ended through its actual terminal handoff with a confirmed idle end.
+            $earlier = $owner->newAttempt();
+            self::handOff($earlier, $registration, $pdo, Claim::acquireChildLease($pdo, $registration), self::idle(), null);
+            $owner->hostWork(static fn(PDO $raw) => self::lockCall($raw, "SELECT RELEASE_LOCK('l')"));
+        });
+
+        self::assertNotNull($failure);
+        self::assertTrue(str_ends_with($pdo->calls[count($pdo->calls) - 1], ':lock'), 'The failing trusted statement was the last driver call: no probe followed.');
+        $seen = $pdo->calls;
+        self::assertTrue($owner->isStopped());
+        self::assertSame($failure, $frame->stopFirst, 'The exact Throwable of the callback is the first cause.');
+        if ($at === 'release') {
+            self::assertInstanceOf(Attempt::class, $earlier);
+            self::assertSame(Disposition::IdleConfirmed, $earlier->settlement()?->disposition, 'The earlier receipt is unchanged.');
+        }
+        $cleanups = new CompositeCallCounter();
+        $owner->stopAfterCompositeFailure($failure, static function () use ($cleanups): void {
+            ++$cleanups->calls;
+        });
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::thrown(static fn() => $owner->hostWork(static function () use ($cleanups): void {
+            ++$cleanups->calls;
+        })));
+        self::assertSame(0, $cleanups->calls, 'A hostWork failure is never qualified.');
+        self::assertSame($seen, $pdo->calls, 'Nothing participated afterwards.');
+        self::assertSame([], $pdo->controls);
+    }
+
+    /** @return iterable<string, array{array<string, Throwable|false>, array<string, list<int|string|null>>}> */
+    public static function releaseFailures(): iterable
+    {
+        yield 'release not affirmative' => [[], ['lock:1' => [0]]];
+        yield 'release threw' => [['query:lock:1' => new PDOException('server gone')], []];
+        yield 'release freed the lock but its cursor close failed' => [['close:lock:1' => false], []];
+    }
+
+    /**
+     * SIMULATED: a qualified cleanup whose trusted release fails is called exactly once; its Throwable stays secondary,
+     * the exact first and the operation's receipt are preserved, and nothing follows the release statement.
+     */
+    /**
+     * @param array<string, Throwable|false> $faults
+     * @param array<string, list<int|string|null>> $values
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('releaseFailures')]
+    public function testAFailedReleaseInsideAQualifiedCleanupStaysSecondaryAndKeepsTheExactFirstAndReceipt(array $faults, array $values): void
+    {
+        $pdo = self::pdo();
+        $pdo->faults = $faults;
+        $pdo->sessionValues = $values;
+        [$owner, $registration, $frame] = self::basic($pdo);
+        $first = new DuplicateFirst('the operation\'s exact first');
+        $operation = $owner->newAttempt();
+        self::handOff($operation, $registration, $pdo, Claim::acquireChildLease($pdo, $registration), self::idle(), $first);
+        $receipt = $operation->settlement();
+        $cleanups = new CompositeCallCounter();
+
+        $owner->stopAfterCompositeFailure($first, static function () use ($pdo, $cleanups): void {
+            ++$cleanups->calls;
+            self::lockCall($pdo, "SELECT RELEASE_LOCK('l')");
+        });
+
+        self::assertSame(1, $cleanups->calls);
+        self::assertNotNull($frame->secondary, 'The release failure is kept as secondary only.');
+        self::assertNotSame($first, $frame->secondary);
+        self::assertSame($first, $frame->stopFirst, 'The exact first stays the primary.');
+        self::assertSame($receipt, $operation->settlement());
+        self::assertSame($receipt, $owner->failureOf($operation, $first)?->settlement);
+        self::assertTrue($owner->isStopped());
+        self::assertTrue(str_ends_with($pdo->calls[count($pdo->calls) - 1], ':lock'), 'Nothing followed the release statement.');
+        self::assertSame([], $pdo->controls);
+    }
+
+    public function testADiscardRequiredOperationAnEarlierFrameAndAnEnclosingFramesCandidateGetZeroCleanup(): void
+    {
+        // DiscardRequired: the operation's actual handoff retires; there is no candidate.
+        $pdo = self::pdo();
+        [$owner, $registration, $frame] = self::basic($pdo);
+        $first = new LogicException('first');
+        $discarded = new MatchedMutationSettlementDTO(Effect::NotRun, Transaction::Unknown, Disposition::DiscardRequired, Stage::Update, null, null);
+        self::handOff($owner->newAttempt(), $registration, $pdo, Claim::acquireChildLease($pdo, $registration), $discarded, $first);
+        $cleanups = new CompositeCallCounter();
+        $owner->stopAfterCompositeFailure($first, static function () use ($cleanups): void {
+            ++$cleanups->calls;
+        });
+        self::assertSame(0, $cleanups->calls, 'DiscardRequired');
+        self::assertNull($frame->candidate);
+
+        // Next scope: a candidate of an earlier Basic frame that was handed back is never this frame's.
+        $pdo = self::pdo();
+        [$owner, $registration, $earlier] = self::basic($pdo);
+        self::handOff($owner->newAttempt(), $registration, $pdo, Claim::acquireChildLease($pdo, $registration), self::idle(), $first);
+        self::assertSame($first, $earlier->candidate, 'Control: the earlier frame had it.');
+        self::assertTrue(Claim::enterProof($pdo, $earlier));
+        self::assertTrue(Claim::handBackFrame($pdo, $earlier));
+        $next = new Frame(false, false, Claim::acquireLease($pdo, $registration));
+        self::assertTrue(Claim::openFrame($pdo, $next, true));
+        $next->session = $earlier->session;
+        self::assertTrue(Claim::beginWork($pdo, $next));
+        $owner->stopAfterCompositeFailure($first, static function () use ($cleanups): void {
+            ++$cleanups->calls;
+        });
+        self::assertSame(0, $cleanups->calls, 'next scope');
+
+        // Current frame: the root's candidate is not the current subordinate scope's.
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root] = self::root($pdo);
+        // The child's actual terminal handoff as a JoinHost child of the root.
+        $joined = Closure::bind(static function (Attempt $bound) use ($registration, $pdo, $first): void {
+            $bound->handOff($registration, $pdo, Claim::acquireChildLease($pdo, $registration), false, new MatchedMutationSettlementDTO(Effect::NoMatch, Transaction::HostActive, Disposition::HostActiveConfirmed, null, null, null), $first, null, true, true);
+        }, null, Attempt::class);
+        $joined($owner->newAttempt());
+        self::assertSame($first, $root->candidate, 'Control: the root frame has the candidate.');
+        $escaped = self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($first, $cleanups): void {
+            $scope->stopAfterCompositeFailure($first, static function () use ($cleanups): void {
+                ++$cleanups->calls;
+            });
+        }));
+        self::assertSame(0, $cleanups->calls, 'current frame');
+        self::assertSame($first, $escaped, 'The reported primary is the scope\'s recorded first.');
+        self::assertSame([], $pdo->calls);
+    }
+
+    public function testAnInterruptedBasicAdmissionIsFencedThroughTheActualProtectedLifecycle(): void
+    {
+        $pdo = self::pdo();
+        $owner = Owner::strictIdentity($pdo);
+        $registration = self::registration($owner);
+        $frame = new Frame(false, false, Claim::acquireLease($pdo, $registration));
+        $ran = new CompositeCallCounter();
+        $pdo->onEvent = static function (string $event): void {
+            if (str_starts_with($event, 'query:probe:')) {
+                Fiber::suspend('inside the admission read');
+            }
+        };
+        // Internal test seam: the owner's own private lifecycle, with an admission that performs a real driver read.
+        $admit = static function () use ($pdo, $frame): array {
+            [$session] = (new MatchedMutationDriver($pdo, static fn(): bool => Claim::isProofGateOpen($pdo, $frame)))->inspect(Stage::Probe);
+
+            return $session;
+        };
+        $run = Closure::bind(static fn(Owner $bound): mixed => $bound->runFrame($pdo, $registration, $frame, static function () use ($ran): string {
+            ++$ran->calls;
+
+            return 'payload';
+        }, $admit), null, Owner::class);
+        $fiber = new Fiber(static fn() => $run($owner));
+        self::assertSame('inside the admission read', $fiber->start());
+        $seen = $pdo->calls;
+        unset($fiber);
+        gc_collect_cycles();
+
+        self::assertSame(0, $ran->calls, 'The callback never ran.');
+        self::assertTrue($owner->isStopped(), 'The interrupted admission fenced the frame.');
+        self::assertSame($seen, $pdo->calls, 'No further driver call.');
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $frame));
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::thrown(static fn() => $owner->scope(static fn(): int => 1)));
+    }
+
+    public function testAnInterruptedSubordinateHandbackProofFencesTheScopeAndTheRootSendsNothing(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $pdo->onEvent = static function (string $event): void {
+            if (str_starts_with($event, 'query:probe:')) {
+                Fiber::suspend('inside the handback proof');
+            }
+        };
+        $fiber = new Fiber(static fn() => $owner->scope(static fn(): string => 'payload'));
+        self::assertSame('inside the handback proof', $fiber->start());
+        $seen = $pdo->calls;
+        unset($fiber);
+        gc_collect_cycles();
+
+        self::assertTrue($owner->isStopped());
+        self::assertSame($seen, $pdo->calls);
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $root), 'The root frame is not usable again.');
+        Claim::leaveRootCallback($pdo, $lease);
+        self::assertFalse(Claim::isRootGateOpen($pdo, $lease), 'The root sends nothing more.');
+    }
+
+    public function testAScopeThatReturnsAfterAStopWithNoRecordedCauseFailsWithTheLibrarysOwnException(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, , $root] = self::root($pdo);
+        // A stop recorded without any Throwable (as by another participant's authority loss): no cause is alive.
+        $escaped = self::thrown(static fn() => $owner->scope(static function () use ($pdo): string {
+            Claim::stopAuthority($pdo);
+
+            return 'payload';
+        }));
+
+        self::assertInstanceOf(TransactionExecutionException::class, $escaped);
+        self::assertSame('The resource scope was stopped or left work unfinished and returns no payload.', $escaped->getMessage());
+        self::assertSame($escaped, $root->stopFirst, 'The fallback is the recorded first from now on.');
+        self::assertSame([], $pdo->calls, 'No proof and no other driver call.');
     }
 }

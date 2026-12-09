@@ -34,6 +34,16 @@ final class MatchedMutationResourceFrame
      */
     public ?TransactionConnectionLease $operation = null;
 
+    /**
+     * Eligibility freshness, kept apart from the operation's lease and gate identity: the number of fresh first invocations
+     * of this owner's attempts seen while this frame was current, and the value it had when the current operation took
+     * its lease. A later fresh invocation, even one refused while that operation is still pending, makes them differ, so
+     * the earlier operation's own handoff can no longer offer a candidate; its lease, gate and result are untouched.
+     */
+    public int $invocations = 0;
+
+    public int $operationInvocation = -1;
+
     /** Whether this frame's one cleanup window was already consumed. */
     public bool $cleanupUsed = false;
 

@@ -4,9 +4,24 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Tests\Unit\Transaction\Repository;
 
+use Closure;
+use DomainException;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO as Evidence;
+use Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO as Receipt;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum as Site;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum as Source;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum as Stage;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOperationOutcomeEnum as Effect;
+use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum as Transaction;
+use Maatify\PhpPersistence\Transaction\Repository\MatchedMutationTerminalRecord;
+use Maatify\PhpPersistence\Transaction\Repository\PdoBoundMatchedMutationAttempt as Attempt;
+use Maatify\PhpPersistence\Transaction\Repository\PdoMatchedMutationOwner as Owner;
+use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Throwable;
 
 /**
  * Executes the shipped shared fixture teardown of the installed consumer scenarios (harness/fixture-session-cleanup.php,
@@ -169,13 +184,133 @@ final class CompositeHarnessCleanupTest extends TestCase
         self::assertSame('', $trace, 'A failed run reads no session and sends no DDL.');
     }
 
-    public function testTheHarnessRegistersEachSessionBeforeWorkAndTreatsOnlyTheTrackedFirstAsExpected(): void
+    public function testTheHarnessRegistersEachSessionBeforeWorkThroughTheStrictIdentityRead(): void
     {
         $source = (string) file_get_contents(self::HARNESS);
         self::assertSame(2, substr_count($source, '$sessions[] = fixtureSessionId('), 'Both Host sessions are registered through the strict identity read.');
         self::assertStringNotContainsString("scopeValue(\$pdo, 'SELECT CONNECTION_ID()')", $source);
-        self::assertSame(2, substr_count($source, 'throw $escaped;'), 'An unexpected Throwable is rethrown unchanged, never interpreted.');
-        self::assertStringContainsString('$owner->failureOf($failed, $first)', $source, 'The expected failure is proven by its exact evidence.');
         self::assertStringNotContainsString('function scopeSessionEnded', $source, 'No second session-end helper.');
+    }
+
+    /** The exact text between two markers of the harness, excluding both. */
+    private static function between(string $start, string $end): string
+    {
+        $source = (string) file_get_contents(self::HARNESS);
+        $from = strpos($source, $start);
+        self::assertNotFalse($from, $start);
+        $from += strlen($start);
+        $to = strpos($source, $end, $from);
+        self::assertNotFalse($to, $end);
+
+        return substr($source, $from, $to - $from);
+    }
+
+    private static function receipt(Disposition $disposition = Disposition::IdleConfirmed, Transaction $transaction = Transaction::RolledBack): Receipt
+    {
+        return new Receipt(Effect::NotRun, $transaction, $disposition, Stage::Update, '23000', 1062);
+    }
+
+    private static function evidence(Receipt $receipt, bool $duplicate = true): Evidence
+    {
+        return new Evidence(Source::ExternalCallThrew, Site::TargetUpdateExecute, PDO::ERRMODE_EXCEPTION, '23000', 1062, $duplicate, $receipt);
+    }
+
+    /**
+     * Runs the harness's actual trusted `scopeLock`, its actual qualified release closure (at most once per run, a
+     * Throwable kept as secondary as the library does) and its actual catch block, with a scripted Host connection for
+     * the release statement, a real issued attempt whose receipt is set in memory and a duck-typed owner double.
+     *
+     * @param array{acquired?: bool, receipt?: Receipt, evidence?: ?Evidence, stopped?: bool, cleanups?: int, escaped?: string} $facts
+     * @param list<string|false|RuntimeException|array{mixed, bool|RuntimeException}> $releaseReads
+     *
+     * @return array{rethrown: ?Throwable, primary: Throwable, trace: list<string>}
+     */
+    private static function decide(array $facts, array $releaseReads = ['1']): array
+    {
+        if (!function_exists('scopeLock')) {
+            eval('function scopeLock(PDO $raw, string $sql): void' . "\n" . self::between("function scopeLock(PDO \$raw, string \$sql): void\n", "\n}\n") . "\n}\n");
+        }
+        $cleanup = self::between('$context->stopAfterCompositeFailure($primary, ', ");\n\n                throw \$primary;");
+        $catch = self::between("        scopeAssert(false, 'The primary must escape');\n", "    scopeAssert(\$lockFree(), 'The qualified cleanup released the lock');");
+
+        $primary = new DomainException('Duplicate entry for key uq');
+        $receipt = $facts['receipt'] ?? self::receipt();
+        $failed = Owner::strictIdentity(new MatchedMutationScriptedPdo())->newAttempt();
+        $set = Closure::bind(static function (Attempt $bound) use ($receipt): void {
+            $bound->terminal = new MatchedMutationTerminalRecord($receipt, null);
+        }, null, Attempt::class);
+        $set($failed);
+        $first = ($facts['escaped'] ?? 'first') === 'none' ? null : $primary;
+        $evidence = array_key_exists('evidence', $facts) ? $facts['evidence'] : self::evidence($receipt);
+        $owner = new class ($failed, $first, $evidence, $facts['stopped'] ?? true) {
+            public function __construct(private readonly object $attempt, private readonly ?Throwable $first, private readonly ?Evidence $evidence, private readonly bool $stopped) {}
+
+            public function failureOf(object $attempt, Throwable $failure): ?Evidence
+            {
+                return $attempt === $this->attempt && $failure === $this->first ? $this->evidence : null;
+            }
+
+            public function isStopped(): bool
+            {
+                return $this->stopped;
+            }
+        };
+        $input = match ($facts['escaped'] ?? 'first') {
+            'first' => $primary,
+            'twin' => new DomainException('Duplicate entry for key uq'),
+            default => new RuntimeException('The primary must escape'),
+        };
+        $pdo = new RootFixtureCleanupObserver($releaseReads);
+        $lock = 'consumer_lock';
+        $acquired = $facts['acquired'] ?? true;
+        $calls = 0;
+        $released = false;
+        $runs = $facts['cleanups'] ?? 1;
+        $rethrown = null;
+        try {
+            eval("\$release = $cleanup;\nfor (\$run = 0; \$run < \$runs; ++\$run) { try { \$release(); } catch (Throwable) { } }\ntry {\n    throw \$input;\n" . $catch . "\n");
+        } catch (Throwable $out) {
+            $rethrown = $out;
+        }
+
+        return ['rethrown' => $rethrown, 'primary' => $input, 'trace' => $pdo->trace];
+    }
+
+    public function testTheHarnessConsumesOnlyTheProvenDuplicateWithOneCompletedAffirmativeRelease(): void
+    {
+        $result = self::decide([]);
+
+        self::assertNull($result['rethrown']);
+        self::assertSame(['query', 'close'], $result['trace']);
+    }
+
+    /** @return iterable<string, array{array{acquired?: bool, receipt?: Receipt, evidence?: ?Evidence, stopped?: bool, cleanups?: int, escaped?: string}, list<string|false|RuntimeException|array{mixed, bool|RuntimeException}>}> */
+    public static function harnessRethrown(): iterable
+    {
+        $receipt = self::receipt();
+        yield 'release freed the lock but its cursor close failed' => [[], [['1', false]]];
+        yield 'release not affirmative' => [[], ['0']];
+        yield 'release threw' => [[], [new RuntimeException('server gone')]];
+        yield 'not the verified duplicate (E1 false)' => [['receipt' => $receipt, 'evidence' => self::evidence($receipt, false)], ['1']];
+        yield 'evidence of another receipt' => [['evidence' => self::evidence(self::receipt())], ['1']];
+        yield 'rollback not confirmed' => [['receipt' => $unknown = self::receipt(Disposition::IdleConfirmed, Transaction::Unknown), 'evidence' => self::evidence($unknown)], ['1']];
+        yield 'owner not stopped' => [['stopped' => false], ['1']];
+        yield 'acquisition not affirmative' => [['acquired' => false], ['1']];
+        yield 'release never ran' => [['cleanups' => 0], []];
+        yield 'release ran twice' => [['cleanups' => 2], ['1', '1']];
+        yield 'a same-type twin escaped' => [['escaped' => 'twin'], ['1']];
+        yield 'no primary: the success assertion escaped' => [['escaped' => 'none'], ['1']];
+    }
+
+    /**
+     * @param array{acquired?: bool, receipt?: Receipt, evidence?: ?Evidence, stopped?: bool, cleanups?: int, escaped?: string} $facts
+     * @param list<string|false|RuntimeException|array{mixed, bool|RuntimeException}> $reads
+     */
+    #[DataProvider('harnessRethrown')]
+    public function testTheHarnessRethrowsTheExactEscapingThrowableForAnyUnprovenFact(array $facts, array $reads): void
+    {
+        $result = self::decide($facts, $reads);
+
+        self::assertSame($result['primary'], $result['rethrown']);
     }
 }

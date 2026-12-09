@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 use Maatify\PhpPersistence\Exception\PhpPersistenceExceptionInterface;
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
-use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum as Outcome;
 use Maatify\PhpPersistence\Transaction\Exception\InvalidTransactionConfigurationException;
 use Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException;
@@ -114,8 +113,9 @@ try {
     $calls = 0;
     $failed = null;
     $acquired = false;
+    $released = false;
     try {
-        $owner->scope(static function (Owner $context) use ($pdo, $plan, $lock, $lockFree, &$first, &$calls, &$failed, &$acquired): void {
+        $owner->scope(static function (Owner $context) use ($pdo, $plan, $lock, $lockFree, &$first, &$calls, &$failed, &$acquired, &$released): void {
             $context->hostWork(static fn(PDO $raw) => scopeLock($raw, "SELECT GET_LOCK('$lock', 0)"));
             $acquired = !$lockFree();
             $failed = $context->newAttempt();
@@ -123,9 +123,10 @@ try {
                 $failed->runByIdentity($pdo, $plan, 2, ['u' => 10]);
             } catch (Throwable $primary) {
                 $first = $primary;
-                $context->stopAfterCompositeFailure($primary, static function () use ($pdo, $lock, &$calls): void {
+                $context->stopAfterCompositeFailure($primary, static function () use ($pdo, $lock, &$calls, &$released): void {
                     ++$calls;
-                    scopeLock($pdo, "SELECT RELEASE_LOCK('$lock')");
+                    scopeLock($pdo, "SELECT RELEASE_LOCK('$lock')"); // Throws unless affirmative with its cursor closed.
+                    $released = true;
                 });
 
                 throw $primary;
@@ -133,14 +134,13 @@ try {
         });
         scopeAssert(false, 'The primary must escape');
     } catch (Throwable $escaped) {
-        // Only the tracked operation's exact first failure is expected; anything else propagates unchanged.
-        if ($first === null || $escaped !== $first) {
+        // Only the fully proven expected failure is handled; anything else, a failed release included, propagates unchanged.
+        $evidence = $failed === null || $first === null ? null : $owner->failureOf($failed, $first);
+        if (!compositeFailureExpected($escaped, $first, $evidence, $failed?->settlement(), $owner->isStopped(), $acquired, $calls, $released)) {
             throw $escaped;
         }
     }
-    $evidence = $failed === null || $first === null ? null : $owner->failureOf($failed, $first);
-    scopeAssert($acquired && $evidence !== null && $evidence->settlement->disposition === Disposition::IdleConfirmed && $failed?->settlement() === $evidence->settlement, 'The failure is the tracked operation\'s exact first with its confirmed idle end');
-    scopeAssert($calls === 1 && $lockFree() && $owner->isStopped(), 'One cleanup, the lock released, the owner stopped');
+    scopeAssert($lockFree(), 'The qualified cleanup released the lock');
     try {
         $owner->scope(static fn(): int => 1);
         scopeAssert(false, 'A stopped owner takes no scope');

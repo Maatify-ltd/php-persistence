@@ -299,3 +299,35 @@ function php_persistence_example_session_ended(PDO $observer, string $session): 
 
     return false;
 }
+
+/**
+ * The resource scope example's one expected failure, decided from the actual tracked facts only: the escaping Throwable
+ * is exactly the tracked operation's first, `failureOf()` maps it to that operation's same historical receipt, the
+ * failure is the verified intended duplicate key (DEC-052 E1), the operation's own rollback and idle end are confirmed,
+ * the owner is stopped, the trusted acquisition was affirmative, and the qualified release ran exactly once and
+ * completed affirmatively with its cursor closed. Anything else is not the expected path: the caller rethrows the exact
+ * escaping Throwable unchanged (a failed release stays a secondary failure and never replaces it).
+ */
+function php_persistence_example_composite_failure_expected(
+    Throwable $escaped,
+    ?Throwable $first,
+    ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO $evidence,
+    ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO $receipt,
+    bool $stopped,
+    bool $acquired,
+    int $releases,
+    bool $released,
+): bool {
+    return $first !== null
+        && $escaped === $first
+        && $evidence !== null
+        && $receipt !== null
+        && $evidence->settlement === $receipt
+        && $evidence->verifiedTargetExecuteDuplicate
+        && $receipt->disposition === Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum::IdleConfirmed
+        && $receipt->transactionOutcome === Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum::RolledBack
+        && $stopped
+        && $acquired
+        && $releases === 1
+        && $released;
+}

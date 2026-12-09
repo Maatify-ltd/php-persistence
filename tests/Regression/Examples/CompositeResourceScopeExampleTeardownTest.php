@@ -81,10 +81,11 @@ final class CompositeResourceScopeExampleTeardownTest extends TestCase
 
     public function testACompletedRunWithAProvenSessionEndDropsTheFixture(): void
     {
-        [$status, , , $trace] = $this->tail('$observer->setReads([\'0\']);', false);
+        [$status, $out, , $trace] = $this->tail('$observer->setReads([\'0\']);', false);
 
         self::assertSame(0, $status);
         self::assertSame('query,close,ddl', $trace);
+        self::assertStringContainsString('Resource scopes:', $out, 'The success line is printed only after the verified drop.');
     }
 
     public function testACompletedRunWithoutAProvenSessionEndLeavesTheFixtureAndFails(): void
@@ -95,6 +96,7 @@ final class CompositeResourceScopeExampleTeardownTest extends TestCase
         self::assertStringContainsString('left for the disposable environment', $err);
         self::assertStringContainsString('The Host session end was not proven', $out . $err);
         self::assertStringNotContainsString('ddl', $trace);
+        self::assertStringNotContainsString('Resource scopes:', $out, 'No success line without a verified teardown.');
     }
 
     public function testAnUnacknowledgedDropFailsACompletedRun(): void
@@ -104,6 +106,7 @@ final class CompositeResourceScopeExampleTeardownTest extends TestCase
         self::assertSame(255, $status);
         self::assertStringContainsString('The fixture cleanup was not acknowledged.', $out . $err);
         self::assertSame('query,close,ddl', $trace);
+        self::assertStringNotContainsString('Resource scopes:', $out);
     }
 
     public function testAFailureInFlightSendsNoDdlAndIsNeverReplaced(): void
@@ -115,6 +118,7 @@ final class CompositeResourceScopeExampleTeardownTest extends TestCase
         self::assertStringNotContainsString('cleanup ddl failed', $out . $err);
         self::assertStringNotContainsString('The Host session end was not proven', $out . $err);
         self::assertSame('', $trace, 'No session read and no DDL after a failure.');
+        self::assertStringNotContainsString('Resource scopes:', $out);
     }
 
     public function testAMissingSessionIdentityIsNeverTreatedAsEnded(): void
@@ -126,13 +130,10 @@ final class CompositeResourceScopeExampleTeardownTest extends TestCase
         self::assertSame('', $trace);
     }
 
-    public function testTheExpectedFailureIsRecognizedOnlyByItsExactTrackedFirstAndEvidence(): void
+    public function testTheHostSessionIsRegisteredBeforeAnyWorkOnIt(): void
     {
+        // The expected-failure decision itself is executed in CompositeResourceScopeExampleClassificationTest.
         $source = (string) file_get_contents(self::EXAMPLE);
-        self::assertStringNotContainsString('catch (PDOException', $source, 'The expected path is never inferred from a class.');
-        self::assertStringContainsString('if ($track->first === null || $escaped !== $track->first) {', $source);
-        self::assertStringContainsString('$owner->failureOf($rejected, $track->first)', $source);
-        self::assertStringContainsString('$track->releases === 1', $source, 'The actual release callback count is checked.');
-        self::assertStringContainsString('$session = php_persistence_example_session_id($pdo);', $source, 'The Host session is registered before any work on it.');
+        self::assertStringContainsString('$session = php_persistence_example_session_id($pdo);', $source);
     }
 }
