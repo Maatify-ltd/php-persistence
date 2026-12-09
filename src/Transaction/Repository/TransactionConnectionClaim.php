@@ -497,6 +497,22 @@ final class TransactionConnectionClaim
     }
 
     /**
+     * Ends exactly this frame's boundary proof phase after that proof itself completed by throwing (a driver Throwable, a
+     * false return, a detected mismatch or a lost gate): the proof did return control, so it is no longer pending. The
+     * caller has already recorded the sticky stop; this grants no clearance and touches nothing else. A proof that never
+     * returned (a suspended or abandoned Fiber) never reaches this, and its phase stays pending.
+     */
+    public static function failProof(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): void
+    {
+        $state = self::state($pdo);
+        if ($state !== null && $state->proof && ! $state->hostWork && ! $state->cleanupOnly && $state->child === null
+            && $state->liveFrame() === $frame && ($state->stopped || $state->retired)
+        ) {
+            $state->proof = false;
+        }
+    }
+
+    /**
      * Moves exactly this frame from its returned hostWork into its boundary proof phase in one memory step, so no other
      * participating access can start between the callback's return and the proof. Returns whether that happened.
      */

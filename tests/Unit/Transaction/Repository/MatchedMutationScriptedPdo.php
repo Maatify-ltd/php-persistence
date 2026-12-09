@@ -224,6 +224,8 @@ final class MatchedMutationScriptedPdo extends PDO
             str_starts_with($query, 'SELECT @@SESSION.tx_isolation') => 'isolation',
             // A Host's own trusted resource statement inside hostWork or a cleanup (never sent by the library). Test seam.
             str_starts_with($query, 'SELECT GET_LOCK('), str_starts_with($query, 'SELECT RELEASE_LOCK(') => 'lock',
+            // A Host's own trusted read-only decision inside hostWork, before any matched operation. Test seam.
+            str_starts_with($query, 'SELECT v FROM ') => 'hostread',
             default => throw new LogicException("Unexpected probe $query."),
         };
         if ($this->failed = $this->fault("query:$name")) {
@@ -236,6 +238,7 @@ final class MatchedMutationScriptedPdo extends PDO
             'id' => [14],
             'empty-mode' => [1, 0],
             'lock' => [1],
+            'hostread' => [7],
         };
 
         return new MatchedMutationScriptedStatement($this, $name, $this->queryRows[$name] ?? [$values]);

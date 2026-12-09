@@ -269,7 +269,9 @@ final class PdoMatchedMutationOwner
      * proves nothing by itself: after it returns, the hostWork phase moves directly into the frame's boundary proof, which
      * proves the same session in its expected state (idle for a Basic scope, active inside a root) under the current
      * frame's authority; no other participating access can start between the two. A failed or interrupted proof stops
-     * the resource.
+     * the resource. A proof that failed by throwing has completed: its exact failure escapes, the stop stays, and the Host
+     * may still report that same primary to stopAfterCompositeFailure() from the current scope (it gets zero cleanup). A
+     * proof that never returned (an abandoned Fiber) stays pending, and the scope is fenced.
      *
      * A Throwable of the callback escapes unchanged and stops the resource at once: no invented receipt, no cleanup
      * eligibility, no probe, release or rollback follows. It invalidates any earlier cleanup candidate of the scope.
@@ -320,7 +322,17 @@ final class PdoMatchedMutationOwner
             if (! TransactionConnectionClaim::finishHostWork($pdo, $frame)) {
                 throw self::recordedCause($pdo, $frame, 'The Host work boundary lost its authority.');
             }
-            self::requireBoundary($pdo, $frame, $registration->guardedNonStrict, 'The Host work boundary proof could not be confirmed.');
+            try {
+                self::requireBoundary($pdo, $frame, $registration->guardedNonStrict, 'The Host work boundary proof could not be confirmed.');
+            } catch (Throwable $proofFailure) {
+                // The proof completed by throwing: it returned control, so its phase is over. The stop with this exact
+                // first cause is recorded first; ending the phase grants nothing (no probe, end or cleanup follows), it
+                // only lets the Host report this same primary from the still-current scope without a lifecycle refusal.
+                self::stopFrame($pdo, $frame, $proofFailure);
+                TransactionConnectionClaim::failProof($pdo, $frame);
+
+                throw $proofFailure;
+            }
             if (! TransactionConnectionClaim::leaveProof($pdo, $frame)) {
                 throw self::recordedCause($pdo, $frame, 'The Host work boundary lost its authority.');
             }

@@ -276,6 +276,8 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         self::assertTrue($owner->isStopped(), 'An interrupted proof stops the resource.');
         self::assertSame($seen, $pdo->calls, 'No probe, release or other call after the interruption.');
         self::assertFalse(Claim::isFrameGateOpen($pdo, $frame));
+        self::assertTrue(Claim::isPhaseBusy($pdo), 'Control: a proof that never returned stays pending.');
+        self::assertInstanceOf(TransactionLifecycleException::class, self::thrown(static fn() => $owner->stopAfterCompositeFailure(new LogicException('x'))), 'Control: a report while that proof is pending is refused.');
     }
 
     public function testASubordinateScopeKeepsItsOwnFrameUntilItsHandbackAndRestoresTheRootOnlyAfter(): void
@@ -826,5 +828,191 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         self::assertSame('The resource scope was stopped or left work unfinished and returns no payload.', $escaped->getMessage());
         self::assertSame($escaped, $root->stopFirst, 'The fallback is the recorded first from now on.');
         self::assertSame([], $pdo->calls, 'No proof and no other driver call.');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function completedProofFailures(): iterable
+    {
+        yield 'probe read returned false' => ['returned-false'];
+        yield 'detected session mismatch' => ['mismatch'];
+        yield 'external driver Throwable' => ['external'];
+    }
+
+    /**
+     * Lead R3 F143-05: a hostWork boundary proof that completed by throwing is over, not pending. The Host catches its
+     * exact failure inside the still-current scope, reports it, and rethrows it: the report gets zero cleanup and no
+     * lifecycle refusal, the stop stays, and nothing reaches the driver afterwards. SIMULATED: seeded Basic frame, actual
+     * owner methods, scripted driver.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('completedProofFailures')]
+    public function testACompletedHostWorkProofFailureCanBeReportedWithZeroCleanupAndItsExactFirstRethrown(string $case): void
+    {
+        $pdo = self::pdo();
+        [$owner, , $frame] = self::basic($pdo);
+        $external = new PDOException('server gone');
+        match ($case) {
+            'returned-false' => $pdo->faults['query:probe'] = false,
+            'mismatch' => $pdo->sessionValues['probe:2'] = [99, 1, '8.4.13', $pdo->sqlMode, 1, 1],
+            default => $pdo->faults['query:probe'] = $external,
+        };
+        $cleanups = new CompositeCallCounter();
+        $reported = null;
+        $first = null;
+        try {
+            try {
+                $owner->hostWork(static fn(): string => 'trusted work done');
+            } catch (Throwable $caught) {
+                $first = $caught;
+                $reported = self::thrown(static fn() => $owner->stopAfterCompositeFailure($caught, static function () use ($cleanups): void {
+                    ++$cleanups->calls;
+                }));
+
+                throw $caught;
+            }
+        } catch (Throwable $escaped) {
+            self::assertSame($first, $escaped, 'The exact first escapes.');
+        }
+
+        self::assertNotNull($first);
+        self::assertNull($reported, 'No manufactured lifecycle refusal for a completed proof failure.');
+        self::assertSame(0, $cleanups->calls, 'A proof failure is never qualified.');
+        if ($case === 'external') {
+            self::assertSame($external, $first, 'The external Throwable is unchanged.');
+        } else {
+            self::assertInstanceOf(TransactionExecutionException::class, $first);
+        }
+        self::assertSame($first, $frame->stopFirst, 'The exact first stays the recorded cause.');
+        self::assertTrue($owner->isStopped());
+        self::assertFalse(Claim::isPhaseBusy($pdo), 'The completed proof is no longer pending.');
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $frame), 'No clearance: the frame stays stopped.');
+        $seen = $pdo->calls;
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::thrown(static fn() => $owner->hostWork(static fn() => null)));
+        self::assertSame($seen, $pdo->calls, 'Nothing reaches the driver afterwards.');
+        self::assertSame([], $pdo->controls);
+    }
+
+    public function testAnActualSubordinateScopeEscapesTheExactFirstAfterReportingACompletedProofFailure(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, , $root, $lease] = self::root($pdo);
+        $pdo->faults['query:probe'] = false; // The hostWork boundary proof's read returns failure.
+        $cleanups = new CompositeCallCounter();
+        $escaped = self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($cleanups): string {
+            try {
+                $scope->hostWork(static fn(): int => 1);
+            } catch (Throwable $first) {
+                $scope->stopAfterCompositeFailure($first, static function () use ($cleanups): void {
+                    ++$cleanups->calls;
+                });
+
+                throw $first;
+            }
+
+            return 'payload';
+        }));
+
+        self::assertInstanceOf(TransactionExecutionException::class, $escaped, 'The exact proof failure, not a lifecycle refusal.');
+        self::assertSame('The Host work boundary proof could not be confirmed.', $escaped->getMessage());
+        self::assertSame($escaped, $root->stopFirst, 'The root names the same first cause.');
+        self::assertSame(0, $cleanups->calls);
+        self::assertSame(['query:probe'], array_values(array_filter($pdo->calls, static fn(string $call): bool => str_starts_with($call, 'query:'))), 'One failed proof read; no scope handback proof or root end afterwards.');
+        Claim::leaveRootCallback($pdo, $lease);
+        self::assertFalse(Claim::isRootGateOpen($pdo, $lease), 'The root sends nothing more.');
+        self::assertSame([], $pdo->controls);
+    }
+
+    /** @return iterable<string, array{array<string, Throwable|false>}> */
+    public static function preChildReadFailures(): iterable
+    {
+        yield 'trusted read fetch threw' => [['fetch:hostread' => new PDOException('fetch failed')]];
+        yield 'trusted read cursor close failed' => [['close:hostread' => false]];
+    }
+
+    /**
+     * Lead R3 F143-06, SIMULATED: under a held resource (affirmative acquisition, cursor closed), a distinct trusted
+     * read-only decision before any matched operation fails at its fetch or cursor close inside the actual hostWork of an
+     * actual subordinate scope. Its exact Throwable is the primary; the report gets zero cleanup; no proof, release, root
+     * end or other driver call follows; no matched attempt is created.
+     *
+     * @param array<string, Throwable|false> $faults
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('preChildReadFailures')]
+    public function testAFailedTrustedReadBeforeAnyOperationIsTheExactPrimaryWithZeroCleanupAndNothingAfter(array $faults): void
+    {
+        $pdo = self::pdo(true);
+        $pdo->faults = $faults;
+        [$owner, , $root, $lease] = self::root($pdo);
+        $cleanups = new CompositeCallCounter();
+        $read = static function (PDO $raw): ?string {
+            $statement = $raw->query('SELECT v FROM ledger WHERE id = 1');
+            if (! $statement instanceof PDOStatement) {
+                throw new RuntimeException('The trusted read was not acknowledged.');
+            }
+            $row = $statement->fetch(PDO::FETCH_NUM);
+            if ($statement->closeCursor() !== true) {
+                throw new RuntimeException('The trusted read cursor was not released.');
+            }
+
+            return is_array($row) && is_scalar($row[0] ?? null) ? (string) $row[0] : null;
+        };
+        $seen = new CompositeCallCounter();
+        $escaped = self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($pdo, $read, $cleanups, $seen): string {
+            $scope->hostWork(static fn(PDO $raw) => self::lockCall($raw, "SELECT GET_LOCK('l', 0)"));
+            try {
+                $scope->hostWork($read);
+            } catch (Throwable $first) {
+                $seen->events = $pdo->calls;
+                $scope->stopAfterCompositeFailure($first, static function () use ($cleanups): void {
+                    ++$cleanups->calls;
+                });
+
+                throw $first;
+            }
+
+            return 'payload';
+        }));
+
+        self::assertNotNull($escaped);
+        if (isset($faults['fetch:hostread'])) {
+            self::assertSame($faults['fetch:hostread'], $escaped, 'The exact driver Throwable of the trusted read.');
+        } else {
+            self::assertInstanceOf(RuntimeException::class, $escaped);
+            self::assertSame('The trusted read cursor was not released.', $escaped->getMessage());
+        }
+        self::assertSame($escaped, $root->stopFirst);
+        self::assertSame(0, $cleanups->calls, 'No operation receipt: never qualified.');
+        self::assertSame($seen->events, $pdo->calls, 'Nothing reached the driver after the failed read.');
+        self::assertTrue(str_ends_with($pdo->calls[count($pdo->calls) - 1], ':hostread'));
+        self::assertSame([], $pdo->workloadSql, 'No matched attempt was created.');
+        Claim::leaveRootCallback($pdo, $lease);
+        self::assertFalse(Claim::isRootGateOpen($pdo, $lease), 'No root end follows.');
+        self::assertSame([], $pdo->controls);
+    }
+
+    public function testATrustedReadBeforeAnyOperationWithItsCursorReleasedLetsTheScopeReleaseAndHandBackNormally(): void
+    {
+        $pdo = self::pdo(true);
+        $pdo->queryRows['hostread'] = []; // A normal missing result: no row, nothing to write.
+        [$owner, , $root] = self::root($pdo);
+        $payload = $owner->scope(static function (Owner $scope): string {
+            $scope->hostWork(static fn(PDO $raw) => self::lockCall($raw, "SELECT GET_LOCK('l', 0)"));
+            $found = $scope->hostWork(static function (PDO $raw): ?string {
+                $statement = $raw->query('SELECT v FROM ledger WHERE id = 999');
+                self::assertInstanceOf(PDOStatement::class, $statement);
+                $row = $statement->fetch(PDO::FETCH_NUM);
+                self::assertTrue($statement->closeCursor());
+
+                return is_array($row) ? 'found' : null;
+            });
+            self::assertNull($found, 'Missing: a no-write decision.');
+            $scope->hostWork(static fn(PDO $raw) => self::lockCall($raw, "SELECT RELEASE_LOCK('l')"));
+
+            return 'no write';
+        });
+
+        self::assertSame('no write', $payload);
+        self::assertFalse($owner->isStopped());
+        self::assertSame([], $pdo->workloadSql, 'No matched attempt.');
+        self::assertTrue(Claim::isFrameGateOpen($pdo, $root), 'The root frame is current and usable after the handback.');
     }
 }

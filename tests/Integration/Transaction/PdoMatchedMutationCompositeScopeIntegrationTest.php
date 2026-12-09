@@ -727,6 +727,44 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         self::assertFalse($owner->isStopped());
     }
 
+    /**
+     * Lead R3 F143-06, native: the consumer's trusted read-only decision under the held resource, before any matched
+     * operation. An affirmative acquisition (cursor closed), a distinct trusted read whose missing result is a normal
+     * no-write decision with its cursor released, the normal affirmative release and the scope's handback; no matched
+     * attempt is ever created. The failed fetch or close contrast of that same read is simulated in the lifecycle test.
+     */
+    public function testATrustedPreOperationReadWithAMissingResultReleasesAndHandsBackWithoutAnyMatchedAttempt(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $payload = $owner->scope(function (Owner $scope): string {
+            $this->acquire($scope);
+            $found = $scope->hostWork(function (PDO $raw): ?string {
+                $statement = $raw->query("SELECT v FROM `$this->table` WHERE id = 999");
+                if (! $statement instanceof \PDOStatement) {
+                    throw new RuntimeException('The trusted read was not acknowledged.');
+                }
+                $row = $statement->fetch(PDO::FETCH_NUM);
+                if ($statement->closeCursor() !== true) {
+                    throw new RuntimeException('The trusted read cursor was not released.');
+                }
+
+                return is_array($row) ? 'found' : null;
+            });
+            self::assertNull($found, 'Missing: nothing to write, so no matched attempt is issued.');
+            self::assertFalse($this->lockFree(), 'The resource is still held.');
+            $scope->hostWork(fn(PDO $raw) => $this->releaseOn($raw));
+
+            return 'no write';
+        });
+
+        self::assertSame('no write', $payload, 'The payload returns after the proven handback.');
+        self::assertTrue($this->lockFree());
+        self::assertFalse($owner->isStopped());
+        self::assertFalse($pdo->inTransaction());
+        self::assertSame(['7', '7'], [$this->stored('v', 1), $this->stored('v', 2)]);
+    }
+
     /** @return iterable<string, array{bool}> */
     public static function contradictions(): iterable
     {
@@ -812,8 +850,10 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         $owner = Owner::strictIdentity($pdo);
         $escapes = 0;
         $failure = null;
+        $reported = new CompositeLedger();
+        $cleanups = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
         try {
-            $owner->scope(function (Owner $context) use ($drift, &$failure): string {
+            $owner->scope(function (Owner $context) use ($pdo, $drift, &$failure, $reported, $cleanups): string {
                 try {
                     $context->hostWork(static function (PDO $raw) use ($drift): string {
                         $drift === 'setting'
@@ -824,6 +864,16 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
                     });
                 } catch (Throwable $caught) {
                     $failure = $caught;
+                    // Lead R3 F143-05: the completed proof failure is reported as a consumer would, from the still
+                    // current scope; it gets zero cleanup and no lifecycle refusal, and the exact first is rethrown.
+                    try {
+                        $context->stopAfterCompositeFailure($caught, static function () use ($cleanups): void {
+                            ++$cleanups->calls;
+                        });
+                    } catch (Throwable $refusal) {
+                        $cleanups->events[] = $refusal::class;
+                    }
+                    $reported->questions = $this->questions($pdo);
 
                     throw $caught;
                 }
@@ -836,6 +886,10 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
             self::assertSame($failure, $out, 'It escapes the scope unchanged.');
         }
         self::assertSame(1, $escapes);
+        self::assertSame([], $cleanups->events, 'No manufactured refusal of the report.');
+        self::assertSame(0, $cleanups->calls, 'Zero cleanup for a proof failure.');
+        self::assertIsInt($reported->questions);
+        self::assertSame($reported->questions + 1, $this->questions($pdo), 'No handback proof or other library statement after the report.');
         self::assertTrue($owner->isStopped());
         self::assertSame($drift === 'transaction', $pdo->inTransaction(), 'The library ended nothing: no recovery SQL.');
     }
