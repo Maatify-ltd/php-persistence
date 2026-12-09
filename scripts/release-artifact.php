@@ -40,6 +40,7 @@ const RELEASE_FILES = [
     'examples/guarded_non_strict_matched_identity_usage.php',
     'examples/bound_matched_identity_usage.php',
     'examples/bound_matched_transaction_usage.php',
+    'examples/composite_resource_scope_usage.php',
     'llms.txt',
 ];
 

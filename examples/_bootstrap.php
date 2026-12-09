@@ -243,3 +243,91 @@ function php_persistence_example_drop_fixture(Closure $cleanup, ?Throwable $inFl
         fwrite(STDERR, 'Fixture cleanup failed: ' . $failure->getMessage() . "\n");
     }
 }
+
+/**
+ * The exact server session of a Host connection, read under the Host's own authority with an acknowledged cursor
+ * release and a canonical positive id; anything else fails. Read it once, before any fixture work, so a later
+ * session-end proof names exactly this session.
+ */
+function php_persistence_example_session_id(PDO $pdo): string
+{
+    $statement = php_persistence_example_require_statement($pdo->query('SELECT CONNECTION_ID()'), 'The session identity read failed');
+    $value = $statement->fetchColumn();
+    php_persistence_example_assert($statement->closeCursor(), 'The session identity cursor release must be acknowledged');
+    $session = is_int($value) ? (string) $value : $value;
+    if (!is_string($session) || preg_match('/\A[1-9][0-9]*\z/', $session) !== 1) {
+        throw new RuntimeException('Invalid session identity');
+    }
+
+    return $session;
+}
+
+/**
+ * Whether an independent observer positively reads that exactly this server session has ended: a canonical zero count,
+ * each read with an acknowledged cursor release, retried briefly. It never throws and sends no SQL on the Host
+ * connection itself; an unreadable, non-canonical or still live answer is "not proven". Release every reference to the
+ * Host PDO first (including a caught Throwable whose trace may hold it).
+ */
+function php_persistence_example_session_ended(PDO $observer, string $session): bool
+{
+    if (preg_match('/\A[1-9][0-9]*\z/', $session) !== 1) {
+        return false;
+    }
+    for ($attempt = 0; $attempt < 30; ++$attempt) {
+        gc_collect_cycles();
+        try {
+            $statement = $observer->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $session);
+            if ($statement === false) {
+                return false;
+            }
+            $count = $statement->fetchColumn();
+            if ($statement->closeCursor() !== true) {
+                return false;
+            }
+        } catch (Throwable) {
+            return false;
+        }
+        $count = is_int($count) ? (string) $count : $count;
+        if (!is_string($count) || preg_match('/\A(?:0|[1-9][0-9]*)\z/', $count) !== 1) {
+            return false;
+        }
+        if ($count === '0') {
+            return true;
+        }
+        usleep(100_000);
+    }
+
+    return false;
+}
+
+/**
+ * The resource scope example's one expected failure, decided from the actual tracked facts only: the escaping Throwable
+ * is exactly the tracked operation's first, `failureOf()` maps it to that operation's same historical receipt, the
+ * failure is the verified intended duplicate key (DEC-052 E1), the operation's own rollback and idle end are confirmed,
+ * the owner is stopped, the trusted acquisition was affirmative, and the qualified release ran exactly once and
+ * completed affirmatively with its cursor closed. Anything else is not the expected path: the caller rethrows the exact
+ * escaping Throwable unchanged (a failed release stays a secondary failure and never replaces it).
+ */
+function php_persistence_example_composite_failure_expected(
+    Throwable $escaped,
+    ?Throwable $first,
+    ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationFailureEvidenceDTO $evidence,
+    ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO $receipt,
+    bool $stopped,
+    bool $acquired,
+    int $releases,
+    bool $released,
+): bool {
+    return $first !== null
+        && $escaped === $first
+        && $evidence !== null
+        && $receipt !== null
+        && $evidence->settlement === $receipt
+        && $evidence->verifiedTargetExecuteDuplicate
+        && $receipt->disposition === Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum::IdleConfirmed
+        && $receipt->transactionOutcome === Maatify\PhpPersistence\Transaction\Enum\MatchedMutationTransactionOutcomeEnum::RolledBack
+        && $stopped
+        && $acquired
+        && $releases === 1
+        && $released;
+}

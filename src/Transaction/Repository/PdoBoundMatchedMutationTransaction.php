@@ -41,8 +41,12 @@ use Throwable;
  * legacy or foreign claim, a nested root or a reentry. A raw active transaction is detected by the admission reads
  * and refused before any transaction control or write; a refusal decided in memory (nested root, reentry, a claimed,
  * retired or stopped connection) performs no I/O. The root itself sends no SQL while the callback runs or a child
- * is pending. A known pre-admission refusal publishes NotAdmitted ownership and a NotStarted outcome, sends no
- * transaction control and hands back only its own lease.
+ * is pending. Inside the callback the same owner may also open one subordinate resource scope at a time and run
+ * trusted hostWork and a composite stop (DEC-054); the root's gate stays closed while any of them, a cleanup or a
+ * library boundary proof is pending, and only a scope's authentic handback after its proof restores the root's usable
+ * authority. A composite stop, or any recorded stop, means the root sends nothing more and returns no payload. A
+ * known pre-admission refusal publishes NotAdmitted ownership and a NotStarted outcome, sends no transaction control
+ * and hands back only its own lease.
  *
  * Eligibility is the one of {@see PdoBoundMatchedMutationAttempt} (exact native class, mysql, non-persistent,
  * default statement class, same-session stable idle with autocommit, READ-COMMITTED or REPEATABLE-READ, read-write,
@@ -73,6 +77,9 @@ final class PdoBoundMatchedMutationTransaction
     /** The exact first Throwable of this root, published once with the receipt. */
     private ?Throwable $first = null;
 
+    /** Whether run() has completed (returned or thrown): settlement() and failureOf() stay withheld until then. */
+    private bool $completed = false;
+
     /** @var array{TransactionAttemptSettlementDTO, ?Throwable}|null The engine's pre-handback terminal proof; memory only, never public. */
     private ?array $proof = null;
 
@@ -84,11 +91,14 @@ final class PdoBoundMatchedMutationTransaction
 
     /**
      * Runs the callback once inside the root transaction and returns its result unchanged after the confirmed
-     * COMMIT and the authentic handoff of this root's own lease.
+     * COMMIT and the authentic handoff of this root's own lease. Only then does the root's frame let go of what it
+     * retained: a Throwable of that release escapes itself as this call's first failure (the COMMIT standing, mapped by
+     * the receipt) unless another Throwable is already escaping, which keeps its precedence.
      *
      * @template TResult
      *
-     * @param callable(PdoMatchedMutationOwner): TResult $work Receives the issuing owner exactly once. Transactional work only.
+     * @param callable(PdoMatchedMutationOwner): TResult $work Receives the issuing owner exactly once. Transactional
+     *     work through its children, plus its sequential resource scopes, hostWork and composite stop (DEC-054).
      *
      * @return TResult
      *
@@ -116,6 +126,7 @@ final class PdoBoundMatchedMutationTransaction
             $gone = new InvalidTransactionConfigurationException('The owner\'s connection no longer exists.');
             $this->first = $gone;
             $execution->refuse($gone);
+            $this->completed = true;
 
             throw $gone;
         }
@@ -125,6 +136,7 @@ final class PdoBoundMatchedMutationTransaction
             $refused = new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
             $this->first = $refused;
             $execution->refuse($refused);
+            $this->completed = true;
 
             throw $refused;
         }
@@ -132,8 +144,13 @@ final class PdoBoundMatchedMutationTransaction
         $gate = static fn(): bool => TransactionConnectionClaim::isRootGateOpen($pdo, $lease);
         $guarded = $registration->guardedNonStrict;
         $admission = new MatchedMutationAdmissionRecord();
+        // The root's owning frame: the parent of its sequential children, its one subordinate resource scope and its
+        // hostWork. Any unfinished call that still refers to it (this call, a child attempt that began in it, a
+        // suspended cleanup or hostWork, or its subordinate scope's frame as parent) can hold it strongly, also after
+        // this call ended, without any authority; the registry refers to it weakly during the callback.
+        $frame = new MatchedMutationResourceFrame(true, false, $lease);
         $seam = new MatchedMutationRootSeam(
-            static function () use ($pdo, $gate, $guarded, $admission): ?string {
+            static function () use ($pdo, $gate, $guarded, $admission, $frame): ?string {
                 $recorder = new MatchedMutationFailureRecorder();
 
                 // Only holders and closures cross into the helper: no library frame of the admission carries the raw PDO.
@@ -146,14 +163,17 @@ final class PdoBoundMatchedMutationTransaction
                     $guarded,
                     $recorder,
                     $admission,
+                    $frame,
                 );
             },
-            static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease),
+            static fn(): bool => TransactionConnectionClaim::enterRootCallback($pdo, $lease, $frame),
             static function () use ($pdo, $lease): void {
                 TransactionConnectionClaim::leaveRootCallback($pdo, $lease);
             },
             $gate,
-            static fn(): ?Throwable => TransactionConnectionClaim::stopCause($pdo),
+            // The earliest recorded stop cause still alive (a retired child, a hostWork, a subordinate scope or a composite
+            // stop, in the order they happened); otherwise the exact primary this root's own frame keeps strongly.
+            static fn(): ?Throwable => TransactionConnectionClaim::stopCause($pdo) ?? $frame->stopFirst,
             function (bool $clean) use ($registration, $pdo, $lease): bool {
                 // Settles exactly this root's own lease. A stop recorded earlier is never published as clearance, and
                 // without the pre-handback terminal proof the lease is fenced, never released.
@@ -179,26 +199,67 @@ final class PdoBoundMatchedMutationTransaction
             },
         );
 
-        return $execution->root(
-            new TransactionAttemptConnection($pdo, $gate),
-            static fn(): mixed => $work($owner),
-            $seam,
-        );
+        // The payload stays with this call, never with the engine: it is returned only after the frame's release, and a
+        // payload that will not be returned is let go of under control.
+        $payload = null;
+        $callback = static function () use ($work, $owner, &$payload): bool {
+            $payload = $work($owner);
+
+            return true;
+        };
+        $failure = null;
+        $released = null;
+        $returning = false;
+        try {
+            try {
+                try {
+                    $execution->root(new TransactionAttemptConnection($pdo, $gate), $callback, $seam);
+                } catch (Throwable $caught) {
+                    $failure = $caught;
+                }
+                if ($failure === null) {
+                    // The engine has ended, proven and handed back internally. Only now does the frame let go of what
+                    // it retained; the first Throwable of that release is this call's first failure (the confirmed end
+                    // stays, and the one receipt maps exactly it), with no driver failure stage, SQLSTATE, rollback or
+                    // retry.
+                    $released = $frame->release(true, true);
+                    if ($released !== null) {
+                        $this->first = $released;
+                    }
+                    $returning = $released === null;
+                }
+            } finally {
+                // After a failure, an escaping release Throwable, or a Fiber abandoned anywhere above (the engine's own
+                // decision standing), what is left and a payload that will not be returned are let go of under
+                // control, no Throwable of that escaping in front of the one already escaping (or of the unwinding).
+                if (! $returning) {
+                    $frame->endWithheld($payload);
+                }
+            }
+        } finally {
+            // The publication boundary runs no Host code and is the pending finally of every release above: even when
+            // the first suspension happens inside that cleanup and the Fiber is abandoned, it is still reached, after
+            // all of them. Nothing the Host can observe runs after it in this call.
+            $this->completed = true;
+        }
+        if ($failure !== null) {
+            throw $failure;
+        }
+        if ($released !== null) {
+            throw $released;
+        }
+
+        return $payload;
     }
 
     /**
-     * Memory-gated qualified admission on the shared matched driver. Returns the session id of a proven idle,
-     * eligible connection, or null for a known refusal; a probe that cannot be proven throws.
+     * The root's qualified admission as a session id, or null for a known refusal: the shared
+     * {@see MatchedMutationResourceProof::admit()} with this root's unconfirmed-admission message. The optional frame
+     * receives the verified session snapshot.
      *
-     * A failure the library itself detected or reported by return value while proving admission leaves as a
-     * {@see TransactionExecutionException}, with the facts proven at that exact call under current authority. A
-     * Throwable of an external call, or any other Throwable, leaves as the exact object, never relabelled.
-     *
-     * @param bool $exactClass Whether the connection is exactly PDO or Pdo\Mysql.
-     * @param \Closure(int): mixed $read The gated attribute read of the eligibility predicate.
-     * @param \Closure(): mixed $mode Reads the error mode, a driver call made only after the gate answered.
+     * @param \Closure(int): mixed $read
+     * @param \Closure(): mixed $mode
      * @param \Closure(): bool $gate
-     * @param MatchedMutationAdmissionRecord $admission Receives the exact failure and its proven facts for the engine.
      */
     private static function admit(
         bool $exactClass,
@@ -209,58 +270,15 @@ final class PdoBoundMatchedMutationTransaction
         bool $guarded,
         MatchedMutationFailureRecorder $recorder,
         MatchedMutationAdmissionRecord $admission,
+        ?MatchedMutationResourceFrame $frame = null,
     ): ?string {
-        try {
-            return self::qualify($exactClass, $read, $mode, $driver, $gate, $guarded, $recorder);
-        } catch (Throwable $failure) {
-            $source = $recorder->sourceOf($failure);
-            $out = $source === MatchedFailureSource::LibraryDetected || $source === MatchedFailureSource::DriverReturnedFailure
-                ? new TransactionExecutionException('The bound transaction admission could not be confirmed.', previous: $failure)
-                : $failure;
-            $admission->note($out, $recorder->factsOf($failure));
-
-            throw $out;
-        }
-    }
-
-    /**
-     * @param \Closure(int): mixed $read
-     * @param \Closure(): mixed $mode
-     * @param \Closure(): bool $gate
-     */
-    private static function qualify(bool $exactClass, \Closure $read, \Closure $mode, MatchedMutationDriver $driver, \Closure $gate, bool $guarded, MatchedMutationFailureRecorder $recorder): ?string
-    {
-        if (! MatchedMutationDriver::eligibleThrough($exactClass, $read)) {
-            return null;
-        }
-        if (! $gate()) {
-            throw new TransactionExecutionException('The bound transaction authority is no longer current.');
-        }
-        if (! in_array($mode(), [PDO::ERRMODE_SILENT, PDO::ERRMODE_WARNING, PDO::ERRMODE_EXCEPTION], true)) {
-            return null;
-        }
-        $prior = $driver->activityHint();
-        [$session, $active] = $driver->inspect(MatchedStage::Probe, $guarded);
-        if ($prior !== $active) {
-            $drift = new MatchedMutationExecutionException('The transaction state changed while the bound transaction was admitted.', MatchedStage::Probe);
-            $recorder->record($drift, MatchedFailureSource::LibraryDetected, MatchedFailureSite::AdmissionEligibility);
-
-            throw $drift;
-        }
-        $modes = explode(',', $session['sqlMode']);
-        $strict = in_array('STRICT_TRANS_TABLES', $modes, true) || in_array('STRICT_ALL_TABLES', $modes, true);
-        if ($active
-            || $session['autocommit'] !== 1
-            || ! in_array($session['isolation'], ['READ-COMMITTED', 'REPEATABLE-READ'], true)
-            || (! $strict && ! $guarded)
-            || $session['readOnly'] !== 0
-            || $session['foreignKeys'] !== 1
-            || $session['uniqueChecks'] !== 1
-        ) {
-            return null;
+        $session = MatchedMutationResourceProof::admit($exactClass, $read, $mode, $driver, $gate, $guarded, $recorder, $admission, 'The bound transaction admission could not be confirmed.');
+        if ($frame !== null) {
+            // The verified snapshot the root's hostWork and subordinate scope boundary proofs compare against.
+            $frame->session = $session;
         }
 
-        return $session['id'];
+        return $session['id'] ?? null;
     }
 
     /**
@@ -274,13 +292,13 @@ final class PdoBoundMatchedMutationTransaction
     }
 
     /**
-     * Null before and during the call, then the one immutable receipt of this root, without I/O. It describes only
-     * this root and the PDO it used, and grants no recovery or reuse authority. Read it, and act on its host action,
-     * before any further SQL on the PDO.
+     * Null before and during the call (also while its frame lets go of what it retained), then the one immutable
+     * receipt of this root, without I/O. It describes only this root and the PDO it used, and grants no recovery or
+     * reuse authority. Read it, and act on its host action, before any further SQL on the PDO.
      */
     public function settlement(): ?TransactionAttemptSettlementDTO
     {
-        return $this->execution?->settlement();
+        return $this->completed ? $this->execution?->settlement() : null;
     }
 
     /**
@@ -293,7 +311,7 @@ final class PdoBoundMatchedMutationTransaction
      */
     public function failureOf(Throwable $failure): ?TransactionAttemptSettlementDTO
     {
-        $settlement = $this->execution?->settlement();
+        $settlement = $this->settlement();
 
         return $settlement !== null && $this->first === $failure ? $settlement : null;
     }
