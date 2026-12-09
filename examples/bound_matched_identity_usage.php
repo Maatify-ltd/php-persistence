@@ -13,7 +13,7 @@ declare(strict_types=1);
  * example only classifies and conservatively rethrows anything it cannot verify. It performs no domain conversion.
  * An integer identifier from an untrusted source goes to `runByIntegerLookup()`: one call for every canonical integer of
  * the BIGINT envelope. Outside the declared range the same locked read runs and an empty read is an ordinary absence;
- * malformed input is still refused, and a row returned there (a wider column than declared) is refused, never matched.
+ * malformed input is still refused, and a row returned there contradicts the declaration and is refused, never matched.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
@@ -37,7 +37,7 @@ $created = false;
 $failure = null;
 $receipt = null;
 try {
-    php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
+    php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT UNSIGNED NOT NULL PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
     $created = true;
     php_persistence_example_assert($observer->exec("INSERT INTO $table VALUES(1,7,10),(2,7,20)") !== false, 'Fixture INSERT must be acknowledged');
     $scalar = static function (PDO $connection, string $sql): string {
@@ -49,8 +49,9 @@ try {
     };
 
     // Compose once: the owner registers this exact PDO (memory only, no SQL, no setting change) and the plan is reusable.
+    // The declared range is the reviewed physical domain of the key: INT UNSIGNED holds exactly 0..4294967295.
     $owner = Owner::strictIdentity($pdo);
-    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
+    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, '4294967295')], ['v', 'u']);
 
     // Per operation: a fresh attempt. Even when it throws, read its receipt before considering any other SQL.
     foreach ([[1, 8, true], [999, 9, false]] as [$id, $value, $expected]) {
@@ -74,9 +75,10 @@ try {
         php_persistence_example_assert($matched === $expected, 'The matched result must follow the identity');
         php_persistence_example_assert(!$owner->isStopped(), 'A confirmed idle handback leaves the owner usable');
     }
-    // An untrusted integer id (a route parameter, for example): no range check of the Host's own is needed. A value
-    // outside the declared 0..999 range is sent as the same locked read and settles as an ordinary absence.
-    foreach ([['2', true], ['4294967296', false], [-1, false]] as [$id, $expected]) {
+    // An untrusted integer id (a route parameter, for example): no range check of the Host's own is needed. An absent
+    // in-range id and an id outside the declared 0..4294967295 range (its maximum + 1, or a negative one) are sent as
+    // the same locked read; each returns false only after that read is actually empty and the window settled.
+    foreach ([['2', true], [999, false], ['4294967296', false], [-1, false]] as [$id, $expected]) {
         $receipt = null;
         $lookup = $owner->newAttempt();
         $matched = $lookup->runByIntegerLookup($pdo, $plan, $id, ['v' => 6]);

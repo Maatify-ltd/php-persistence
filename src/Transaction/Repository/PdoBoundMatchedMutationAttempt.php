@@ -145,12 +145,15 @@ final class PdoBoundMatchedMutationAttempt
      * inside it runs exactly the target, SQL, binding and proof of {@see self::runByIdentity()}. An integer outside it,
      * but inside the BIGINT envelope from -9223372036854775808 to 18446744073709551615, is not refused at admission:
      * the same admission, lease and window run, and the same locking read is sent with the same predicate and lossless
-     * typed binding. No row can exist there, so an empty read with confirmed EOF settles as the ordinary absence
-     * (NoMatch) and returns false, with no UPDATE. A row that read returns, even one carrying the exact requested value,
-     * contradicts the declared domain: it is refused before any UPDATE with {@see MatchedMutationExecutionException} at
-     * the Read stage, detected by the library at the target read validation, and settled by the existing recovery. The
-     * library does not introspect the schema; it never decides the absence without that read. The caller makes one call
-     * for every value and never chooses the out-of-range path: it is computed from the plan.
+     * typed binding. False is returned only after that read is actually empty with confirmed end of results, cursor
+     * release, continuity, acknowledged settlement (NoMatch) and authentic handoff, as for an in-range absence, with no
+     * UPDATE; a failure on the way, a failed recovery included, stays that failure and is never turned into false. A
+     * row that read returns, even one carrying the exact requested value, is an observed contradiction of the declared
+     * domain: it is refused before any UPDATE with {@see MatchedMutationExecutionException} at the Read stage, detected
+     * by the library at the target read validation, and settled by the existing recovery. The library neither
+     * introspects nor certifies the schema (a wider column can still match an in-range value) and never decides the
+     * absence without that read. The caller makes one call for every value and never chooses the out-of-range path:
+     * it is computed from the plan.
      *
      * Ownership, the Basic, scope, root-child and subordinate-scope behavior, the strict or guarded non-strict
      * profile, the receipt, the evidence and the terminal handoff are exactly those of {@see self::runByIdentity()}.
@@ -162,7 +165,7 @@ final class PdoBoundMatchedMutationAttempt
      * @param array<array-key, mixed> $assignments Non-empty exact registered names mapped to int, string, bool or null.
      * @param MatchedMutationOwnershipEnum|null $ownership As for {@see self::runByIdentity()}.
      *
-     * @return bool True for an accepted UPDATE of a matched row in the declared range, as for {@see self::runByIdentity()}. False for a confirmed absence, inside or outside the declared range, and a settled window.
+     * @return bool True for an accepted UPDATE of a matched row in the declared range, as for {@see self::runByIdentity()}. False only for an actually empty read, inside or outside the declared range, after every existing proof, the settlement and the authentic handoff succeeded.
      *
      * @throws TransactionLifecycleException If this attempt already started through either entry point, or was not issued by an owner.
      * @throws InvalidTransactionConfigurationException If the PDO, owner authority, plan, identity, assignment, ownership or connection state is ineligible.

@@ -156,8 +156,9 @@ final readonly class SafeMatchedIdentityMutationPlan
 
     /**
      * Normalizes the identity of an integer lookup, before any connection access. Only a plan with exactly one
-     * integer identity column qualifies. The value must be a canonical integer inside the BIGINT envelope, given as
-     * a scalar or as the exact one-column map; unlike {@see self::normalizeIdentity()} it is not refused for lying
+     * integer identity column qualifies. The value must be a canonical integer (an int, or a base-10 string with an
+     * optional minus on a nonzero value and no plus, leading zeros, exponent or whitespace) inside the BIGINT envelope,
+     * given as a scalar or as the exact one-column map; unlike {@see self::normalizeIdentity()} it is not refused for lying
      * outside the declared range. Instead the returned flag says whether it does, computed from the plan's own
      * declared domain, so a caller can never choose it.
      *

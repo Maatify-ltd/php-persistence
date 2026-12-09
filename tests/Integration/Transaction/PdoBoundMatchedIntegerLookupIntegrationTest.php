@@ -27,10 +27,12 @@ use Throwable;
 /**
  * Actual production entry points on a real engine for the bound integer lookup (#132 STOP-2, DEC-055).
  *
- * The Host-reviewed fixture is an INT UNSIGNED key declared as the UINT32 range, a BIGINT UNSIGNED key declared as its
- * full range, and a deliberately wider BIGINT UNSIGNED key declared as UINT32, the schema contradiction. The statement
- * counts are the session's own server counters, read by the test on the Host connection (test evidence only, never
- * library SQL): an outside-range lookup is compared with an ordinary in-range absence of the same owner.
+ * The Host-reviewed fixture is an INT UNSIGNED key declared as the UINT32 range, a signed INT key declared as the INT32
+ * range, a BIGINT UNSIGNED key declared as its full range, and a deliberately wider BIGINT UNSIGNED key declared as
+ * UINT32: a negative witness of an observed contradiction, not a normal use. The session counters are the server's own
+ * aggregate counters, read by the test on the Host connection (test evidence only, never library SQL). Equal counters
+ * for an outside lookup and an in-range absence of the same owner establish equal measured counts, not an exact SQL
+ * trace; the exact statement ledger (one locking read, no UPDATE) is proved by the scripted unit witnesses.
  */
 final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestCase
 {
@@ -40,6 +42,7 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
     private string $narrow;
     private string $wide;
     private string $wider;
+    private string $signed;
     /** @var list<string> */
     private array $created = [];
     /** @var list<PDO> */
@@ -55,10 +58,12 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
         $this->narrow = 'it_lookup_n_' . $suffix;
         $this->wide = 'it_lookup_w_' . $suffix;
         $this->wider = 'it_lookup_x_' . $suffix;
+        $this->signed = 'it_lookup_s_' . $suffix;
         foreach ([
             $this->narrow => ['INT UNSIGNED', "(0,7),(1,7),(4294967295,7)"],
             $this->wide => ['BIGINT UNSIGNED', "(0,7),(18446744073709551615,7)"],
             $this->wider => ['BIGINT UNSIGNED', "(1,7),(4294967296,7)"],
+            $this->signed => ['INT', "(-2147483648,7),(-1,7),(2147483647,7)"],
         ] as $table => [$type, $rows]) {
             if ($this->observer->exec("CREATE TABLE `$table` (id $type NOT NULL PRIMARY KEY,v TINYINT NOT NULL) ENGINE=InnoDB") !== false) {
                 $this->created[] = $table;
@@ -188,8 +193,10 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
     }
 
     /**
-     * An outside value sends exactly the statements of an ordinary in-range absence: the same START, locked read and
-     * ROLLBACK, and no UPDATE. An in-range positive control on the same owner and connection still writes.
+     * An outside value is measured with the same session counters as an ordinary in-range absence (statements, SELECT
+     * and statement executions, START, ROLLBACK, no COMMIT) and Com_update stays zero. These are equal aggregate counts,
+     * not an exact trace. An in-range positive control and an accepted unchanged write (a no-op) on the same owner and
+     * connection still return true.
      *
      * @param class-string<PDO> $class
      */
@@ -218,7 +225,7 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
                 $result = $attempt->runByIntegerLookup($pdo, $this->uint32(), $outside, ['v' => 9]);
             });
             self::assertFalse($result);
-            self::assertSame($control, $delta, 'The same statements as the in-range absence, the locked read included, and no UPDATE.');
+            self::assertSame($control, $delta, 'The same measured session counters as the in-range absence, and Com_update zero.');
             $receipt = $attempt->settlement();
             self::assertSame([Effect::NoMatch, Transaction::RolledBack, Disposition::IdleConfirmed, null], [$receipt?->operationOutcome, $receipt?->transactionOutcome, $receipt?->disposition, $receipt?->failureStage]);
             self::assertFalse($pdo->inTransaction());
@@ -228,9 +235,28 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
 
         self::assertTrue($owner->newAttempt()->runByIntegerLookup($pdo, $this->uint32(), self::UINT32_MAX, ['v' => 8]), 'Positive control: the declared maximum is matched and written.');
         self::assertTrue($owner->newAttempt()->runByIntegerLookup($pdo, $this->uint32(), ['id' => 0], ['v' => 8]), 'Positive control: zero, through the one-column map.');
+        $unchanged = $owner->newAttempt();
+        self::assertTrue($unchanged->runByIntegerLookup($pdo, $this->uint32(), 1, ['v' => 7]), 'An accepted unchanged write (no-op) is a match.');
+        self::assertSame(Effect::Committed, $unchanged->settlement()?->operationOutcome);
         self::assertSame(['0' => '8', '1' => '7', self::UINT32_MAX => '8'], $this->rows($this->narrow));
         self::assertSame($guarded ? '' : 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION', $this->scalar($pdo, 'SELECT @@SESSION.sql_mode'), 'No Host setting was changed.');
         self::assertSame($mode, $pdo->getAttribute(PDO::ATTR_ERRMODE));
+    }
+
+    /** The signed INT32 declaration: negative in-range values match exactly, values beyond either bound are absent. */
+    public function testASignedDeclaredRangeMatchesItsNegativeBoundsAndOnlyItsOutsideIsAbsent(): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $plan = new Plan(self::setting('DATABASE'), $this->signed, ['id' => Domain::integer('-2147483648', '2147483647')], ['v']);
+
+        foreach ([[-1, 8, true], ['-2147483648', 8, true], [2147483647, 7, true], ['-2147483649', 9, false], [2147483648, 9, false], [-2, 9, false]] as [$id, $value, $expected]) {
+            $attempt = $owner->newAttempt();
+            self::assertSame($expected, $attempt->runByIntegerLookup($pdo, $plan, $id, ['v' => $value]), (string) $id);
+            $receipt = $attempt->settlement();
+            self::assertSame([$expected ? Effect::Committed : Effect::NoMatch, Disposition::IdleConfirmed, null], [$receipt?->operationOutcome, $receipt?->disposition, $receipt?->failureStage], (string) $id);
+        }
+        self::assertSame(['-2147483648' => '8', '-1' => '8', '2147483647' => '7'], $this->rows($this->signed), 'Only the in-range matches were written; the third is an accepted unchanged write.');
     }
 
     public function testTheFullBigintUnsignedRangeIsLosslessAndOnlyItsOutsideIsAbsent(): void

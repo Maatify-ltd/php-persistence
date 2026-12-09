@@ -104,12 +104,13 @@ $pdo = boundConnection();
 $observer = boundConnection();
 $table = 'consumer_bound_' . bin2hex(random_bytes(5));
 $schema = boundEnvironment('DATABASE');
-$observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL, u INT NOT NULL, UNIQUE KEY uq (u)) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $table (id INT UNSIGNED NOT NULL PRIMARY KEY, v TINYINT NOT NULL, u INT NOT NULL, UNIQUE KEY uq (u)) ENGINE=InnoDB");
 
 $completed = false;
 try {
     $observer->exec("INSERT INTO $table VALUES (1,7,10),(2,7,20)");
-    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
+    // The declared range is the reviewed physical domain of the INT UNSIGNED key.
+    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, '4294967295')], ['v', 'u']);
     $owner = Owner::strictIdentity($pdo);
 
     $attempt = $owner->newAttempt();
@@ -121,10 +122,11 @@ try {
     $missing = $owner->newAttempt();
     boundAssert(!$missing->runByIdentity($pdo, $plan, 999, ['v' => 9]) && $missing->settlement()?->disposition === Disposition::IdleConfirmed, 'A missing identity returns false after a confirmed idle handback');
 
-    // The integer lookup: a value outside the declared range is the same locked read and an ordinary absence.
-    foreach (['4294967296', -1] as $outside) {
+    // The integer lookup: an absent in-range id and a value outside the declared range (maximum + 1, negative) are the
+    // same locked read and, once it is actually empty and settled, an ordinary absence.
+    foreach ([999, '4294967296', -1] as $absent) {
         $lookupAttempt = $owner->newAttempt();
-        boundAssert(!$lookupAttempt->runByIntegerLookup($pdo, $plan, $outside, ['v' => 9]) && $lookupAttempt->settlement()?->disposition === Disposition::IdleConfirmed, 'An outside-range lookup returns false after a confirmed idle handback');
+        boundAssert(!$lookupAttempt->runByIntegerLookup($pdo, $plan, $absent, ['v' => 9]) && $lookupAttempt->settlement()?->disposition === Disposition::IdleConfirmed, 'An absent or outside-range lookup returns false after a confirmed idle handback');
     }
     $malformed = $owner->newAttempt();
     try {

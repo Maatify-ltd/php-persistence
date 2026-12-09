@@ -65,9 +65,9 @@ final readonly class MatchedMutationTarget
      * The one integer identity of an integer lookup whose canonical value lies outside the plan's declared range.
      *
      * The predicate and the lossless typed binding are exactly those of {@see self::identity()} for the same value, so
-     * the actual locking read is sent unchanged. Only its proof differs: the declared range is the Host-reviewed
-     * physical domain, so any row that read returns, even one carrying the exact canonical value, contradicts that
-     * domain and is refused before any UPDATE. An empty read stays the ordinary absence.
+     * the actual locking read is sent unchanged. Only its proof differs: any row that read returns, even one carrying
+     * the exact canonical value, is an observed contradiction of the Host-declared domain and is refused before any
+     * UPDATE. This certifies no schema. An empty read stays the ordinary absence, under the existing proofs.
      *
      * @param string $value Canonical base-10 integer inside the BIGINT envelope and outside the declared range, as
      *                      {@see SafeMatchedIdentityMutationPlan::normalizeIntegerLookup()} computed it.
@@ -147,8 +147,8 @@ final readonly class MatchedMutationTarget
         }
 
         if ($this->outsideDeclaredRange) {
-            // No row can exist outside the declared physical domain: a returned one contradicts the Host-reviewed schema,
-            // whatever value it carries, and is never accepted as the target.
+            // The declaration says no row can exist outside its domain: a returned one is an observed contradiction,
+            // whatever value it carries, and is never accepted as the target. No schema is certified either way.
             throw new MatchedMutationExecutionException('The locked read returned a row for a value outside the declared identity range.', Stage::Read);
         }
         if (count($row) !== count($this->columns)) {
