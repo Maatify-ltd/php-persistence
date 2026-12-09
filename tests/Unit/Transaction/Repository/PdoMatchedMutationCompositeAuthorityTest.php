@@ -267,7 +267,7 @@ final class PdoMatchedMutationCompositeAuthorityTest extends TestCase
         unset($frame, $first);
         gc_collect_cycles();
         foreach ($weak as $reference) {
-            self::assertNull($reference->get(), 'Only the owning call frame keeps a frame and its Throwables alive.');
+            self::assertNull($reference->get(), 'Once the test drops its own references, the weak registry alone keeps neither the frame nor its Throwables alive.');
         }
         self::assertNull(Claim::currentFrame($pdo, $registration), 'A vanished frame is no parent.');
         self::assertInstanceOf(InvalidTransactionConfigurationException::class, self::refusal(static fn() => Claim::acquireChildLease($pdo, $registration)), 'Without its frame no operation can join the lease.');

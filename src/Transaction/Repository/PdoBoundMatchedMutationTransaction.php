@@ -145,8 +145,9 @@ final class PdoBoundMatchedMutationTransaction
         $guarded = $registration->guardedNonStrict;
         $admission = new MatchedMutationAdmissionRecord();
         // The root's owning frame: the parent of its sequential children, its one subordinate resource scope and its
-        // hostWork. Held strongly by this call and by any of its continuations still suspended in an unfinished Fiber
-        // (a cleanup or hostWork that captured it); the registry refers to it weakly during the callback.
+        // hostWork. Any unfinished call that still refers to it (this call, a child attempt that began in it, a
+        // suspended cleanup or hostWork, or its subordinate scope's frame as parent) can hold it strongly, also after
+        // this call ended, without any authority; the registry refers to it weakly during the callback.
         $frame = new MatchedMutationResourceFrame(true, false, $lease);
         $seam = new MatchedMutationRootSeam(
             static function () use ($pdo, $gate, $guarded, $admission, $frame): ?string {

@@ -12,11 +12,13 @@ use Throwable;
  * sequential operation lease, kept separate from transaction ownership: a Basic scope's operations are Owned, a root's
  * (and its subordinate scope's) operations join the root transaction.
  *
- * It is held strongly by the call frame of the scope or root that created it and by any continuation of that scope
- * still suspended in an unfinished Fiber (a cleanup or hostWork that captured it), and referred to weakly by the single
- * claim record of {@see TransactionConnectionClaim} while its work phase runs. It holds no PDO, owner, registration or
- * attempt, so no strong path from the weak registry reaches the connection or an owner. Once it has ended it retains
- * nothing new; what it still held is let go of by its final release, which may itself still be running.
+ * Any unfinished call that still refers to it can hold it strongly, directly (the scope or root call that created it,
+ * an attempt that began in it, a suspended cleanup or hostWork) or through a subordinate frame that names it as parent,
+ * possibly after the creating call ended; the single claim record of {@see TransactionConnectionClaim} refers to it
+ * only weakly while its work phase runs. Such a hold grants no authority: it restores no lease and opens no gate. It
+ * holds no PDO, owner, registration or attempt, so no strong path from the weak registry reaches the connection or an
+ * owner. Once it has ended it retains nothing new; what it still held is let go of by its final release, which may
+ * itself still be running.
  *
  * Letting go of a retained Throwable can run Host code (its destruction, or that of an object it owns), and that code
  * may throw or reenter the owner. No authority transition therefore drops one: {@see self::invalidateCandidate()} only

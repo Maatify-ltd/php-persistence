@@ -423,7 +423,7 @@ final class PdoMatchedMutationOwner
             $cleanup();
         } catch (Throwable $secondary) {
             // Secondary only: it never replaces, wraps or precedes the primary. A cleanup resumed after its frame ended
-            // has it let go of under control at once; nothing is retained on an ended frame.
+            // has it let go of under control at once instead of being kept as the ended frame's secondary.
             $frame->keepSecondary($secondary);
         } finally {
             TransactionConnectionClaim::leaveCleanup($pdo, $frame);
@@ -556,8 +556,8 @@ final class PdoMatchedMutationOwner
      */
     private static function stopFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, ?Throwable $cause): void
     {
-        // A late continuation of an ended frame records the registry's stop only: nothing is retained on an ended
-        // frame.
+        // A late continuation of an ended frame records its new cause only as the registry's weak stop cause: it is not
+        // kept as the stopFirst of the ended frame or of an ended parent.
         if (! $frame->hasEnded()) {
             $frame->stopFirst ??= TransactionConnectionClaim::stopCause($pdo) ?? $cause;
         }
