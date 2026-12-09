@@ -154,6 +154,48 @@ final readonly class SafeMatchedIdentityMutationPlan
 
     }
 
+    /**
+     * Normalizes the identity of an integer lookup, before any connection access. Only a plan with exactly one
+     * integer identity column qualifies. The value must be a canonical integer inside the BIGINT envelope, given as
+     * a scalar or as the exact one-column map; unlike {@see self::normalizeIdentity()} it is not refused for lying
+     * outside the declared range. Instead the returned flag says whether it does, computed from the plan's own
+     * declared domain, so a caller can never choose it.
+     *
+     * @return array{string, bool} The canonical base-10 value, and whether it lies outside the declared range.
+     *
+     * @throws InvalidTransactionConfigurationException For a plan that is not one integer column, a missing, extra or misnamed map entry, or a value that is not a canonical integer inside the envelope.
+     *
+     * @internal
+     */
+    public function normalizeIntegerLookup(#[SensitiveParameter] mixed $identity): array
+    {
+        $column = array_key_first($this->keyColumns);
+        $domain = count($this->keyColumns) === 1 ? $this->keyColumns[$column] : null;
+        if ($domain === null || $domain->kind !== MatchedMutationIdentityDomain::INTEGER || $domain->minimum === null || $domain->maximum === null) {
+            throw new InvalidTransactionConfigurationException('An integer lookup requires a plan with exactly one integer identity column.');
+        }
+
+        if (is_array($identity)) {
+            if (count($identity) !== 1) {
+                throw new InvalidTransactionConfigurationException('Supply exactly one value for each registered identity column.');
+            }
+            if (!array_key_exists($column, $identity)) {
+                throw new InvalidTransactionConfigurationException('The identity must use the exact registered column names.');
+            }
+            $identity = $identity[$column];
+        }
+
+        $canonical = MatchedMutationIdentityDomain::canonicalInteger($identity);
+        if ($canonical === null) {
+            throw new InvalidTransactionConfigurationException('An integer lookup value must be an exact canonical integer inside the BIGINT envelope.');
+        }
+
+        return [
+            $canonical,
+            MatchedMutationIdentityDomain::compare($canonical, $domain->minimum) < 0 || MatchedMutationIdentityDomain::compare($canonical, $domain->maximum) > 0,
+        ];
+    }
+
     private static function normalizeValue(MatchedMutationIdentityDomain $domain, #[SensitiveParameter] mixed $value): string
     {
         if ($domain->kind === MatchedMutationIdentityDomain::INTEGER) {
