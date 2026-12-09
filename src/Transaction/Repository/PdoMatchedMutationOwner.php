@@ -183,13 +183,14 @@ final class PdoMatchedMutationOwner
      * Inside the authentic current callback of this owner's {@see PdoBoundMatchedMutationTransaction} it is one
      * subordinate sequential resource scope of that root, not a second root or transaction owner: its attempts join
      * the root transaction (a true is PendingHost), an explicit Owned is refused, and its handback never releases or
-     * ends the root. Scopes never nest or overlap, and a scope cannot start while an operation, hostWork or cleanup is
-     * pending; those refusals are made in memory, before any driver access.
+     * ends the root. Scopes never nest or overlap, and a scope cannot start while an operation, hostWork, cleanup or
+     * boundary proof is pending; those refusals are made in memory, before any driver access.
      *
      * The payload returns only after the callback returned, no stop was recorded and the same session was proven again
      * in its expected state (idle for Basic, active inside a root) under the scope's own authority; the callback's
      * return alone is never that proof. A false or null payload is an ordinary result, not a rollback command. A
-     * callback that throws stops the resource without any further I/O and its exact Throwable escapes unchanged. A
+     * callback that throws stops the resource without any further I/O and its exact Throwable escapes unchanged; work
+     * that never returned (an abandoned Fiber) is fenced with its phase pending and no invented cause. A
      * callback that returns after a stop returns no payload: the exact recorded primary escapes, or a
      * {@see TransactionExecutionException} when none is alive. After any stop the scope's lease is retired, never
      * released, for as long as the PDO object lives.
@@ -201,7 +202,7 @@ final class PdoMatchedMutationOwner
      * @return TResult
      *
      * @throws TransactionLifecycleException When this object was not created by a factory, or a scope would nest, overlap
-     *     or start while an operation, hostWork or cleanup is pending.
+     *     or start while an operation, hostWork, cleanup or boundary proof is pending.
      * @throws InvalidTransactionConfigurationException When the connection no longer exists, is claimed, leased, retired
      *     or stopped, or does not qualify for a Basic scope (a known refusal hands back only the scope's own lease).
      * @throws TransactionExecutionException When an admission or boundary proof the library performed could not be

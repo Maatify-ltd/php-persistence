@@ -41,8 +41,12 @@ use Throwable;
  * legacy or foreign claim, a nested root or a reentry. A raw active transaction is detected by the admission reads
  * and refused before any transaction control or write; a refusal decided in memory (nested root, reentry, a claimed,
  * retired or stopped connection) performs no I/O. The root itself sends no SQL while the callback runs or a child
- * is pending. A known pre-admission refusal publishes NotAdmitted ownership and a NotStarted outcome, sends no
- * transaction control and hands back only its own lease.
+ * is pending. Inside the callback the same owner may also open one subordinate resource scope at a time and run
+ * trusted hostWork and a composite stop (DEC-054); the root's gate stays closed while any of them, a cleanup or a
+ * library boundary proof is pending, and only a scope's authentic handback after its proof restores the root's usable
+ * authority. A composite stop, or any recorded stop, means the root sends nothing more and returns no payload. A
+ * known pre-admission refusal publishes NotAdmitted ownership and a NotStarted outcome, sends no transaction control
+ * and hands back only its own lease.
  *
  * Eligibility is the one of {@see PdoBoundMatchedMutationAttempt} (exact native class, mysql, non-persistent,
  * default statement class, same-session stable idle with autocommit, READ-COMMITTED or REPEATABLE-READ, read-write,
@@ -88,7 +92,8 @@ final class PdoBoundMatchedMutationTransaction
      *
      * @template TResult
      *
-     * @param callable(PdoMatchedMutationOwner): TResult $work Receives the issuing owner exactly once. Transactional work only.
+     * @param callable(PdoMatchedMutationOwner): TResult $work Receives the issuing owner exactly once. Transactional
+     *     work through its children, plus its sequential resource scopes, hostWork and composite stop (DEC-054).
      *
      * @return TResult
      *
