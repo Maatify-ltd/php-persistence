@@ -1035,12 +1035,16 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
     }
 
     /**
-     * Lead R11 F143-08 (2), native root (retained references and the object payload SEEDED / returned; the stop, the
-     * rollback and the fence actual): the callback writes, records a composite stop with a known primary and returns a
-     * payload, so the root ends without COMMIT and withholds the payload. In the interrupted case the first suspension
-     * happens inside the failure cleanup's own release and the Fiber is abandoned; the unwinding still lets go of the
-     * rest and of the payload, and only then does the one receipt appear, mapping the known primary by identity. The
-     * continuing case is the control. The write is not committed and the stop stays.
+     * Lead R11/R12 F143-08 (2), native root (retained references and the object payload SEEDED / returned; the stop
+     * and the fence actual): the callback writes, records a composite stop with a known primary and returns a payload.
+     * The engine finds its gate closed and sends neither COMMIT nor ROLLBACK, so the transaction outcome is Unknown and
+     * the host action StopAndReconcileConnection, with the write unsettled; the root withholds the payload. In the
+     * interrupted case the first suspension happens inside the failure cleanup's own release and the Fiber is
+     * abandoned; the unwinding still lets go of the rest and of the payload, and only then does the one receipt appear,
+     * mapping the known primary by identity. During the release (and the suspension) settlement() and failureOf() read
+     * directly stay null while transactionOutcome() is Unknown. The continuing case is the control. Another connection
+     * does not see the unsettled write when measured, and the stop stays; the SQL boundary after a stop is proven by
+     * the command-log witness in this file.
      */
     #[DataProvider('failedRootEnds')]
     public function testAFailedRootLetsGoOfTheRestAndItsWithheldPayloadBeforeItsReceiptEvenWhenAbandoned(bool $interrupt): void
@@ -1054,7 +1058,8 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         $primary = new LogicException('primary');
         $observe = static function (string $at) use ($root, $log, $primary): void {
             $log->events[] = $at . ': settlement ' . ($root->settlement() === null ? 'withheld' : 'visible')
-                . ', failureOf ' . ($root->failureOf($primary) === null ? 'withheld' : 'visible');
+                . ', failureOf ' . ($root->failureOf($primary) === null ? 'withheld' : 'visible')
+                . ', outcome ' . ($root->transactionOutcome()->name ?? 'none');
         };
         $call = function () use ($root, $pdo, $registration, $log, $observe, $primary, $interrupt): void {
             $root->run(function (Owner $context) use ($pdo, $registration, $log, $observe, $primary, $interrupt): \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe {
@@ -1105,7 +1110,7 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
             self::assertSame($primary, $escaped, 'The known primary escapes unchanged.');
         }
 
-        $during = 'settlement withheld, failureOf withheld';
+        $during = 'settlement withheld, failureOf withheld, outcome Unknown';
         self::assertSame(array_merge(
             ['destroyed:first held', 'release: ' . $during],
             $interrupt ? ['suspended: ' . $during] : [],
@@ -1113,11 +1118,13 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
         ), $log->events, 'The rest and the withheld payload, then the receipt.');
         $settlement = $root->settlement();
         self::assertNotNull($settlement, 'One receipt after the call, continued or unwound.');
-        self::assertNotSame(Outcome::Committed, $settlement->transactionOutcome);
+        self::assertSame(Outcome::Unknown, $settlement->transactionOutcome, 'Not confirmed either way: no COMMIT or ROLLBACK was sent after the stop.');
+        self::assertSame(Outcome::Unknown, $root->transactionOutcome());
+        self::assertSame(HostAction::StopAndReconcileConnection, $settlement->hostAction);
         self::assertSame($settlement, $root->failureOf($primary), 'The proven primary, by identity.');
         self::assertSame($settlement, $root->settlement(), 'Immutable.');
         self::assertTrue($owner->isStopped(), 'The stop stays.');
-        self::assertSame('7', $this->stored('v', 1), 'Nothing was committed.');
+        self::assertSame('7', $this->stored('v', 1), 'The unsettled write is not visible to another connection at the time of measuring.');
     }
 
     /** @return iterable<string, array{bool}> */

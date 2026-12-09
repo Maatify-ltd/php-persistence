@@ -69,7 +69,11 @@ final class MatchedMutationResourceFrame
      */
     private array $invalidated = [];
 
-    /** Whether this frame has ended (handed back or fenced) and let go of everything it retained. */
+    /**
+     * Whether this frame has ended (handed back or fenced): set when its final release begins, after which it retains
+     * nothing new. That release may still be running (or be interrupted and continue during an unwinding) after this
+     * is set, so it does not mean that everything was let go of.
+     */
     private bool $ended = false;
 
     /**
@@ -133,9 +137,10 @@ final class MatchedMutationResourceFrame
     }
 
     /**
-     * Lets go of a value the library withholds (a payload it will not return) without letting a Throwable of its
-     * destruction escape: such a Throwable is let go of the same way. Used only on paths where another Throwable is
-     * already escaping, so the escaping one keeps its precedence.
+     * Lets go of a value the library withholds (a payload or hostWork result it will not return) without letting a
+     * Throwable of its destruction escape: such a Throwable is let go of the same way. Used on the paths that return
+     * nothing: while another Throwable escapes, which keeps its precedence, or while an abandoned Fiber unwinds, which
+     * it never interrupts.
      */
     public static function discard(mixed &$slot): void
     {
