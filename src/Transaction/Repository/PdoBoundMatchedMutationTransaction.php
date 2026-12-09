@@ -205,37 +205,42 @@ final class PdoBoundMatchedMutationTransaction
 
             return true;
         };
-        $ended = false;
         $failure = null;
+        $released = null;
+        $returning = false;
         try {
-            $execution->root(new TransactionAttemptConnection($pdo, $gate), $callback, $seam);
-            $ended = true;
-        } catch (Throwable $caught) {
-            $failure = $caught;
+            try {
+                $execution->root(new TransactionAttemptConnection($pdo, $gate), $callback, $seam);
+            } catch (Throwable $caught) {
+                $failure = $caught;
+            }
+            if ($failure === null) {
+                // The engine has ended, proven and handed back internally. Only now does the frame let go of what it
+                // retained; the first Throwable of that release is this call's first failure (the confirmed end stays,
+                // and the one receipt maps exactly it), with no driver failure stage, SQLSTATE, rollback or retry.
+                $released = $frame->release(true, true);
+                if ($released !== null) {
+                    $this->first = $released;
+                }
+                $returning = $released === null;
+            }
         } finally {
-            // The engine has ended, proven and handed back (or fenced) internally. Only now does the frame let go of
-            // what it retained; while a Throwable escapes (or an abandoned Fiber unwinds) nothing of that can escape in
-            // front of it. The receipt becomes public when this call completes.
-            if (! $ended) {
+            // Every release the library controls at the end of this call happens before the receipt becomes public:
+            // after a failure, an escaping release Throwable, or a Fiber abandoned anywhere above (the engine's own
+            // decision standing), what is left and a payload that will not be returned are let go of under control, no
+            // Throwable of that escaping in front of the one already escaping (or of the unwinding).
+            if (! $returning) {
                 $frame->release(true, false);
                 MatchedMutationResourceFrame::discard($payload);
-                $this->completed = true;
             }
+            $this->completed = true;
         }
         if ($failure !== null) {
             throw $failure;
         }
-        $released = $frame->release(true, true);
         if ($released !== null) {
-            // The first failure of this completed call: the confirmed end stays, and the one receipt maps exactly it. A
-            // release failure creates no driver failure stage, SQLSTATE, rollback or retry.
-            $this->first = $released;
-            $this->completed = true;
-            MatchedMutationResourceFrame::discard($payload);
-
             throw $released;
         }
-        $this->completed = true;
 
         return $payload;
     }

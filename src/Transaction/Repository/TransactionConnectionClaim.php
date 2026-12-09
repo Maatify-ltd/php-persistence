@@ -264,16 +264,18 @@ final class TransactionConnectionClaim
 
     /**
      * After {@see self::beginOperation()} recorded the freshness and the invalidation, and from inside the attempt's
-     * protected invocation: lets go of this current frame's invalidated references in a release phase that refuses
-     * every participating access in memory, so Host code run by that release can start no operation, hostWork, scope,
+     * protected invocation: lets go of this current frame's invalidated references only while that frame is idle (no
+     * child, hostWork, cleanup, proof or other release), in a release phase that refuses every participating access in
+     * memory, so Host code run by that release can start or continue no operation, hostWork, proof, handback, scope,
      * stop or driver work (a nested invocation still counts as fresher). Returns the first Throwable that release
-     * threw, never throws it. A frame that is not current, or a release already running, keeps its references for the
-     * frame's end.
+     * threw, never throws it. A frame that is not current or not idle keeps its references, still invalidated and held,
+     * until a later release from idle or the frame's end; a phase already running keeps its right to complete and its
+     * result.
      */
     public static function releaseInvalidated(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): ?\Throwable
     {
         $state = self::state($pdo);
-        if ($state === null || $state->releasing || $state->liveFrame() !== $frame) {
+        if ($state === null || $state->liveFrame() !== $frame || ! self::owns($state, $frame) || ! self::idle($state)) {
             return null;
         }
         $state->releasing = true;
@@ -291,9 +293,9 @@ final class TransactionConnectionClaim
      * or retirement is recorded. The lease is bound to that exact frame as its latest operation.
      *
      * The attempt passes the frame and the freshness number its {@see self::beginOperation()} returned: the operation
-     * can then become eligible only as exactly that invocation of exactly that frame (another frame, or no frame at its
-     * start, is never eligible). Without them, a direct internal caller binds the lease to the frame's current
-     * freshness.
+     * can then become eligible only as exactly that invocation of exactly that frame. An invocation whose current frame
+     * is no longer the one it began in (another frame, or none) is refused: it never binds itself to another frame or
+     * lease. Without them, a direct internal caller binds the lease to the frame's current freshness.
      */
     public static function acquireChildLease(
         #[SensitiveParameter]
@@ -306,7 +308,7 @@ final class TransactionConnectionClaim
         $frame = $state?->liveFrame();
         if ($state === null || $state->liveRegistration() !== $registration || $registration->hasLostAuthority()
             || ! self::parentOpen($state) || $state->lease === null || $state->retired || $state->stopped || ! self::idle($state)
-            || ($frame !== null && ! self::owns($state, $frame))
+            || ($frame !== null && ! self::owns($state, $frame)) || ($invocation !== null && $begun !== $frame)
         ) {
             throw new InvalidTransactionConfigurationException('The connection has no current root transaction or resource scope of this owner that can take a child.');
         }
@@ -314,7 +316,7 @@ final class TransactionConnectionClaim
         if ($frame !== null) {
             $frame->invalidateCandidate();
             $frame->operation = $state->child;
-            $frame->operationInvocation = $invocation === null ? $frame->invocations : ($begun === $frame ? $invocation : -1);
+            $frame->operationInvocation = $invocation ?? $frame->invocations;
         }
 
         return $state->child;
@@ -387,7 +389,7 @@ final class TransactionConnectionClaim
         $state = self::state($pdo);
 
         return $state !== null && $state->proof && $state->liveFrame() === $frame && self::owns($state, $frame)
-            && $state->child === null && ! $state->hostWork && ! $state->cleanupOnly;
+            && $state->child === null && ! $state->hostWork && ! $state->cleanupOnly && ! $state->releasing;
     }
 
     /**
@@ -562,7 +564,7 @@ final class TransactionConnectionClaim
     {
         $state = self::state($pdo);
         if ($state === null || ! $state->hostWork || $state->proof || $state->cleanupOnly || $state->child !== null
-            || $state->liveFrame() !== $frame || ! self::owns($state, $frame)
+            || $state->releasing || $state->liveFrame() !== $frame || ! self::owns($state, $frame)
         ) {
             return false;
         }

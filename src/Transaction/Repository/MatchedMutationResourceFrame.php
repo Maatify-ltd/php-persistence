@@ -41,10 +41,11 @@ final class MatchedMutationResourceFrame
     public ?TransactionConnectionLease $operation = null;
 
     /**
-     * Eligibility freshness, kept apart from the operation's lease and gate identity: the number of fresh first invocations
-     * of this owner's attempts seen while this frame was current, and the value it had when the current operation took
-     * its lease. A later fresh invocation, even one refused while that operation is still pending, makes them differ, so
-     * the earlier operation's own handoff can no longer offer a candidate; its lease, gate and result are untouched.
+     * Eligibility freshness, kept apart from the operation's lease and gate identity: the number of fresh first
+     * invocations of this owner's attempts seen while this frame was current, and the number its current operation's
+     * own invocation received when that invocation started (bound to its lease when it takes one). A later fresh
+     * invocation, even one refused while that operation is still pending, makes them differ, so the earlier operation's
+     * own handoff can no longer offer a candidate; its lease, gate and result are untouched.
      */
     public int $invocations = 0;
 
@@ -68,6 +69,12 @@ final class MatchedMutationResourceFrame
 
     /** Whether this frame has ended (handed back or fenced) and let go of everything it retained. */
     private bool $ended = false;
+
+    /**
+     * The first Throwable a running release keeps for its caller. Held on the frame, not in the release's own scope, so
+     * a release interrupted by an abandoned Fiber leaves it here for a later controlled release.
+     */
+    private ?Throwable $kept = null;
 
     /**
      * The verified session snapshot of this resource, from its qualified admission (Basic scope or root). A subordinate
@@ -171,11 +178,12 @@ final class MatchedMutationResourceFrame
         if ($all) {
             $this->ended = true;
         }
-        $kept = null;
         while (true) {
             try {
                 if ($this->invalidated !== []) {
                     array_pop($this->invalidated);
+                } elseif (! $keepFirst && $this->kept !== null) {
+                    $this->kept = null;
                 } elseif ($all && $this->candidate !== null) {
                     $this->candidate = null;
                 } elseif ($all && $this->secondary !== null) {
@@ -183,11 +191,14 @@ final class MatchedMutationResourceFrame
                 } elseif ($all && $this->stopFirst !== null) {
                     $this->stopFirst = null;
                 } else {
+                    $kept = $keepFirst ? $this->kept : null;
+                    $this->kept = null;
+
                     return $kept;
                 }
             } catch (Throwable $thrown) {
-                if ($keepFirst && $kept === null) {
-                    $kept = $thrown;
+                if ($keepFirst && $this->kept === null) {
+                    $this->kept = $thrown;
                 } else {
                     // Let go of it the same controlled way on the next pass.
                     $this->invalidated[] = $thrown;

@@ -193,9 +193,11 @@ final class PdoMatchedMutationOwner
      * that never returned (an abandoned Fiber) is fenced with its phase pending and no invented cause. A
      * callback that returns after a stop returns no payload: the exact recorded primary escapes, or a
      * {@see TransactionExecutionException} when none is alive. After any stop the scope's lease is retired, never
-     * released, for as long as the PDO object lives. Only when the scope has ended (handed back or fenced) does its
-     * frame let go of the Host Throwables it retained: a Throwable of that release never replaces an escaping one, and
-     * after an authentic handback it escapes itself, the handback standing.
+     * released, for as long as the PDO object lives. When the scope has ended (handed back or fenced) its frame lets go
+     * of what it still retains and of a payload it will not return (invalidated candidates may already have been let go
+     * of earlier, by a fresh attempt that found the frame idle, and an unreturned hostWork result when that hostWork
+     * ended): a Throwable of that release never replaces an escaping one or an abandoned Fiber's unwinding, and after
+     * an authentic handback it escapes itself, the handback standing.
      *
      * @template TResult
      *
@@ -275,6 +277,9 @@ final class PdoMatchedMutationOwner
      * the resource. A proof that failed by throwing has completed: its exact failure escapes, the stop stays, and the Host
      * may still report that same primary to stopAfterCompositeFailure() from the current scope (it gets zero cleanup). A
      * proof that never returned (an abandoned Fiber) stays pending, and the scope is fenced.
+     * A result that will not be returned (a failed, refused or interrupted proof) is let go of as soon as this hostWork
+     * ends, after the stop is recorded and even while the enclosing scope continues; a Throwable of its destruction
+     * never escapes.
      *
      * A Throwable of the callback escapes unchanged and stops the resource at once: no invented receipt, no cleanup
      * eligibility, no probe, release or rollback follows. It invalidates any earlier cleanup candidate of the scope.
@@ -492,11 +497,21 @@ final class PdoMatchedMutationOwner
         if ($failure !== null) {
             throw $failure;
         }
-        // After an authentic handback the first Throwable of the release escapes itself; the handback stands.
-        $released = $frame->release(true, true);
+        // After an authentic handback the first Throwable of the release escapes itself; the handback stands. A Fiber
+        // abandoned inside that release lets go of what is left (and of the payload) under control, no Throwable of
+        // that escaping in front of its unwinding.
+        $released = null;
+        $returning = false;
+        try {
+            $released = $frame->release(true, true);
+            $returning = $released === null;
+        } finally {
+            if (! $returning) {
+                $frame->release(true, false);
+                MatchedMutationResourceFrame::discard($payload);
+            }
+        }
         if ($released !== null) {
-            MatchedMutationResourceFrame::discard($payload);
-
             throw $released;
         }
 

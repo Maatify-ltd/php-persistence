@@ -1373,4 +1373,185 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
         Claim::leaveRootCallback($pdo, $lease);
         self::assertFalse(Claim::isRootGateOpen($pdo, $lease));
     }
+
+    /** @return iterable<string, array{string}> */
+    public static function pendingPhases(): iterable
+    {
+        yield 'hostWork callback pending' => ['callback'];
+        yield 'hostWork proof pending' => ['proof'];
+    }
+
+    /**
+     * Lead R10 F143-08 (1), SIMULATED (seeded Basic frame, actual hostWork and attempts): a fresh attempt that starts
+     * while a hostWork of its frame is pending (in its callback or in its proof read) records its freshness and is
+     * refused before any lease, but never lets go of the frame's held references then: the pending phase keeps its
+     * right to complete and its own result, and nothing a release could run reaches it. The invalidated reference stays
+     * held until a later fresh invocation finds the frame idle.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('pendingPhases')]
+    public function testAFreshAttemptLeavesAPendingPhaseItsRightToCompleteAndReleasesOnlyFromIdle(string $phase): void
+    {
+        $pdo = self::pdo();
+        [$owner, $registration, $frame] = self::basic($pdo);
+        $holder = new CompositeFiberHolder();
+        $log = new CompositeCallCounter();
+        $frame->candidate = new DestructionProbe('earlier eligible failure', $log, static function () use ($holder, $pdo, $log): void {
+            $fiber = $holder->fiber;
+            $pending = $fiber !== null && $fiber->isSuspended();
+            $log->events[] = 'released with ' . ($pending ? 'the phase pending' : 'nothing pending');
+            if ($pending) {
+                $before = count($pdo->calls);
+                $fiber->resume();
+                $log->events[] = 'the continuation reached the driver ' . (count($pdo->calls) - $before) . ' times';
+            }
+        });
+        $suspended = new CompositeCallCounter();
+        if ($phase === 'proof') {
+            $pdo->onEvent = static function (string $event) use ($suspended): void {
+                if ($suspended->calls === 0 && str_starts_with($event, 'query:probe:')) {
+                    ++$suspended->calls;
+                    Fiber::suspend('pending');
+                }
+            };
+        }
+        $holder->fiber = new Fiber(static fn() => $owner->hostWork(static function () use ($phase): string {
+            if ($phase === 'callback') {
+                Fiber::suspend('pending');
+            }
+
+            return 'hostWork result';
+        }));
+        self::assertSame('pending', $holder->fiber->start());
+
+        $refused = self::thrown(static fn() => $owner->newAttempt()->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
+        self::assertInstanceOf(InvalidTransactionConfigurationException::class, $refused, 'Refused before any lease while the phase is pending.');
+        self::assertSame([], $log->events, 'Still held, invalidated, while the phase is pending.');
+        self::assertSame(1, $frame->invocations, 'The refused invocation still counts as fresher.');
+        self::assertNull($frame->candidate);
+
+        $fiber = $holder->fiber;
+        $fiber->resume();
+        self::assertTrue($fiber->isTerminated());
+        self::assertSame('hostWork result', $fiber->getReturn(), 'The pending phase completes with its own result.');
+        self::assertFalse($owner->isStopped());
+        self::assertSame([], $log->events);
+
+        self::thrown(static fn() => $owner->newAttempt()->runByIdentity($pdo, self::plan(), 2, ['v' => 2]));
+        self::assertSame(['destroyed:earlier eligible failure', 'released with nothing pending'], $log->events, 'Released by a later fresh invocation from idle.');
+        self::assertSame('operation 2 of 2', 'operation ' . $frame->operationInvocation . ' of ' . $frame->invocations);
+        unset($registration);
+    }
+
+    /**
+     * Lead R10 F143-08 (1), SIMULATED root (seeded), actual subordinate scope and attempt: an invocation suspended
+     * inside its own release finds, when it continues, that the frame it began in is no longer current (SIMULATED by
+     * closing that frame). It is refused: it never binds itself to the root's frame or takes a lease there, and nothing
+     * reaches the driver.
+     */
+    public function testAnInvocationWhoseFrameEndedDuringItsReleaseNeverBindsItselfToAnotherFrame(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $holder = new CompositeFiberHolder();
+        $log = new CompositeCallCounter();
+        $observed = new CompositeCallCounter();
+        self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($pdo, $registration, $root, $holder, $log, $observed): string {
+            $current = Claim::currentFrame($pdo, $registration);
+            self::assertNotNull($current);
+            self::assertNotSame($root, $current);
+            $current->candidate = new DestructionProbe('held', $log, static function (): void {
+                Fiber::suspend('inside the release');
+            });
+            $holder->fiber = new Fiber(static fn() => $scope->newAttempt()->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
+            self::assertSame('inside the release', $holder->fiber->start());
+            Claim::closeFrame($pdo, $current);
+            self::assertSame($root, Claim::currentFrame($pdo, $registration));
+            $before = count($pdo->calls);
+            $fiber = $holder->fiber;
+            $observed->events[] = 'continued: ' . self::thrownClass(static function () use ($fiber): void {
+                $fiber->resume();
+            });
+            $observed->events[] = 'driver calls: ' . (count($pdo->calls) - $before);
+            $observed->events[] = 'root operation: ' . ($root->operation === null ? 'none' : 'bound');
+
+            return 'payload';
+        }));
+
+        self::assertSame([
+            'continued: ' . InvalidTransactionConfigurationException::class,
+            'driver calls: 0',
+            'root operation: none',
+        ], $observed->events, 'No rebinding to another frame or lease.');
+        self::assertSame(['destroyed:held'], $log->events);
+        Claim::leaveRootCallback($pdo, $lease);
+        unset($root);
+    }
+
+    /**
+     * Lead R10 F143-08 (2), SIMULATED root (seeded), actual subordinate scope: a Fiber abandoned inside the scope's
+     * frame release after its authentic handback lets go of what is left and of the payload under control: no Throwable
+     * of that escapes the unwinding, and the handback stands.
+     */
+    public function testAFiberAbandonedInsideAScopeReleaseAfterItsHandbackLetsGoOfTheRestUnderControl(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $log = new CompositeCallCounter();
+        $fiber = new Fiber(static fn() => $owner->scope(static function () use ($pdo, $registration, $log): DestructionProbe {
+            $current = Claim::currentFrame($pdo, $registration);
+            self::assertNotNull($current);
+            $current->candidate = new DestructionProbe('suspending', $log, static function (): void {
+                Fiber::suspend('inside the release');
+            });
+            $current->secondary = new DestructionProbe('rest', $log, static function (): void {
+                throw new DuplicateFirst('rest failed');
+            });
+
+            return new DestructionProbe('payload', $log, static function (): void {
+                throw new DuplicateFirst('payload failed');
+            });
+        }));
+        self::assertSame('inside the release', $fiber->start());
+        self::assertSame(['destroyed:suspending'], $log->events);
+        $escaped = self::thrown(static function () use (&$fiber): void {
+            $fiber = null;
+            gc_collect_cycles();
+        });
+
+        self::assertNull($escaped, 'Nothing escapes the unwinding.');
+        self::assertSame(['destroyed:suspending', 'destroyed:rest', 'destroyed:payload'], $log->events);
+        self::assertFalse($owner->isStopped(), 'The handback stands.');
+        self::assertTrue(Claim::isFrameGateOpen($pdo, $root));
+        Claim::leaveRootCallback($pdo, $lease);
+    }
+
+    /**
+     * Lead R10 F143-08 (2), CONTROL (seeded Basic frame, actual hostWork): a Fiber abandoned inside the hostWork proof
+     * read lets go of the withheld result under control; its destruction failure escapes nothing and the stop stays.
+     */
+    public function testAFiberAbandonedInsideTheHostWorkProofLetsGoOfItsWithheldResultUnderControl(): void
+    {
+        $pdo = self::pdo();
+        [$owner, , $frame] = self::basic($pdo);
+        $log = new CompositeCallCounter();
+        $pdo->onEvent = static function (string $event): void {
+            if (str_starts_with($event, 'query:probe:')) {
+                Fiber::suspend('inside the proof');
+            }
+        };
+        $fiber = new Fiber(static fn() => $owner->hostWork(static fn(): DestructionProbe => new DestructionProbe('withheld result', $log, static function (): void {
+            throw new DuplicateFirst('destruction failed');
+        })));
+        self::assertSame('inside the proof', $fiber->start());
+        self::assertSame([], $log->events);
+        $escaped = self::thrown(static function () use (&$fiber): void {
+            $fiber = null;
+            gc_collect_cycles();
+        });
+
+        self::assertNull($escaped, 'Nothing escapes the unwinding.');
+        self::assertSame(['destroyed:withheld result'], $log->events);
+        self::assertTrue($owner->isStopped());
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $frame));
+    }
 }
