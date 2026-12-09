@@ -243,21 +243,45 @@ final class TransactionConnectionClaim
      * of that frame is invalidated, whether this invocation is later refused or not. Another owner's frame, issuance,
      * read-only evidence and a refused repeat of a consumed attempt never reach it.
      *
-     * Only once that freshness and invalidation are established does it let go of the frame's invalidated references,
-     * from inside the caller's protected invocation; the first Throwable such a release threw is returned (never
-     * thrown) for the invocation to treat as its own first failure.
+     * Returns that frame and this invocation's own freshness number, which the attempt hands to
+     * {@see self::acquireChildLease()} so its eligibility stays with exactly this invocation in exactly this frame.
+     * Nothing is let go of here: {@see self::releaseInvalidated()} does that afterwards.
+     *
+     * @return array{MatchedMutationResourceFrame, int}|null
      */
-    public static function beginOperation(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): ?\Throwable
+    public static function beginOperation(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): ?array
     {
         $frame = self::currentFrame($pdo, $registration);
         if ($frame === null) {
             return null;
         }
         // Durable: a pending earlier operation of this frame can no longer offer a candidate at its own handoff.
-        ++$frame->invocations;
+        $invocation = ++$frame->invocations;
         $frame->invalidateCandidate();
 
-        return $frame->release(false, true);
+        return [$frame, $invocation];
+    }
+
+    /**
+     * After {@see self::beginOperation()} recorded the freshness and the invalidation, and from inside the attempt's
+     * protected invocation: lets go of this current frame's invalidated references in a release phase that refuses
+     * every participating access in memory, so Host code run by that release can start no operation, hostWork, scope,
+     * stop or driver work (a nested invocation still counts as fresher). Returns the first Throwable that release
+     * threw, never throws it. A frame that is not current, or a release already running, keeps its references for the
+     * frame's end.
+     */
+    public static function releaseInvalidated(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame): ?\Throwable
+    {
+        $state = self::state($pdo);
+        if ($state === null || $state->releasing || $state->liveFrame() !== $frame) {
+            return null;
+        }
+        $state->releasing = true;
+        try {
+            return $frame->release(false, true);
+        } finally {
+            $state->releasing = false;
+        }
     }
 
     /**
@@ -265,9 +289,19 @@ final class TransactionConnectionClaim
      * its subordinate resource scope or a Basic resource scope, while that frame still owns its exact lease. Refused,
      * touching nothing, when there is no such frame, a child, hostWork, cleanup or boundary proof is pending, or a stop
      * or retirement is recorded. The lease is bound to that exact frame as its latest operation.
+     *
+     * The attempt passes the frame and the freshness number its {@see self::beginOperation()} returned: the operation
+     * can then become eligible only as exactly that invocation of exactly that frame (another frame, or no frame at its
+     * start, is never eligible). Without them, a direct internal caller binds the lease to the frame's current
+     * freshness.
      */
-    public static function acquireChildLease(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration): TransactionConnectionLease
-    {
+    public static function acquireChildLease(
+        #[SensitiveParameter]
+        PDO $pdo,
+        MatchedMutationOwnerRegistration $registration,
+        ?MatchedMutationResourceFrame $begun = null,
+        ?int $invocation = null,
+    ): TransactionConnectionLease {
         $state = self::state($pdo);
         $frame = $state?->liveFrame();
         if ($state === null || $state->liveRegistration() !== $registration || $registration->hasLostAuthority()
@@ -280,7 +314,7 @@ final class TransactionConnectionClaim
         if ($frame !== null) {
             $frame->invalidateCandidate();
             $frame->operation = $state->child;
-            $frame->operationInvocation = $frame->invocations;
+            $frame->operationInvocation = $invocation === null ? $frame->invocations : ($begun === $frame ? $invocation : -1);
         }
 
         return $state->child;
@@ -589,7 +623,7 @@ final class TransactionConnectionClaim
     /** Nothing is pending: no child, hostWork, cleanup or boundary proof. */
     private static function idle(TransactionConnectionClaimState $state): bool
     {
-        return $state->child === null && ! $state->hostWork && ! $state->cleanupOnly && ! $state->proof;
+        return $state->child === null && ! $state->hostWork && ! $state->cleanupOnly && ! $state->proof && ! $state->releasing;
     }
 
     /**

@@ -151,12 +151,15 @@ final class PdoBoundMatchedMutationAttempt
         $first = null;
         // One recorder per operation, owned by this attempt: it names where the first Throwable occurred.
         $recorder = new MatchedMutationFailureRecorder();
+        $begun = null;
         try {
             $owned = $registration->connection();
             // Memory only, inside this consumed invocation's protection: it is now the latest operation of the owner's
             // current frame, so an earlier cleanup candidate of that frame is invalidated even if it is refused below.
-            // A Throwable of letting go of an invalidated reference is this invocation's exact first failure.
-            $released = $owned === null ? null : TransactionConnectionClaim::beginOperation($owned, $registration);
+            // Only then are the invalidated references let go of, in a phase that refuses all participating access; a
+            // Throwable of that release is this invocation's exact first failure.
+            $begun = $owned === null ? null : TransactionConnectionClaim::beginOperation($owned, $registration);
+            $released = $owned === null || $begun === null ? null : TransactionConnectionClaim::releaseInvalidated($owned, $begun[0]);
             unset($owned);
             if ($released !== null) {
                 throw $released;
@@ -185,7 +188,7 @@ final class PdoBoundMatchedMutationAttempt
             }
             try {
                 $lease = $asChild
-                    ? TransactionConnectionClaim::acquireChildLease($pdo, $registration)
+                    ? TransactionConnectionClaim::acquireChildLease($pdo, $registration, $begun[0] ?? null, $begun[1] ?? -1)
                     : TransactionConnectionClaim::acquireLease($pdo, $registration);
             } catch (InvalidTransactionConfigurationException $refused) {
                 throw self::detected($recorder, $refused, Site::AdmissionAuthority);

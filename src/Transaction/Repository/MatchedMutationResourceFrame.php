@@ -66,6 +66,9 @@ final class MatchedMutationResourceFrame
      */
     private array $invalidated = [];
 
+    /** Whether this frame has ended (handed back or fenced) and let go of everything it retained. */
+    private bool $ended = false;
+
     /**
      * The verified session snapshot of this resource, from its qualified admission (Basic scope or root). A subordinate
      * scope shares its root's snapshot. Boundary proofs compare against it; they never accept a fresh unrelated session.
@@ -89,6 +92,65 @@ final class MatchedMutationResourceFrame
         public readonly ?MatchedMutationResourceFrame $parent = null,
     ) {}
 
+    /** Whether this frame has ended: a late continuation must not retain anything on it. */
+    public function hasEnded(): bool
+    {
+        return $this->ended;
+    }
+
+    /**
+     * Takes over a cleanup's Throwable from the caller's variable (left null). It becomes the secondary only while this
+     * frame still runs and has none; otherwise it is retained for the frame's end, or, when the frame has already ended
+     * (a late continuation), let go of at once under control. It is never thrown.
+     *
+     * @param-out null $thrown
+     */
+    public function keepSecondary(?Throwable &$thrown): void
+    {
+        if ($thrown === null) {
+            return;
+        }
+        if (! $this->ended && $this->secondary === null) {
+            $this->secondary = $thrown;
+            $thrown = null;
+
+            return;
+        }
+        $this->invalidated[] = $thrown;
+        $thrown = null;
+        if ($this->ended) {
+            $this->release(false, false);
+        }
+    }
+
+    /**
+     * Lets go of a value the library withholds (a payload it will not return) without letting a Throwable of its
+     * destruction escape: such a Throwable is let go of the same way. Used only on paths where another Throwable is
+     * already escaping, so the escaping one keeps its precedence.
+     */
+    public static function discard(mixed &$slot): void
+    {
+        while ($slot !== null) {
+            try {
+                self::letGoOnce($slot);
+            } catch (Throwable $thrown) {
+                $slot = $thrown;
+                unset($thrown);
+            }
+        }
+    }
+
+    /**
+     * Drops the caller's one reference. When it was the last one, PHP destroys the value right here, and a Throwable of
+     * that destruction (Host code) leaves this call; the slot is already null then.
+     *
+     * @param-out null $slot
+     */
+    private static function letGoOnce(mixed &$slot): void
+    {
+        $slot = null;
+    }
+
     /** Invalidates the current candidate without letting go of it, so no Host code runs inside a transition. */
     public function invalidateCandidate(): void
     {
@@ -106,6 +168,9 @@ final class MatchedMutationResourceFrame
      */
     public function release(bool $all, bool $keepFirst): ?Throwable
     {
+        if ($all) {
+            $this->ended = true;
+        }
         $kept = null;
         while (true) {
             try {

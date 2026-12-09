@@ -71,6 +71,12 @@ final class TransactionConnectionClaimState
     public bool $proof = false;
 
     /**
+     * A fresh attempt is letting go of its current frame's invalidated references, which can run Host code: every
+     * participating access is refused until that release ends.
+     */
+    public bool $releasing = false;
+
+    /**
      * Weak, memory-only: the exact first Throwable of a child that stopped or retired the connection, so a root whose
      * callback swallowed it can name it again. Weak so the registry never keeps a Throwable or its trace alive.
      *

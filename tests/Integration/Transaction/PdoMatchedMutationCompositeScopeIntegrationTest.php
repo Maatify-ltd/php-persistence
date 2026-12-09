@@ -766,6 +766,67 @@ final class PdoMatchedMutationCompositeScopeIntegrationTest extends IntegrationT
     }
 
     /** @return iterable<string, array{bool}> */
+    public static function rootReleases(): iterable
+    {
+        yield 'control: the release succeeds' => [false];
+        yield 'the release throws first' => [true];
+    }
+
+    /**
+     * Lead R9 F143-08 (3), native root (the retained reference is SEEDED into the actual root frame): after a confirmed
+     * COMMIT and handback, the root lets go of what its frame retained only then. During that release the receipt and
+     * failureOf() stay withheld while transactionOutcome() is live and Committed; afterwards there is one receipt, and a
+     * release that threw first is the exact escaping Throwable that failureOf() maps to it. The commit stands.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('rootReleases')]
+    public function testARootReleasesItsFrameOnlyAfterItsCommitAndPublishesOneReceiptForTheExactFirst(bool $throws): void
+    {
+        $pdo = $this->connection();
+        $owner = Owner::strictIdentity($pdo);
+        $registration = (\Closure::bind(static fn(Owner $bound): ?\Maatify\PhpPersistence\Transaction\Repository\MatchedMutationOwnerRegistration => $bound->registration, null, Owner::class))($owner);
+        self::assertNotNull($registration);
+        $root = $owner->newTransaction();
+        $log = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\CompositeCallCounter();
+        $escaped = null;
+        $payload = null;
+        try {
+            $payload = $root->run(function (Owner $context) use ($pdo, $registration, $root, $log, $throws): string {
+                self::assertTrue($context->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 41]));
+                $frame = \Maatify\PhpPersistence\Transaction\Repository\TransactionConnectionClaim::currentFrame($pdo, $registration);
+                self::assertNotNull($frame);
+                $frame->candidate = new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DestructionProbe('held', $log, static function () use ($root, $log, $throws): void {
+                    $log->events[] = 'during: settlement ' . ($root->settlement() === null ? 'withheld' : 'visible')
+                        . ', outcome ' . ($root->transactionOutcome()->name ?? 'none');
+                    if ($throws) {
+                        throw new \Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst('release failed');
+                    }
+                });
+
+                return 'payload';
+            });
+        } catch (Throwable $caught) {
+            $escaped = $caught;
+        }
+
+        self::assertSame(['destroyed:held', 'during: settlement withheld, outcome Committed'], $log->events);
+        $settlement = $root->settlement();
+        self::assertNotNull($settlement, 'One receipt after the call.');
+        self::assertSame(\Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum::Committed, $settlement->transactionOutcome);
+        self::assertSame(\Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptTransactionOutcomeEnum::Committed, $root->transactionOutcome());
+        self::assertSame('41', $this->stored('v', 1), 'The commit stands.');
+        if ($throws) {
+            self::assertInstanceOf(\Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\DuplicateFirst::class, $escaped, 'The release failure escapes itself.');
+            self::assertNull($escaped->getPrevious());
+            self::assertSame($settlement, $root->failureOf($escaped), 'The receipt maps the exact first.');
+            self::assertNull($payload);
+        } else {
+            self::assertNull($escaped);
+            self::assertSame('payload', $payload);
+        }
+        self::assertSame($settlement, $root->settlement(), 'Immutable.');
+    }
+
+    /** @return iterable<string, array{bool}> */
     public static function translatedEnds(): iterable
     {
         yield 'Basic scope' => [false];

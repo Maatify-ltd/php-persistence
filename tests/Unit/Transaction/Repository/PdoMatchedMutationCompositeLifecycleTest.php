@@ -1196,24 +1196,181 @@ final class PdoMatchedMutationCompositeLifecycleTest extends TestCase
      * Lead R8 F143-08, control, SIMULATED root (seeded), actual subordinate scope: a normal handback releases a candidate
      * the frame still held (never reported) only after the authentic handback; a clean release returns the payload.
      */
-    public function testANormalScopeHandbackReleasesItsHeldCandidateOnlyAfterTheHandback(): void
+    /** @return iterable<string, array{bool}> */
+    public static function handbackReleases(): iterable
+    {
+        yield 'control: the release succeeds' => [false];
+        yield 'the release throws first' => [true];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('handbackReleases')]
+    public function testANormalScopeHandbackReleasesItsHeldCandidateOnlyAfterTheHandback(bool $throws): void
     {
         $pdo = self::pdo(true);
         [$owner, $registration, $root, $lease] = self::root($pdo);
         $log = new CompositeCallCounter();
-        $payload = $owner->scope(static function () use ($pdo, $registration, $root, $log): string {
-            $current = Claim::currentFrame($pdo, $registration);
-            self::assertNotNull($current);
-            $current->candidate = new DestructionProbe('unreported failure', $log, static function () use ($pdo, $root, $log): void {
-                $log->events[] = Claim::isFrameGateOpen($pdo, $root) ? 'root usable' : 'root closed';
-            });
+        $payload = null;
+        $escaped = self::thrown(static function () use ($owner, $pdo, $registration, $root, $log, $throws, &$payload): void {
+            $payload = $owner->scope(static function () use ($pdo, $registration, $root, $log, $throws): string {
+                $current = Claim::currentFrame($pdo, $registration);
+                self::assertNotNull($current);
+                $current->candidate = new DestructionProbe('unreported failure', $log, static function () use ($pdo, $root, $log, $throws): void {
+                    $log->events[] = Claim::isFrameGateOpen($pdo, $root) ? 'root usable' : 'root closed';
+                    if ($throws) {
+                        throw new DuplicateFirst('release failed');
+                    }
+                });
 
-            return 'payload';
+                return 'payload';
+            });
         });
 
-        self::assertSame('payload', $payload);
+        if ($throws) {
+            self::assertInstanceOf(DuplicateFirst::class, $escaped, 'The first release failure escapes itself.');
+            self::assertNull($escaped->getPrevious());
+            self::assertNull($payload, 'No payload with a failure.');
+        } else {
+            self::assertNull($escaped);
+            self::assertSame('payload', $payload);
+        }
         self::assertSame(['destroyed:unreported failure', 'root usable'], $log->events, 'Released after the authentic handback restored the root.');
-        self::assertFalse($owner->isStopped());
+        self::assertFalse($owner->isStopped(), 'The handback stands.');
         self::assertTrue(Claim::isFrameGateOpen($pdo, $root));
+    }
+
+    /**
+     * Lead R9 F143-08 (1), SIMULATED (seeded Basic frame, actual attempts and owner methods): while a fresh attempt
+     * lets go of the frame's invalidated references, every participating access is refused in memory and nothing reaches
+     * the driver; a nested invocation still counts as fresher, so the outer operation's lease stays bound to its own
+     * starting invocation (1 of 2) and it can no longer offer a candidate.
+     */
+    public function testWhileAFreshAttemptReleasesNoParticipatingWorkRunsAndEligibilityStaysWithItsOwnInvocation(): void
+    {
+        $pdo = self::pdo();
+        [$owner, $registration, $frame] = self::basic($pdo);
+        $log = new CompositeCallCounter();
+        $nested = new CompositeCallCounter();
+        $frame->candidate = new DestructionProbe('earlier eligible failure', $log, static function () use ($owner, $pdo, $nested): void {
+            $before = count($pdo->calls);
+            $nested->events[] = Claim::isPhaseBusy($pdo) ? 'busy' : 'idle';
+            $nested->events[] = 'attempt:' . self::thrownClass(static fn() => $owner->newAttempt()->runByIdentity($pdo, self::plan(), 2, ['v' => 2]));
+            $nested->events[] = 'hostWork:' . self::thrownClass(static fn() => $owner->hostWork(static function () use ($nested): void {
+                ++$nested->calls;
+            }));
+            $nested->events[] = 'stop:' . self::thrownClass(static fn() => $owner->stopAfterCompositeFailure(new LogicException('nested')));
+            $nested->events[] = 'scope:' . self::thrownClass(static fn() => $owner->scope(static function () use ($nested): void {
+                ++$nested->calls;
+            }));
+            $nested->events[] = 'driver calls:' . (count($pdo->calls) - $before);
+        });
+        // The outer attempt proceeds to its own child lease after the release; the scripted handle then fails the
+        // eligibility predicate under the qualified frame (no driver call), which stops the frame as F143-02 requires.
+        $outer = self::thrown(static fn() => $owner->newAttempt()->runByIdentity($pdo, self::plan(), 1, ['v' => 1]));
+        self::assertInstanceOf(TransactionExecutionException::class, $outer);
+        $observed = new CompositeCallCounter();
+        $observed->events = ['operation ' . $frame->operationInvocation . ' of ' . $frame->invocations];
+
+        self::assertSame([
+            'busy',
+            'attempt:' . InvalidTransactionConfigurationException::class,
+            'hostWork:' . TransactionLifecycleException::class,
+            'stop:' . TransactionLifecycleException::class,
+            'scope:' . TransactionLifecycleException::class,
+            'driver calls:0',
+        ], $nested->events, 'Every participating access was refused during the release.');
+        self::assertSame(0, $nested->calls);
+        self::assertSame(['destroyed:earlier eligible failure'], $log->events);
+        self::assertSame(['operation 1 of 2'], $observed->events, 'The outer operation is bound to its own invocation; the nested one is fresher.');
+        self::assertNull($frame->candidate, 'Only the latest invocation could ever become eligible.');
+        self::assertSame([], $pdo->calls, 'No driver work during or after the release.');
+        self::assertFalse(Claim::isPhaseBusy($pdo), 'The release phase ended.');
+        unset($registration);
+    }
+
+    /**
+     * Lead R9 F143-08 (2), SIMULATED root (seeded), actual subordinate scope: a cleanup suspended in a Fiber resumes
+     * after its scope was fenced and its frame ended, then throws a Throwable whose destruction throws. The library lets
+     * go of that late secondary under control: nothing escapes the continuation, no driver call, the stop stays.
+     */
+    public function testALateCleanupAfterItsFrameEndedKeepsItsSecondaryUnderControl(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, $registration, $root, $lease] = self::root($pdo);
+        $holder = new CompositeFiberHolder();
+        $first = new LogicException('first');
+        $log = new CompositeCallCounter();
+        $escaped = self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($pdo, $registration, $holder, $first, $log): string {
+            $operation = Claim::acquireChildLease($pdo, $registration);
+            Claim::releaseChildLease($pdo, $operation);
+            Claim::offerCandidate($pdo, $operation, $first);
+            $holder->fiber = new Fiber(static function () use ($scope, $first, $log): void {
+                $scope->stopAfterCompositeFailure($first, static function () use ($log): void {
+                    Fiber::suspend('cleanup pending');
+
+                    throw new DestructionProbe('late cleanup failure', $log, static function (): void {
+                        throw new DuplicateFirst('destruction failed');
+                    });
+                });
+            });
+            $holder->fiber->start();
+
+            return 'payload';
+        }));
+        self::assertSame($first, $escaped);
+        $fiber = $holder->fiber;
+        self::assertNotNull($fiber);
+        $late = self::thrown(static function () use ($fiber): void {
+            $fiber->resume();
+        });
+
+        self::assertNull($late, 'Nothing escapes the late cleanup continuation.');
+        self::assertSame(['destroyed:late cleanup failure'], $log->events, 'Let go of under control.');
+        self::assertSame([], $pdo->calls);
+        self::assertTrue(Claim::isStopped($pdo));
+        Claim::leaveRootCallback($pdo, $lease);
+        self::assertFalse(Claim::isRootGateOpen($pdo, $lease));
+        unset($root);
+    }
+
+    /**
+     * Lead R9 F143-08 (2), SIMULATED root (seeded), actual subordinate scope: a hostWork suspended in a Fiber resumes
+     * after its frame ended and returns a payload whose destruction throws. The library withholds that payload and lets
+     * go of it under control, so the recorded cause escapes, never the destruction failure.
+     */
+    public function testALateHostWorkPayloadIsLetGoOfWithoutReplacingTheEscapingCause(): void
+    {
+        $pdo = self::pdo(true);
+        [$owner, , $root, $lease] = self::root($pdo);
+        $holder = new CompositeFiberHolder();
+        $log = new CompositeCallCounter();
+        $escaped = self::thrown(static fn() => $owner->scope(static function (Owner $scope) use ($holder, $log): string {
+            $holder->fiber = new Fiber(static function () use ($scope, $log): void {
+                $scope->hostWork(static function () use ($log): DestructionProbe {
+                    Fiber::suspend('hostWork pending');
+
+                    return new DestructionProbe('late payload', $log, static function (): void {
+                        throw new DuplicateFirst('destruction failed');
+                    });
+                });
+            });
+            $holder->fiber->start();
+
+            return 'payload';
+        }));
+        self::assertInstanceOf(TransactionExecutionException::class, $escaped);
+        $fiber = $holder->fiber;
+        self::assertNotNull($fiber);
+        $late = self::thrown(static function () use ($fiber): void {
+            $fiber->resume();
+        });
+
+        self::assertNotNull($late, 'A late continuation is refused.');
+        self::assertNotInstanceOf(DuplicateFirst::class, $late, 'The payload destruction never replaces the escaping cause.');
+        self::assertNotInstanceOf(DuplicateFirst::class, $late->getPrevious());
+        self::assertSame(['destroyed:late payload'], $log->events);
+        self::assertSame([], $pdo->calls);
+        self::assertFalse(Claim::isFrameGateOpen($pdo, $root));
+        Claim::leaveRootCallback($pdo, $lease);
+        self::assertFalse(Claim::isRootGateOpen($pdo, $lease));
     }
 }

@@ -313,6 +313,7 @@ final class PdoMatchedMutationOwner
         }
         $settled = false;
         $failure = null;
+        $result = null;
         try {
             try {
                 $result = $work($pdo);
@@ -349,8 +350,10 @@ final class PdoMatchedMutationOwner
         } finally {
             // Also reached when an abandoned Fiber unwinds during the callback or its proof: memory only. Any end without
             // the proven boundary stops the resource and leaves every pending fact in place; no probe, release or rollback.
+            // A result that will not be returned is let go of under control, so it never replaces the escaping cause.
             if (! $settled) {
                 self::stopFrame($pdo, $frame, $failure);
+                MatchedMutationResourceFrame::discard($result);
             }
         }
     }
@@ -414,8 +417,9 @@ final class PdoMatchedMutationOwner
         try {
             $cleanup();
         } catch (Throwable $secondary) {
-            // Secondary only: it never replaces, wraps or precedes the primary.
-            $frame->secondary ??= $secondary;
+            // Secondary only: it never replaces, wraps or precedes the primary. A cleanup resumed after its frame ended
+            // has it let go of under control at once; nothing is retained on an ended frame.
+            $frame->keepSecondary($secondary);
         } finally {
             TransactionConnectionClaim::leaveCleanup($pdo, $frame);
         }
@@ -437,7 +441,9 @@ final class PdoMatchedMutationOwner
     private function runFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationOwnerRegistration $registration, MatchedMutationResourceFrame $frame, callable $work, ?\Closure $admit): mixed
     {
         $settled = false;
+        $returning = false;
         $failure = null;
+        $payload = null;
         try {
             if (! TransactionConnectionClaim::openFrame($pdo, $frame, $admit !== null)) {
                 throw new TransactionExecutionException('The resource scope could not take its authority.');
@@ -468,24 +474,33 @@ final class PdoMatchedMutationOwner
                 throw new TransactionExecutionException('The resource scope could not hand its authority back and the connection is stopped.');
             }
             $settled = true;
-
-            return $payload;
+            $returning = true;
         } catch (Throwable $caught) {
             $failure = $caught;
-
-            throw $caught;
         } finally {
             if (! $settled) {
                 self::fenceFrame($pdo, $frame, $failure);
             }
-            // The frame has ended (handed back or fenced): only now does it let go of the Host Throwables it retained.
-            // A Throwable of that release never replaces an escaping one (or an abandoned Fiber's unwinding); after an
-            // authentic handback it escapes itself, the handback standing.
-            $released = $frame->release(true, $settled);
-            if ($released !== null) {
-                throw $released;
+            // The frame has ended (handed back or fenced): only now does it let go of what it retained, and of a
+            // payload it will not return. While a Throwable escapes (or an abandoned Fiber unwinds) nothing of that
+            // release can escape in front of it.
+            if (! $returning) {
+                $frame->release(true, false);
+                MatchedMutationResourceFrame::discard($payload);
             }
         }
+        if ($failure !== null) {
+            throw $failure;
+        }
+        // After an authentic handback the first Throwable of the release escapes itself; the handback stands.
+        $released = $frame->release(true, true);
+        if ($released !== null) {
+            MatchedMutationResourceFrame::discard($payload);
+
+            throw $released;
+        }
+
+        return $payload;
     }
 
     /**
@@ -528,12 +543,18 @@ final class PdoMatchedMutationOwner
      */
     private static function stopFrame(#[SensitiveParameter] PDO $pdo, MatchedMutationResourceFrame $frame, ?Throwable $cause): void
     {
-        $frame->stopFirst ??= TransactionConnectionClaim::stopCause($pdo) ?? $cause;
+        // A late continuation of an ended frame records the registry's stop only: nothing is retained on an ended
+        // frame.
+        if (! $frame->hasEnded()) {
+            $frame->stopFirst ??= TransactionConnectionClaim::stopCause($pdo) ?? $cause;
+        }
         if ($cause !== null) {
             TransactionConnectionClaim::noteStopCause($pdo, $cause);
         }
         for ($parent = $frame->parent; $parent !== null; $parent = $parent->parent) {
-            $parent->stopFirst ??= $frame->stopFirst;
+            if (! $parent->hasEnded()) {
+                $parent->stopFirst ??= $frame->stopFirst ?? TransactionConnectionClaim::stopCause($pdo) ?? $cause;
+            }
         }
         $frame->invalidateCandidate();
         TransactionConnectionClaim::stopAuthority($pdo);

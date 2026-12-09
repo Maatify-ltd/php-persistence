@@ -77,6 +77,9 @@ final class PdoBoundMatchedMutationTransaction
     /** The exact first Throwable of this root, published once with the receipt. */
     private ?Throwable $first = null;
 
+    /** Whether run() has completed (returned or thrown): settlement() and failureOf() stay withheld until then. */
+    private bool $completed = false;
+
     /** @var array{TransactionAttemptSettlementDTO, ?Throwable}|null The engine's pre-handback terminal proof; memory only, never public. */
     private ?array $proof = null;
 
@@ -88,7 +91,9 @@ final class PdoBoundMatchedMutationTransaction
 
     /**
      * Runs the callback once inside the root transaction and returns its result unchanged after the confirmed
-     * COMMIT and the authentic handoff of this root's own lease.
+     * COMMIT and the authentic handoff of this root's own lease. Only then does the root's frame let go of what it
+     * retained: a Throwable of that release escapes itself as this call's first failure (the COMMIT standing, mapped by
+     * the receipt) unless another Throwable is already escaping, which keeps its precedence.
      *
      * @template TResult
      *
@@ -121,6 +126,7 @@ final class PdoBoundMatchedMutationTransaction
             $gone = new InvalidTransactionConfigurationException('The owner\'s connection no longer exists.');
             $this->first = $gone;
             $execution->refuse($gone);
+            $this->completed = true;
 
             throw $gone;
         }
@@ -130,6 +136,7 @@ final class PdoBoundMatchedMutationTransaction
             $refused = new InvalidTransactionConfigurationException('The connection is already claimed, retired or registered to another owner.');
             $this->first = $refused;
             $execution->refuse($refused);
+            $this->completed = true;
 
             throw $refused;
         }
@@ -190,25 +197,47 @@ final class PdoBoundMatchedMutationTransaction
             },
         );
 
-        $ended = false;
-        try {
-            $result = $execution->root(
-                new TransactionAttemptConnection($pdo, $gate),
-                static fn(): mixed => $work($owner),
-                $seam,
-            );
-            $ended = true;
+        // The payload stays with this call, never with the engine: it is returned only after the frame's release, and a
+        // payload that will not be returned is let go of under control.
+        $payload = null;
+        $callback = static function () use ($work, $owner, &$payload): bool {
+            $payload = $work($owner);
 
-            return $result;
+            return true;
+        };
+        $ended = false;
+        $failure = null;
+        try {
+            $execution->root(new TransactionAttemptConnection($pdo, $gate), $callback, $seam);
+            $ended = true;
+        } catch (Throwable $caught) {
+            $failure = $caught;
         } finally {
-            // The root has ended and its receipt is published: only now does its frame let go of the Host Throwables it
-            // retained. A Throwable of that release never replaces an escaping one (or an abandoned Fiber's unwinding);
-            // after a normal end it escapes itself and is not part of the receipt.
-            $released = $frame->release(true, $ended);
-            if ($released !== null) {
-                throw $released;
+            // The engine has ended, proven and handed back (or fenced) internally. Only now does the frame let go of
+            // what it retained; while a Throwable escapes (or an abandoned Fiber unwinds) nothing of that can escape in
+            // front of it. The receipt becomes public when this call completes.
+            if (! $ended) {
+                $frame->release(true, false);
+                MatchedMutationResourceFrame::discard($payload);
+                $this->completed = true;
             }
         }
+        if ($failure !== null) {
+            throw $failure;
+        }
+        $released = $frame->release(true, true);
+        if ($released !== null) {
+            // The first failure of this completed call: the confirmed end stays, and the one receipt maps exactly it. A
+            // release failure creates no driver failure stage, SQLSTATE, rollback or retry.
+            $this->first = $released;
+            $this->completed = true;
+            MatchedMutationResourceFrame::discard($payload);
+
+            throw $released;
+        }
+        $this->completed = true;
+
+        return $payload;
     }
 
     /**
@@ -251,13 +280,13 @@ final class PdoBoundMatchedMutationTransaction
     }
 
     /**
-     * Null before and during the call, then the one immutable receipt of this root, without I/O. It describes only
-     * this root and the PDO it used, and grants no recovery or reuse authority. Read it, and act on its host action,
-     * before any further SQL on the PDO.
+     * Null before and during the call (also while its frame lets go of what it retained), then the one immutable
+     * receipt of this root, without I/O. It describes only this root and the PDO it used, and grants no recovery or
+     * reuse authority. Read it, and act on its host action, before any further SQL on the PDO.
      */
     public function settlement(): ?TransactionAttemptSettlementDTO
     {
-        return $this->execution?->settlement();
+        return $this->completed ? $this->execution?->settlement() : null;
     }
 
     /**
@@ -270,7 +299,7 @@ final class PdoBoundMatchedMutationTransaction
      */
     public function failureOf(Throwable $failure): ?TransactionAttemptSettlementDTO
     {
-        $settlement = $this->execution?->settlement();
+        $settlement = $this->settlement();
 
         return $settlement !== null && $this->first === $failure ? $settlement : null;
     }
