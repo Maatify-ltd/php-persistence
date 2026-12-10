@@ -5,7 +5,7 @@ declare(strict_types=1);
 /**
  * Transaction attempt against a disposable database. The capability was added
  * in 1.1.0 and is not in the 1.0.0 release. This example uses
- * `PdoOneShotTransactionAttempt` (Unreleased): the deprecated
+ * `PdoOneShotTransactionAttempt` (added in 1.2.0): the deprecated
  * `PdoTransactionAttempt` has the same behavior but refuses a repeated or
  * reentrant call with a native `LogicException`.
  *

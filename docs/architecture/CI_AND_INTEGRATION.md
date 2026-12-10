@@ -178,6 +178,6 @@ The Project Owner approved the test-only version boundary on 2026-10-27 exactly 
 
 The evidence of the local matrix runs and of the CI runs is recorded in the pull request description, because it belongs to a specific commit.
 
-## Guarded non-strict matched mutation (Unreleased)
+## Guarded non-strict matched mutation (Added in 1.2.0)
 
 The existing Unit, Regression, real-database Integration and example-smoke jobs include the D1 [verification inventory](./GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md). The new standalone Basic/Professional example is registered in the normal smoke list. The max_error_count=0 test uses disposable administrative fixture setup before a fresh ordinary-user connection; the runtime API adds no privilege or session-setting requirement. Scripted diagnostic failures are fault-injection evidence, separate from real-engine behavior. No matrix or acceptance gate is relaxed.

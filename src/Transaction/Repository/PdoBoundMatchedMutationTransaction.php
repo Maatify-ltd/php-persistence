@@ -19,7 +19,7 @@ use Throwable;
 
 /**
  * One owner-issued, one-shot root transaction around several bound matched mutations on the owner's exact PDO.
- * Unreleased, absent from 1.1.0. Obtain it only from {@see PdoMatchedMutationOwner::newTransaction()}; it has no
+ * Added in 1.2.0, absent from 1.1.0. Obtain it only from {@see PdoMatchedMutationOwner::newTransaction()}; it has no
  * public constructor, factory, token, reset, release or grant.
  *
  *     $root = $owner->newTransaction();

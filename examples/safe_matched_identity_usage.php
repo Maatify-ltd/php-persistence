@@ -7,9 +7,10 @@ declare(strict_types=1);
  * this capability is not in the 1.0.0 release.
  *
  * This copy of the example creates its attempts with PdoSafeMatchedMutationAttempt::withLifecycleFailures(),
- * which is Unreleased and absent from 1.1.0: run it from a source checkout or a candidate build. A Stable 1.1.0
- * consumer uses the published `new PdoSafeMatchedMutationAttempt()` (same behavior, LogicException lifecycle
- * refusal) and should use the example of its tag.
+ * added in 1.2.0 and absent from 1.1.0: run it from a source checkout, a candidate build, or the installed
+ * 1.2.0 package once it is published. A Stable 1.1.0 consumer uses the published
+ * `new PdoSafeMatchedMutationAttempt()` (same behavior, LogicException lifecycle refusal) and should use the
+ * example of its tag.
  *
  * Basic: a table keyed by one textual code. Register a trusted plan once, then pass only the PDO, the
  * identity (a scalar, or the exact column => value map) and the changed values. The ownership is chosen

@@ -15,7 +15,7 @@ use SensitiveParameter;
 use Throwable;
 
 /**
- * The logical authority for the bound matched identity mutations of one exact Host PDO object. Unreleased,
+ * The logical authority for the bound matched identity mutations of one exact Host PDO object. Added in 1.2.0,
  * absent from 1.1.0.
  *
  * Configure one owner per connection in the Host's composition, then create a fresh

@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 /**
- * Resource scopes around bound matched mutations and trusted Host work. Unreleased: available from this candidate only,
- * not from tagged 1.1.0. The Host owns this disposable example connection, its SQL mode, its serialized use and its
- * disposal; the library never changes a setting. The named lock stands in for any Host resource that must be held
+ * Resource scopes around bound matched mutations and trusted Host work. Added in 1.2.0: absent from tagged 1.1.0.
+ * The Host owns this disposable example connection, its SQL mode, its serialized use and its disposal; the library
+ * never changes a setting. The named lock stands in for any Host resource that must be held
  * across several operations: only the Host's own trusted callbacks acquire and release it, never the library.
  *
  * Basic use: `$owner->scope(...)` holds one resource lease (never a transaction). Each attempt inside it is still

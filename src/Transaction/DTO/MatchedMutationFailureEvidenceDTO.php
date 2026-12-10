@@ -8,7 +8,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSiteEnum;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureSourceEnum;
 
 /**
- * Immutable, data-only evidence about the first Throwable of one finished bound matched mutation. Unreleased,
+ * Immutable, data-only evidence about the first Throwable of one finished bound matched mutation. Added in 1.2.0,
  * absent from 1.1.0. Obtain it only from `PdoMatchedMutationOwner::failureOf()`.
  *
  * It is evidence, never authority: it grants no retry, reuse, recovery or cleanup right and the connection

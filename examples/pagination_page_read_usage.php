@@ -5,7 +5,7 @@ declare(strict_types=1);
 /**
  * Page read attempt against a disposable database. The capability was added in
  * 1.1.0 and is not in the 1.0.0 release. This example uses
- * `PdoOneShotPageReadAttempt`, which is Unreleased candidate-only code and is
+ * `PdoOneShotPageReadAttempt`, added in 1.2.0 and
  * absent from the tagged 1.1.0 example, which uses `PdoPageReadAttempt`. The
  * deprecated `PdoPageReadAttempt` has the same behavior but refuses a
  * repeated or reentrant call with a native `LogicException`. Do not copy this

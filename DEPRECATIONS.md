@@ -2,7 +2,7 @@
 
 This is the single ledger of deprecated public contracts of `maatify/php-persistence` and the obligations to migrate and retire them. It follows the Public Contract Evolution Standard §8. The CHANGELOG records release history, the [Package Reference](PHP_PERSISTENCE_PACKAGE_REFERENCE.md) records the supported behavior, and `@deprecated` DocBlocks raise the notice in PHP. This file owns the inventory. No runtime `E_USER_DEPRECATED` warning is raised, and no removal happens in a minor or patch release.
 
-Availability follows §8.2(3): `Unreleased` before a change is allocated to a release target; once a target is allocated, its exact target and the fact that it is not yet published; `Published` only after the actual publication of the release that carries the claim is proved. No version, date or publication is claimed here.
+Availability follows §8.2(3): `Unreleased` before a change is allocated to a release target; once a target is allocated, its exact target version and the fact that it is not yet published; `Published` only after the actual publication of the release that carries the claim is proved. A legacy contract's own actual publication is stated as a historical fact once already proved; for an allocated-but-unpublished target, only the exact target version is claimed, never a date or a publication.
 
 ## Inventory
 
@@ -35,7 +35,7 @@ Later units of the same remediation append their own obligations here, one entry
 - **Started in:** Release Target `1.2.0` (unpublished). The deprecation is recorded in the DocBlock of `PdoTransactionAttempt` and in this file.
 - **Legacy class:** Published in `1.1.0` and still supported with its published guarantees.
 - **Replacement:** Release Target `1.2.0` (unpublished); not in `1.1.0` or any earlier version.
-- **Not established:** the next version number and any date. No publication is claimed.
+- **Not established:** the replacement's publication date. No publication of Release Target `1.2.0` is claimed.
 
 ### 4. Known consumers and migration status
 
@@ -80,7 +80,7 @@ Consumer identities are neutral and stable. Their names are not published here; 
 - **Started in:** Release Target `1.2.0` (unpublished). Recorded in the DocBlock of the constructor and in this file.
 - **Default construction:** Published (`run()` in `1.0.0`, `runByIdentity()` in `1.1.0`) and still supported with its published guarantees.
 - **Replacement:** Release Target `1.2.0` (unpublished); not in `1.1.0` or any earlier version.
-- **Not established:** the next version number and any date. No publication is claimed.
+- **Not established:** the replacement's publication date. No publication of Release Target `1.2.0` is claimed.
 
 ### 4. Known consumers and migration status
 
@@ -125,7 +125,7 @@ Consumer identities are those of DEP-001 (neutral identifiers `C-01` to `C-06`);
 - **Started in:** Release Target `1.2.0` (unpublished). Recorded in the DocBlock of `PdoPageReadAttempt` and in this file.
 - **Legacy class:** Published in `1.1.0` and still supported with its published guarantees.
 - **Replacement:** Release Target `1.2.0` (unpublished); not in `1.1.0` or any earlier version.
-- **Not established:** the next version number and any date. No publication is claimed.
+- **Not established:** the replacement's publication date. No publication of Release Target `1.2.0` is claimed.
 
 ### 4. Known consumers and migration status
 
