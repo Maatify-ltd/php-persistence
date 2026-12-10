@@ -7,8 +7,14 @@ declare(strict_types=1);
  *
  * Demonstrates both outcomes of run():
  * - a package-owned transaction that commits and returns the callback's result;
- * - a package-owned transaction that fails and is rolled back, with the
- *   callback's own exception rethrown unchanged.
+ * - a package-owned transaction whose callback throws: the callback's own
+ *   exception is rethrown unchanged, and this fixture then verifies that no row
+ *   was kept.
+ *
+ * The rollback after a failed callback is best effort in the raw runner (see
+ * Package Reference section 5.1). This example proves the rollback only for its
+ * own fixture by reading the row count; it is not a general guarantee, and it
+ * does not certify that the connection may be reused afterwards.
  *
  * The caller-owned example shows a failed callback with successful local
  * undo, followed by the caller committing its earlier write.
@@ -65,8 +71,9 @@ try {
     php_persistence_example_assert($persisted === 1, 'the committed invoice row is not visible after run() returned');
     echo "Result   -> committed invoice id={$invoiceId}, visible outside the callback\n";
 
-    // Boundary: a callback failure rolls back the whole owned transaction and the
-    // original Throwable is rethrown unchanged; no row is persisted.
+    // Boundary: the callback's own Throwable is rethrown unchanged. The raw runner's
+    // cleanup is best effort, so this fixture verifies the rollback itself below by
+    // counting rows; that proves this run only and is no guarantee for other callers.
     echo "Input -> a second run() whose callback throws after inserting a row\n";
     $failure = new RuntimeException('simulated failure after an uncommitted insert');
     $rolledBack = false;
@@ -81,18 +88,21 @@ try {
 
             throw $failure;
         });
-    } catch (RuntimeException $exception) {
-        $rolledBack = $exception === $failure;
+    } catch (Throwable $exception) {
+        if ($exception !== $failure) {
+            throw $exception; // An unexpected failure keeps its identity and is never replaced.
+        }
+        $rolledBack = true;
     }
 
-    php_persistence_example_assert($rolledBack, 'the callback exception did not propagate unchanged');
+    php_persistence_example_assert($rolledBack, 'the expected callback exception did not propagate');
 
     $totalRows = php_persistence_example_require_statement(
         $pdo->query("SELECT COUNT(*) FROM {$quotedTable}"),
         'failed to run the row-count verification query',
     )->fetchColumn();
     php_persistence_example_assert(php_persistence_example_to_int($totalRows) === 1, 'the failed callback was not fully rolled back');
-    echo "Boundary -> the second insert was rolled back; only the first committed row remains\n";
+    echo "Boundary -> the row count shows the second insert was rolled back in this run; only the first committed row remains\n";
 
     echo "Input -> the caller writes an invoice before running savepoint-local work\n";
     php_persistence_example_assert($pdo->beginTransaction(), 'failed to begin the caller transaction');

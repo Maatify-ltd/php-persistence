@@ -7,6 +7,7 @@ namespace Maatify\PhpPersistence\Tests\Regression\Examples;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum as Disposition;
 use PHPUnit\Framework\TestCase;
 use Closure;
+use DomainException;
 use LogicException;
 use RuntimeException;
 use Throwable;
@@ -185,6 +186,22 @@ final class ExampleDisposalSafetyTest extends TestCase
         foreach ([null, new RuntimeException('first')] as $inFlight) {
             self::assertNull(self::raised(static fn() => php_persistence_example_drop_fixture(static fn(): int => 0, $inFlight)));
         }
+    }
+
+    /** EX-03: a normal return is a legitimate fixture failure, an expected Throwable is handed back, anything else escapes as the same object. */
+    public function testAnExpectedFailureIsReturnedAnUnexpectedOneEscapesUnchangedAndNoFailureIsAFixtureAssertion(): void
+    {
+        $expected = new LogicException('expected');
+        $returned = php_persistence_example_expect_failure(static fn(): never => throw $expected, static fn(Throwable $failure): bool => $failure === $expected, 'did not occur');
+        self::assertSame($expected, $returned);
+
+        $unexpected = new DomainException('unexpected');
+        $thrown = self::raised(static fn() => php_persistence_example_expect_failure(static fn(): never => throw $unexpected, static fn(Throwable $failure): bool => $failure instanceof RuntimeException, 'did not occur'));
+        self::assertSame($unexpected, $thrown, 'The unexpected failure is the very object that escapes, never an assertion or a wrapper.');
+
+        $missing = self::raised(static fn() => php_persistence_example_expect_failure(static fn(): int => 1, static fn(Throwable $failure): bool => true, 'the expected failure did not occur'));
+        self::assertInstanceOf(RuntimeException::class, $missing);
+        self::assertSame('the expected failure did not occur', $missing->getMessage());
     }
 
     /**

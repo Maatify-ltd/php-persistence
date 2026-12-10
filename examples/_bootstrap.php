@@ -59,9 +59,9 @@ function php_persistence_example_connect(): PDO
 }
 
 /**
- * A table name unique to this process run, so concurrent example runs (and
- * repeated runs against a shared database) never collide and the residue check
- * in 'composer examples:smoke' always finds a clean schema after DROP TABLE.
+ * A fixture table name that is very unlikely to collide with another run: a fixed prefix, the label and four random
+ * bytes. Unlikely is not impossible, and the name guarantees nothing about cleanup. Each example drops its own table
+ * explicitly, and 'composer examples:smoke' independently checks for residue after the run.
  *
  * @return non-empty-string
  */
@@ -263,6 +263,35 @@ function php_persistence_example_session_id(PDO $pdo): string
 }
 
 /**
+ * Whether an independent observer reads that exactly this server session is still listed. The id stays the canonical
+ * decimal string and is never narrowed to int or float. Only a canonical count (acknowledged cursor release included)
+ * answers: `false` is a positively read zero. A non-canonical id, a failed read or cursor release, or a non-canonical
+ * count throws, so an unreadable answer is never mistaken for an absent session. It sends no SQL on the Host connection.
+ *
+ * @throws RuntimeException When the observation cannot be trusted.
+ */
+function php_persistence_example_session_listed(PDO $observer, string $session): bool
+{
+    if (preg_match('/\A[1-9][0-9]*\z/', $session) !== 1) {
+        throw new RuntimeException('Invalid session identity');
+    }
+    $statement = $observer->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $session);
+    if ($statement === false) {
+        throw new RuntimeException('The session observation failed');
+    }
+    $count = $statement->fetchColumn();
+    if ($statement->closeCursor() !== true) {
+        throw new RuntimeException('The session observation cursor release was not acknowledged');
+    }
+    $count = is_int($count) ? (string) $count : $count;
+    if (!is_string($count) || preg_match('/\A(?:0|[1-9][0-9]*)\z/', $count) !== 1) {
+        throw new RuntimeException('The session observation was not canonical');
+    }
+
+    return $count !== '0';
+}
+
+/**
  * Whether an independent observer positively reads that exactly this server session has ended: a canonical zero count,
  * each read with an acknowledged cursor release, retried briefly. It never throws and sends no SQL on the Host
  * connection itself; an unreadable, non-canonical or still live answer is "not proven". Release every reference to the
@@ -276,28 +305,41 @@ function php_persistence_example_session_ended(PDO $observer, string $session): 
     for ($attempt = 0; $attempt < 30; ++$attempt) {
         gc_collect_cycles();
         try {
-            $statement = $observer->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $session);
-            if ($statement === false) {
-                return false;
-            }
-            $count = $statement->fetchColumn();
-            if ($statement->closeCursor() !== true) {
-                return false;
+            if (!php_persistence_example_session_listed($observer, $session)) {
+                return true;
             }
         } catch (Throwable) {
             return false;
-        }
-        $count = is_int($count) ? (string) $count : $count;
-        if (!is_string($count) || preg_match('/\A(?:0|[1-9][0-9]*)\z/', $count) !== 1) {
-            return false;
-        }
-        if ($count === '0') {
-            return true;
         }
         usleep(100_000);
     }
 
     return false;
+}
+
+/**
+ * Runs an operation that the example expects to fail, and returns the exact Throwable it raised. Three outcomes stay
+ * distinct. The operation returning normally is a legitimate fixture assertion failure (the expected failure did not
+ * occur). A Throwable that `$isExpected` accepts is returned for the caller to check against its receipt. Any other
+ * Throwable is an actual unexpected failure and is rethrown as the same object, never converted into an assertion or
+ * another exception.
+ *
+ * @param Closure(): mixed $operation
+ * @param Closure(Throwable): bool $isExpected
+ */
+function php_persistence_example_expect_failure(Closure $operation, Closure $isExpected, string $missing): Throwable
+{
+    try {
+        $operation();
+    } catch (Throwable $failure) {
+        if ($isExpected($failure)) {
+            return $failure;
+        }
+
+        throw $failure;
+    }
+
+    throw new RuntimeException($missing);
 }
 
 /**

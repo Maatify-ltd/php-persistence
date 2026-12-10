@@ -34,21 +34,19 @@ require_once __DIR__ . '/_bootstrap.php';
 /**
  * The Host's connection as an application would hold it. `usable` may run
  * SQL, `unresolved` was stopped without proof that its server session ended,
- * and `retired` was stopped with that proof (or never opened).
+ * and `retired` was stopped with that proof (or never opened, which has no
+ * session identity). The session identity is the exact canonical decimal
+ * string the server reports, read once under the Host's own authority and never
+ * narrowed to an integer.
  *
- * @return array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'}
+ * @return array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'}
  */
 function php_persistence_example_tx_host(PDO $pdo): array
 {
-    $statement = $pdo->query('SELECT CONNECTION_ID()');
-    if ($statement === false) {
-        throw new RuntimeException('Could not identify the Host session.');
-    }
-
-    return ['pdo' => $pdo, 'session' => php_persistence_example_to_int($statement->fetchColumn()), 'state' => 'usable'];
+    return ['pdo' => $pdo, 'session' => php_persistence_example_session_id($pdo), 'state' => 'usable'];
 }
 
-/** @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host */
+/** @param array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'} $host */
 function php_persistence_example_tx_pdo(array $host): PDO
 {
     if ($host['state'] !== 'usable' || $host['pdo'] === null) {
@@ -60,16 +58,20 @@ function php_persistence_example_tx_pdo(array $host): PDO
 
 /**
  * Stops all use of the Host PDO first, then asks for its server session to
- * end. `retired` only after that end is confirmed. Never throws.
+ * end. `retired` only after that end is confirmed; a session whose identity
+ * was never recorded stays `unresolved`. Never throws.
  *
- * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
- * @param Closure(int): void $endSession Returns only after the session's absence is confirmed; throws otherwise.
+ * @param array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'} $host
+ * @param Closure(string): void $endSession Returns only after the session's absence is confirmed; throws otherwise.
  * @return list<Throwable>
  */
 function php_persistence_example_tx_retire(array &$host, Closure $endSession): array
 {
     $host['pdo'] = null;
     $host['state'] = 'unresolved';
+    if ($host['session'] === null) {
+        return [new LogicException('The Host session identity was never recorded, so its end cannot be proven.')];
+    }
     try {
         $endSession($host['session']);
     } catch (Throwable $notConfirmed) {
@@ -87,9 +89,9 @@ function php_persistence_example_tx_retire(array &$host, Closure $endSession): a
  * RESOLVE_HOST_SCOPE runs the Host's own resolution, which must acknowledge
  * success; otherwise the connection is stopped.
  *
- * @param array{pdo: ?PDO, session: int, state: 'usable'|'unresolved'|'retired'} $host
+ * @param array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'} $host
  * @param Closure(PDO): bool $resolveHostScope
- * @param Closure(int): void $endSession
+ * @param Closure(string): void $endSession
  * @param list<Throwable> $secondary
  *
  * @throws Throwable The original failure, always.
@@ -124,11 +126,14 @@ function php_persistence_example_tx_fail(
  * after a bounded observation confirms the session is absent; otherwise it
  * throws and the session stays unresolved. KILL is sent once.
  *
- * @param Closure(int): (int|false) $kill
- * @param Closure(int): bool $isPresent
+ * @param Closure(string): (int|false) $kill
+ * @param Closure(string): bool $isPresent Whether the session is still listed; throws when that cannot be read.
  */
-function php_persistence_example_tx_end_session(int $session, Closure $kill, Closure $isPresent, float $deadlineSeconds): void
+function php_persistence_example_tx_end_session(string $session, Closure $kill, Closure $isPresent, float $deadlineSeconds): void
 {
+    if (preg_match('/\A[1-9][0-9]*\z/', $session) !== 1) {
+        throw new RuntimeException('Invalid session identity');
+    }
     try {
         if ($kill($session) === false) {
             throw new RuntimeException('The fixture KILL was not acknowledged.');
@@ -156,18 +161,11 @@ if (! is_string($exampleScript) || realpath($exampleScript) !== __FILE__) {
 
 $admin = php_persistence_example_connect();
 // Fixture-only way to end a stopped Host session; it is not part of the package API.
-$endSession = static function (int $session) use ($admin): void {
+$endSession = static function (string $session) use ($admin): void {
     php_persistence_example_tx_end_session(
         $session,
-        static fn(int $id): int|false => $admin->exec('KILL CONNECTION ' . $id),
-        static function (int $id) use ($admin): bool {
-            $statement = $admin->query('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . $id);
-            if ($statement === false) {
-                throw new RuntimeException('Could not observe the stopped Host session.');
-            }
-
-            return php_persistence_example_to_int($statement->fetchColumn()) > 0;
-        },
+        static fn(string $id): int|false => $admin->exec('KILL CONNECTION ' . $id),
+        static fn(string $id): bool => php_persistence_example_session_listed($admin, $id),
         5.0,
     );
 };
@@ -179,7 +177,7 @@ $count = static function () use ($admin, $table): int {
     return $statement === false ? -1 : php_persistence_example_to_int($statement->fetchColumn());
 };
 // No Host session is open yet.
-$host = ['pdo' => null, 'session' => 0, 'state' => 'retired'];
+$host = ['pdo' => null, 'session' => null, 'state' => 'retired'];
 /** @var list<Throwable> $secondary */
 $secondary = [];
 $noHostScope = static fn(PDO $pdo): bool => false;
@@ -270,38 +268,40 @@ try {
 
     // A failure keeps its identity; a confirmed rollback needs no Host action.
     $duplicate = new PdoOneShotTransactionAttempt();
-    $duplicateFailure = null;
-    try {
-        $duplicate->run($pdo, static fn(): int|false => $pdo->exec("INSERT INTO `{$table}` VALUES (1, 11)"));
-    } catch (Throwable $failure) {
-        $duplicateFailure = $failure;
-    }
-    php_persistence_example_assert($duplicateFailure instanceof PDOException && ($duplicateFailure->errorInfo[1] ?? null) === 1062, 'the original duplicate-key error escapes');
+    $duplicateFailure = php_persistence_example_expect_failure(
+        static fn(): mixed => $duplicate->run($pdo, static fn(): int|false => $pdo->exec("INSERT INTO `{$table}` VALUES (1, 11)")),
+        static fn(Throwable $failure): bool => $failure instanceof PDOException && ($failure->errorInfo[1] ?? null) === 1062,
+        'the duplicate-key failure did not occur',
+    );
+    php_persistence_example_assert($duplicateFailure instanceof PDOException, 'the original duplicate-key error escapes');
     php_persistence_example_assert($duplicate->settlement()?->hostAction === TransactionAttemptHostActionEnum::None, 'rolled back and confirmed');
 
     // The Host session is lost inside the callback: the attempt cannot confirm it, so the Host stops the PDO.
     $lostSession = $host['session'];
+    if ($lostSession === null) {
+        throw new LogicException('The Host session identity was recorded when the connection was opened.');
+    }
     $lost = new PdoOneShotTransactionAttempt();
-    $lostFailure = null;
-    try {
-        $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession): void {
-            // Simulates a connection loss from outside; the callback never uses the admin connection otherwise.
-            $admin->exec('KILL CONNECTION ' . $lostSession);
-            $pdo->exec("INSERT INTO `{$table}` VALUES (5, 50)");
-        });
-    } catch (Throwable $failure) {
-        $lostFailure = $failure;
-    }
-    if (! $lostFailure instanceof PDOException) {
-        throw new LogicException('A lost session never returns normally.');
-    }
+    $lostFailure = php_persistence_example_expect_failure(
+        static function () use ($lost, $admin, $pdo, $table, $lostSession): void {
+            $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession): void {
+                // Simulates a connection loss from outside; the callback never uses the admin connection otherwise.
+                $admin->exec('KILL CONNECTION ' . $lostSession);
+                $pdo->exec("INSERT INTO `{$table}` VALUES (5, 50)");
+            });
+        },
+        static fn(Throwable $failure): bool => $failure instanceof PDOException,
+        'A lost session never returns normally.',
+    );
     php_persistence_example_assert($lost->settlement()?->hostAction === TransactionAttemptHostActionEnum::StopAndReconcileConnection, 'stop the connection');
+    $rethrown = null;
     try {
         // In an application this helper runs inside the catch block and the original failure propagates.
         php_persistence_example_tx_fail($lostFailure, $lost->settlement()?->hostAction, $host, $noHostScope, $endSession, $secondary);
-    } catch (Throwable $rethrown) {
-        php_persistence_example_assert($rethrown === $lostFailure, 'the original failure is rethrown unchanged');
+    } catch (Throwable $escaped) {
+        $rethrown = $escaped;
     }
+    php_persistence_example_assert($rethrown === $lostFailure, 'the original failure is rethrown unchanged');
     unset($pdo);
     php_persistence_example_assert($host['state'] === 'retired', 'the Host stopped the PDO and confirmed its session ended');
     php_persistence_example_assert($secondary === [] && $count() === 5, 'no recovery failed and nothing more was written');
