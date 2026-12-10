@@ -116,7 +116,7 @@ The table describes the raw Transaction runners and raw Ordering paths where the
 | Deadlock or any error in a caller-owned transaction | Never replayed; propagates. The caller decides. |
 | Engine ends the transaction (for example MariaDB `1020`) | The error propagates unchanged. The package does not retry the caller's work and does not alter settings ([DEC-008](../decisions/DEC-008-database-engine-targets-and-verification-policy.md), [DEC-009](../decisions/DEC-009-proposed-version-matrix-and-mariadb-snapshot-isolation.md)). |
 
-Exceptions: the package defines named exceptions for configuration, execution-control and operation-input errors, all implementing the marker and extending the `maatify/exceptions` hierarchy. `PDOException` and other external `Throwable`s are not wrapped and do not implement the marker.
+Exceptions: the package defines named exceptions for configuration, execution-control and operation-input errors, all implementing the marker and extending the `maatify/exceptions` hierarchy. `PDOException` and other external `Throwable`s are not wrapped and the package never attaches the marker to one; a Host callback that itself constructs and throws an instance of one of the package's own exception classes still implements the marker, since the marker is a property of the thrown object's class, not of where the throw occurred (see [Package Reference §6](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#6-exceptions-reference) and [DEC-052](../decisions/DEC-052-matched-mutation-failure-evidence.md)).
 
 ### 5.1 Bound matched identity authority (Unreleased)
 

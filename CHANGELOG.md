@@ -29,6 +29,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 - An unreachable internal invariant of the transaction attempt (the witness savepoint not being opened) now throws `TransactionExecutionException` instead of `LogicException`. It was undocumented and cannot be reached through the supported lifecycle.
 
+### Fixed
+
+- The shared driver's best-effort `PDOException::errorInfo` capture no longer lets a secondary failure replace the first Throwable (F141-09, DEC-052). This restores the original-Throwable precedence already promised by DEC-037 and DEC-051 and applies to every caller of the shared matched-mutation driver, including the published, legacy and unbound `PdoSafeMatchedMutationAttempt`; it adds no precise failure evidence there and does not reopen #141.
+
 ## [1.1.0] - 2026-12-02
 
 ### Added

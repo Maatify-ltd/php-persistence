@@ -136,7 +136,7 @@ The complete, verified inventory — every constructor, named parameter, default
 
 ## Exception and Error Propagation
 
-Every exception the package defines implements `Exception\PhpPersistenceExceptionInterface`, so a consumer can catch all package-defined failures with one type. A PDO or callback failure that propagates retains the original exception. Cleanup can suppress secondary failures and an eligible owned deadlock may be recovered by replay. See [Package Reference §6](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#6-exceptions-reference) for the full exception table and the inherited `maatify/exceptions` constructor shape.
+Every exception the package defines implements `Exception\PhpPersistenceExceptionInterface`, so a consumer can catch all of them with one type. This does not cover every package-owned failure: the deprecated default-construction lifecycle refusals (`DEC-048`, `DEC-049`, `DEC-050`; `DEP-001`–`DEP-003`) keep throwing the native `LogicException` they published, which does not implement the marker, and a PHP engine `Error` or another external `Throwable` that propagates through the package is never wrapped and never implements it either. A PDO or callback failure that propagates retains the original exception. Cleanup can suppress secondary failures and an eligible owned deadlock may be recovered by replay. See [Package Reference §6](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#6-exceptions-reference) for the full exception table and the inherited `maatify/exceptions` constructor shape.
 
 ## Security and Trust Boundaries
 
