@@ -266,15 +266,16 @@ try {
     $pdo->commit();
     php_persistence_example_assert($ids($admin) === [1, 3, 4, 6, 7], 'the Host committed its own row 7 and not the discarded row 8');
 
-    // A failure keeps its identity; a confirmed rollback needs no Host action.
+    // A failure keeps its identity; a confirmed rollback needs no Host action. The failure is consumed only when the
+    // intended duplicate key is proven and its own receipt confirms a rollback; any other failure escapes unchanged.
     $duplicate = new PdoOneShotTransactionAttempt();
-    $duplicateFailure = php_persistence_example_expect_failure(
+    $duplicateError = php_persistence_example_expect_failure(
         static fn(): mixed => $duplicate->run($pdo, static fn(): int|false => $pdo->exec("INSERT INTO `{$table}` VALUES (1, 11)")),
         static fn(Throwable $failure): bool => $failure instanceof PDOException && ($failure->errorInfo[1] ?? null) === 1062,
         'the duplicate-key failure did not occur',
     );
-    php_persistence_example_assert($duplicateFailure instanceof PDOException, 'the original duplicate-key error escapes');
-    php_persistence_example_assert($duplicate->settlement()?->hostAction === TransactionAttemptHostActionEnum::None, 'rolled back and confirmed');
+    php_persistence_example_accept_proven_failure($duplicateError, static fn(): bool => $duplicate->settlement()?->operationOutcome === TransactionAttemptOperationOutcomeEnum::RolledBack
+        && $duplicate->settlement()->hostAction === TransactionAttemptHostActionEnum::None);
 
     // The Host session is lost inside the callback: the attempt cannot confirm it, so the Host stops the PDO.
     $lostSession = $host['session'];
@@ -282,18 +283,22 @@ try {
         throw new LogicException('The Host session identity was recorded when the connection was opened.');
     }
     $lost = new PdoOneShotTransactionAttempt();
+    $killed = false;
     $lostFailure = php_persistence_example_expect_failure(
-        static function () use ($lost, $admin, $pdo, $table, $lostSession): void {
-            $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession): void {
+        static function () use ($lost, $admin, $pdo, $table, $lostSession, &$killed): void {
+            $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession, &$killed): void {
                 // Simulates a connection loss from outside; the callback never uses the admin connection otherwise.
-                $admin->exec('KILL CONNECTION ' . $lostSession);
+                // `$killed` becomes true only after the fixture's own KILL was acknowledged, so a failure of this setup is not the expected loss.
+                $killed = $admin->exec('KILL CONNECTION ' . $lostSession) !== false;
                 $pdo->exec("INSERT INTO `{$table}` VALUES (5, 50)");
             });
         },
-        static fn(Throwable $failure): bool => $failure instanceof PDOException,
+        static fn(Throwable $failure): bool => $failure instanceof PDOException, // The Host's own driver failure, never the fixture's.
         'A lost session never returns normally.',
     );
-    php_persistence_example_assert($lost->settlement()?->hostAction === TransactionAttemptHostActionEnum::StopAndReconcileConnection, 'stop the connection');
+    // Consumed only when the simulated loss was established and the attempt's own receipt asks to stop the connection.
+    php_persistence_example_accept_proven_failure($lostFailure, static fn(): bool => $killed
+        && $lost->settlement()?->hostAction === TransactionAttemptHostActionEnum::StopAndReconcileConnection);
     $rethrown = null;
     try {
         // In an application this helper runs inside the catch block and the original failure propagates.
@@ -301,10 +306,12 @@ try {
     } catch (Throwable $escaped) {
         $rethrown = $escaped;
     }
-    php_persistence_example_assert($rethrown === $lostFailure, 'the original failure is rethrown unchanged');
     unset($pdo);
-    php_persistence_example_assert($host['state'] === 'retired', 'the Host stopped the PDO and confirmed its session ended');
-    php_persistence_example_assert($secondary === [] && $count() === 5, 'no recovery failed and nothing more was written');
+    if ($rethrown !== $lostFailure || $host['state'] !== 'retired' || $secondary !== []) {
+        // The Host's recovery was not confirmed: the original failure escapes and the recovery evidence stays secondary.
+        throw $lostFailure;
+    }
+    php_persistence_example_assert($count() === 5, 'nothing more was written');
 } catch (Throwable $caught) {
     $exampleFailure = $caught;
 

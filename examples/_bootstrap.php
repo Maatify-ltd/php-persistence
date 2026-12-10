@@ -320,9 +320,11 @@ function php_persistence_example_session_ended(PDO $observer, string $session): 
 /**
  * Runs an operation that the example expects to fail, and returns the exact Throwable it raised. Three outcomes stay
  * distinct. The operation returning normally is a legitimate fixture assertion failure (the expected failure did not
- * occur). A Throwable that `$isExpected` accepts is returned for the caller to check against its receipt. Any other
- * Throwable is an actual unexpected failure and is rethrown as the same object, never converted into an assertion or
- * another exception.
+ * occur). A Throwable is consumed only when `$isExpected` returns exactly `true`: that predicate is best-effort
+ * classification from the caller's own local evidence (the fixture phase, the failure's own receipt, the recovery
+ * facts), never the failure's class alone. A predicate that returns anything else or that itself throws (for example
+ * an unreadable diagnostic accessor) cannot establish the expected failure, so the original Throwable is rethrown as the
+ * same object and is never replaced by the classification failure, an assertion or another exception.
  *
  * @param Closure(): mixed $operation
  * @param Closure(Throwable): bool $isExpected
@@ -332,7 +334,12 @@ function php_persistence_example_expect_failure(Closure $operation, Closure $isE
     try {
         $operation();
     } catch (Throwable $failure) {
-        if ($isExpected($failure)) {
+        try {
+            $established = $isExpected($failure) === true;
+        } catch (Throwable) {
+            $established = false;
+        }
+        if ($established) {
             return $failure;
         }
 
@@ -340,6 +347,26 @@ function php_persistence_example_expect_failure(Closure $operation, Closure $isE
     }
 
     throw new RuntimeException($missing);
+}
+
+/**
+ * Accepts an already classified expected failure only after the caller's own receipt and recovery facts are proven.
+ * `$proof` is best-effort evidence: it returns normally only when it answers exactly `true`. Anything else, including a
+ * proof that throws (for example an unreadable observation), cannot establish the expected outcome, so the original
+ * Throwable is rethrown as the same object and the proof's own failure never replaces it.
+ *
+ * @param Closure(): bool $proof
+ */
+function php_persistence_example_accept_proven_failure(Throwable $failure, Closure $proof): void
+{
+    try {
+        $proven = $proof() === true;
+    } catch (Throwable) {
+        $proven = false;
+    }
+    if (! $proven) {
+        throw $failure;
+    }
 }
 
 /**

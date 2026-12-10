@@ -6,6 +6,7 @@ namespace Maatify\PhpPersistence\Tests\Regression\Examples;
 
 use Closure;
 use LogicException;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\RootFixtureCleanupObserver;
 use Maatify\PhpPersistence\Transaction\Enum\TransactionAttemptHostActionEnum;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -148,6 +149,40 @@ final class TransactionAttemptExampleRecoveryTest extends TestCase
         self::assertSame(0, $ended);
         self::assertSame('unresolved', $host['state']);
         self::assertCount(1, $secondary);
+    }
+
+    /** EX-02: the actual transaction Host acquisition keeps a decimal id beyond the PHP integer range exactly and feeds retirement. */
+    public function testTheActualHostAcquisitionPreservesALargeSessionIdentityAndFeedsRetirement(): void
+    {
+        $large = '9223372036854775808';
+        $acquiring = new RootFixtureCleanupObserver([[$large, true]]);
+
+        $host = php_persistence_example_tx_host($acquiring);
+
+        self::assertSame($large, $host['session']);
+        self::assertSame(['SELECT CONNECTION_ID()'], $acquiring->queries);
+        self::assertSame(['query', 'close'], $acquiring->trace);
+        $killed = [];
+        $observed = [];
+        self::assertSame([], php_persistence_example_tx_retire($host, static function (string $session) use (&$killed, &$observed): void {
+            php_persistence_example_tx_end_session($session, static function (string $id) use (&$killed): int {
+                $killed[] = $id;
+
+                return 0;
+            }, static function (string $id) use (&$observed): bool {
+                $observed[] = $id;
+
+                return false;
+            }, 1.0);
+        }));
+        self::assertSame([$large], $killed);
+        self::assertSame([$large], $observed);
+        self::assertSame('retired', $host['state']);
+
+        foreach ([false, [false, true], ['0', true], ['007', true], [9.2e18, true], ['42', false]] as $untrusted) {
+            $failure = $this->thrownBy(static fn() => php_persistence_example_tx_host(new RootFixtureCleanupObserver([$untrusted])));
+            self::assertInstanceOf(RuntimeException::class, $failure);
+        }
     }
 
     private function thrownBy(callable $operation): Throwable

@@ -131,17 +131,21 @@ function php_persistence_example_apply_host_action(
 
 /**
  * Runs one attempt on the Host connection and owns that attempt: it creates a
- * new attempt for this invocation only and hands it to the Host in `$attempt`
- * so the Host can read its receipt after the call returns or throws. The Host
+ * new attempt for this invocation only and hands it to the Host in
+ * `$output['attempt']` so the Host can read its receipt after the call returns
+ * or throws. `$output` is reset first, so `attempt` is `null` when the call is
+ * refused before any attempt exists and the exact new attempt once it is
+ * created; a value from an earlier invocation never survives in it. The Host
  * PDO is checked before any attempt exists, so a stopped connection is refused
  * without recovery: no receipt, old or null, is applied to a call that never
- * ran. Only a failure of the attempt's own `run()` applies that attempt's
- * receipt Host action before any further SQL on that PDO, records any recovery
- * failure in $secondary, and rethrows the original failure unchanged. Do not
- * read `$attempt` from the mapper.
+ * ran. The Host's supported boundary is one serialized invocation per Host
+ * connection. Only a failure of the attempt's own `run()` applies that
+ * attempt's receipt Host action before any further SQL on that PDO, records
+ * any recovery failure in $secondary, and rethrows the original failure
+ * unchanged. Do not read `$output` from the mapper.
  *
  * @template TItem of array<array-key, mixed>|object
- * @param-out PdoOneShotPageReadAttempt $attempt
+ * @param array{attempt: ?PdoOneShotPageReadAttempt} $output
  * @param array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'} $host
  * @param callable(array<string, mixed>): TItem $mapper
  * @param Closure(PDO): bool $resolveHostScope
@@ -151,7 +155,7 @@ function php_persistence_example_apply_host_action(
  */
 function php_persistence_example_read_page(
     PageReadPolicyEnum $policy,
-    ?PdoOneShotPageReadAttempt &$attempt,
+    array &$output,
     array &$host,
     PdoPaginationQueryDescriptor $query,
     PaginationConfig $config,
@@ -160,9 +164,10 @@ function php_persistence_example_read_page(
     Closure $endSession,
     array &$secondary,
 ): PageResultDTO {
+    $output = ['attempt' => null];
     $pdo = php_persistence_example_host_pdo($host);
     $invocation = new PdoOneShotPageReadAttempt($policy);
-    $attempt = $invocation;
+    $output['attempt'] = $invocation;
     try {
         return $invocation->run($pdo, $query, new PageRequest(), $config, $mapper);
     } catch (Throwable $failure) {
@@ -320,52 +325,50 @@ try {
     $host = php_persistence_example_host(php_persistence_example_connect());
 
     // Simple use: the Host's idle PDO, no transaction SQL in the application.
-    $read = null;
+    $read = ['attempt' => null];
     $page = php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $read, $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
     php_persistence_example_assert($page->total === 3 && $page->filtered === 2 && $page->data === [['id' => 1], ['id' => 3]], 'unexpected page');
-    php_persistence_example_assert($read->settlement()?->consistency === PageReadConsistencyEnum::SingleSnapshot, 'one owned snapshot');
+    php_persistence_example_assert($read['attempt']?->settlement()?->consistency === PageReadConsistencyEnum::SingleSnapshot, 'one owned snapshot');
     php_persistence_example_assert(! php_persistence_example_host_pdo($host)->inTransaction(), 'the owned read is finished');
 
     // Inside its own transaction, the Host selects the Host-managed policy explicitly.
     php_persistence_example_host_pdo($host)->beginTransaction();
-    $hostRead = null;
+    $hostRead = ['attempt' => null];
     php_persistence_example_read_page(PageReadPolicyEnum::SnapshotOrHostTransaction, $hostRead, $host, $query, $config, $mapper, $rollBackHostScope, $endSession, $secondary);
-    php_persistence_example_assert($hostRead->settlement()?->consistency === PageReadConsistencyEnum::HostDefined, 'the Host transaction defines consistency');
+    php_persistence_example_assert($hostRead['attempt']?->settlement()?->consistency === PageReadConsistencyEnum::HostDefined, 'the Host transaction defines consistency');
     php_persistence_example_assert(php_persistence_example_host_pdo($host)->inTransaction(), 'the Host transaction is untouched');
     php_persistence_example_host_pdo($host)->commit();
 
     // Owned read, mapper failure: the attempt rolls back and confirms the idle session (action NONE).
     $mapperFailure = new RuntimeException('Example mapper failure.');
     $failingMapper = static fn(array $row): never => throw $mapperFailure;
-    $ownedFailure = null;
-    $ownedCaught = false;
-    try {
-        php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $ownedFailure, $host, $query, $config, $failingMapper, $noHostScope, $endSession, $secondary);
-    } catch (Throwable $failure) {
-        if ($failure !== $mapperFailure) {
-            throw $failure; // An unexpected failure keeps its identity and is never replaced.
-        }
-        $ownedCaught = true;
-    }
-    php_persistence_example_assert($ownedCaught, 'the owned mapper failure did not occur');
-    php_persistence_example_assert($ownedFailure?->settlement()?->hostAction === PageReadHostActionEnum::None, 'a confirmed rollback needs no Host action');
-    php_persistence_example_assert(! php_persistence_example_host_pdo($host)->inTransaction(), 'the rolled-back read leaves the session idle');
+    $ownedFailure = ['attempt' => null];
+    $ownedError = php_persistence_example_expect_failure(
+        static function () use (&$ownedFailure, &$host, &$secondary, $query, $config, $failingMapper, $noHostScope, $endSession): void {
+            php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $ownedFailure, $host, $query, $config, $failingMapper, $noHostScope, $endSession, $secondary);
+        },
+        static fn(Throwable $failure): bool => $failure === $mapperFailure,
+        'the owned mapper failure did not occur',
+    );
+    // Consumed only when its own receipt and the idle PDO confirm the rollback; otherwise the mapper failure escapes unchanged.
+    php_persistence_example_accept_proven_failure($ownedError, static fn(): bool => $ownedFailure['attempt']?->settlement()?->hostAction === PageReadHostActionEnum::None
+        && $host['state'] === 'usable'
+        && ! php_persistence_example_host_pdo($host)->inTransaction());
 
     // Host-managed read, mapper failure: the same session was observed, so the Host resolves its own scope.
     php_persistence_example_host_pdo($host)->beginTransaction();
-    $hostFailure = null;
-    $hostCaught = false;
-    try {
-        php_persistence_example_read_page(PageReadPolicyEnum::SnapshotOrHostTransaction, $hostFailure, $host, $query, $config, $failingMapper, $rollBackHostScope, $endSession, $secondary);
-    } catch (Throwable $failure) {
-        if ($failure !== $mapperFailure) {
-            throw $failure;
-        }
-        $hostCaught = true;
-    }
-    php_persistence_example_assert($hostCaught, 'the Host-managed mapper failure did not occur');
-    php_persistence_example_assert($hostFailure?->settlement()?->hostAction === PageReadHostActionEnum::ResolveHostScope, 'the Host resolves its own scope');
-    php_persistence_example_assert($host['state'] === 'usable' && ! php_persistence_example_host_pdo($host)->inTransaction(), 'the Host rolled back its own transaction');
+    $hostFailure = ['attempt' => null];
+    $hostError = php_persistence_example_expect_failure(
+        static function () use (&$hostFailure, &$host, &$secondary, $query, $config, $failingMapper, $rollBackHostScope, $endSession): void {
+            php_persistence_example_read_page(PageReadPolicyEnum::SnapshotOrHostTransaction, $hostFailure, $host, $query, $config, $failingMapper, $rollBackHostScope, $endSession, $secondary);
+        },
+        static fn(Throwable $failure): bool => $failure === $mapperFailure,
+        'the Host-managed mapper failure did not occur',
+    );
+    // Consumed only when its receipt asked for the Host's own resolution and that resolution left the PDO usable and idle.
+    php_persistence_example_accept_proven_failure($hostError, static fn(): bool => $hostFailure['attempt']?->settlement()?->hostAction === PageReadHostActionEnum::ResolveHostScope
+        && $host['state'] === 'usable'
+        && ! php_persistence_example_host_pdo($host)->inTransaction());
 
     // The Host session is lost while the page is read: the attempt cannot confirm it and the Host stops the PDO.
     $lostSession = $host['session'];
@@ -373,11 +376,12 @@ try {
         throw new LogicException('The Host session identity was recorded when the connection was opened.');
     }
     $lost = false;
-    $lostRead = null;
-    php_persistence_example_expect_failure(
+    $lostRead = ['attempt' => null];
+    $lostError = php_persistence_example_expect_failure(
         static function () use (&$lostRead, &$host, &$secondary, &$lost, $admin, $lostSession, $query, $config, $mapper, $noHostScope, $endSession): void {
             php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $lostRead, $host, $query, $config, static function (array $row) use ($admin, $lostSession, $mapper, &$lost): array {
                 // Simulates a connection loss from outside; the mapper never uses the Host PDO.
+                // `$lost` becomes true only after the fixture's own KILL was acknowledged, so a failure of this setup is not the expected loss.
                 if (! $lost) {
                     $lost = $admin->exec('KILL CONNECTION ' . $lostSession) !== false;
                 }
@@ -385,14 +389,20 @@ try {
                 return $mapper($row);
             }, $noHostScope, $endSession, $secondary);
         },
-        static fn(Throwable $failure): bool => $failure instanceof PDOException, // The Host's own driver failure, rethrown unchanged after the PDO was stopped.
+        static fn(Throwable $failure): bool => $failure instanceof PDOException, // The Host's own driver failure, never the fixture's.
         'A lost session never returns a page.',
     );
-    php_persistence_example_assert($lostRead?->settlement()?->hostAction === PageReadHostActionEnum::StopAndReconcileConnection, 'an unconfirmed session must be stopped');
+    // Consumed only when the simulated loss was established, its own receipt asked to stop, and the Host's recovery confirmed it.
+    php_persistence_example_accept_proven_failure($lostError, static fn(): bool => $lost
+        && $lostRead['attempt']?->settlement()?->hostAction === PageReadHostActionEnum::StopAndReconcileConnection
+        && $host['state'] === 'retired'
+        && $host['pdo'] === null
+        && $secondary === []);
+    php_persistence_example_assert($lostRead['attempt']?->settlement()?->hostAction === PageReadHostActionEnum::StopAndReconcileConnection, 'an unconfirmed session must be stopped');
     php_persistence_example_assert($host['state'] === 'retired' && $host['pdo'] === null, 'the Host stopped the PDO and confirmed its session ended');
     // Further work uses a new Host connection.
     $host = php_persistence_example_host(php_persistence_example_connect());
-    $next = null;
+    $next = ['attempt' => null];
     php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $next, $host, $query, $config, $mapper, $noHostScope, $endSession, $secondary);
     php_persistence_example_assert($secondary === [], 'no recovery failed');
 } catch (Throwable $caught) {

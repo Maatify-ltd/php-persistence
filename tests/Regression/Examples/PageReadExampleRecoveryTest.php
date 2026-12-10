@@ -16,6 +16,7 @@ use Maatify\PhpPersistence\Pagination\Repository\PdoOneShotPageReadAttempt;
 use Maatify\PhpPersistence\Pagination\ValueObject\SortWhitelist;
 use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\RootFixtureCleanupObserver;
 use PDO;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Throwable;
@@ -117,7 +118,7 @@ final class PageReadExampleRecoveryTest extends TestCase
         self::assertSame(1, $dropped);
         self::assertSame(['inTransaction'], $pdo->calls, 'An idle usable session is only checked locally.');
 
-        $retired = ['pdo' => null, 'session' => '0', 'state' => 'retired'];
+        $retired = ['pdo' => null, 'session' => null, 'state' => 'retired'];
         self::assertTrue(php_persistence_example_cleanup($retired, static fn(string $session): never => throw new LogicException('not called'), static function (): void {}, null, $secondary));
     }
 
@@ -269,23 +270,112 @@ final class PageReadExampleRecoveryTest extends TestCase
         self::assertSame(['pdo' => null, 'session' => self::LARGE_SESSION, 'state' => 'retired'], $host);
     }
 
-    /** EX-02: the observation helper queries the exact id and answers only a canonical count; anything unreadable throws. */
-    public function testTheSessionObservationQueriesTheExactIdAndNeverReadsUnprovenAbsenceAsAbsent(): void
+    /** EX-02: the observation helper queries the exact id and answers only a canonical count. */
+    public function testTheSessionObservationQueriesTheExactIdAndAnswersOnlyACanonicalCount(): void
     {
         $listed = new RootFixtureCleanupObserver(['1']);
-        self::assertTrue(php_persistence_example_session_listed($listed, self::LARGE_SESSION));
+        self::assertTrue(php_persistence_example_session_listed($listed, self::LARGE_SESSION), 'A canonical positive count is a present session.');
         self::assertSame(['SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ' . self::LARGE_SESSION], $listed->queries);
         self::assertSame(['query', 'close'], $listed->trace, 'The cursor is released.');
 
         self::assertFalse(php_persistence_example_session_listed(new RootFixtureCleanupObserver(['0']), self::LARGE_SESSION), 'A canonical zero is the only proof of absence.');
+        self::assertFalse(php_persistence_example_session_listed(new RootFixtureCleanupObserver([[0, true]]), '11'), 'A fetched integer zero is the same proof.');
+        self::assertTrue(php_persistence_example_session_listed(new RootFixtureCleanupObserver(['2']), '11'));
+    }
 
-        foreach ([false, new RuntimeException('read failed'), ['0', false], ['0', new RuntimeException('close failed')], '00', 'none', ''] as $unreadable) {
-            try {
-                php_persistence_example_session_listed(new RootFixtureCleanupObserver([$unreadable]), '11');
-                self::fail('An unreadable or non-canonical observation must throw, never answer "absent".');
-            } catch (RuntimeException) {
-            }
-        }
+    /** @return iterable<string, array{string|false|RuntimeException|array{mixed, bool|RuntimeException}, string}> */
+    public static function untrustedObservations(): iterable
+    {
+        yield 'the query failed' => [false, 'The session observation failed'];
+        yield 'the fetched value is false' => [[false, true], 'The session observation was not canonical'];
+        yield 'the fetched value is empty' => ['', 'The session observation was not canonical'];
+        yield 'a non-canonical count' => ['00', 'The session observation was not canonical'];
+        yield 'a non-numeric count' => ['none', 'The session observation was not canonical'];
+        yield 'a signed count' => ['-1', 'The session observation was not canonical'];
+        yield 'the cursor release returned false' => [['0', false], 'The session observation cursor release was not acknowledged'];
+        yield 'the query threw' => [new RuntimeException('read failed'), 'read failed'];
+        yield 'the cursor release threw' => [['0', new RuntimeException('close failed')], 'close failed'];
+    }
+
+    /**
+     * EX-02: an unreadable observation throws the helper's own refusal, never "absent". The negative control asserts outside the
+     * catch region, so a PHPUnit assertion failure can never be mistaken for the refusal it looks for.
+     */
+    /** @param string|false|RuntimeException|array{mixed, bool|RuntimeException} $read */
+    #[\PHPUnit\Framework\Attributes\DataProvider('untrustedObservations')]
+    public function testAnUnreadableObservationIsRefusedAndNeverReadAsAbsent(string|false|RuntimeException|array $read, string $message): void
+    {
+        $failure = $this->thrownBy(static fn() => php_persistence_example_session_listed(new RootFixtureCleanupObserver([$read]), '11'));
+
+        self::assertInstanceOf(RuntimeException::class, $failure);
+        self::assertNotInstanceOf(AssertionFailedError::class, $failure, 'The refusal is the helper\'s, not a PHPUnit assertion.');
+        self::assertSame($message, $failure->getMessage());
+    }
+
+    /** EX-02: the session end proof treats an unreadable observation as "not proven", never as "ended". */
+    public function testTheSessionEndedProofNeverAnswersEndedFromAnUnreadableObservation(): void
+    {
+        self::assertFalse(php_persistence_example_session_ended(new RootFixtureCleanupObserver([false]), '11'));
+        self::assertFalse(php_persistence_example_session_ended(new RootFixtureCleanupObserver([[false, true]]), '11'));
+        self::assertFalse(php_persistence_example_session_ended(new RootFixtureCleanupObserver([['0', false]]), '11'));
+        self::assertTrue(php_persistence_example_session_ended(new RootFixtureCleanupObserver(['0']), '11'));
+    }
+
+    /**
+     * EX-02: the actual Host acquisition path (not a literal state) keeps a decimal id beyond the PHP integer range exactly,
+     * acknowledges the cursor release, and that acquired state feeds the existing retirement KILL and observation witnesses.
+     */
+    public function testTheActualHostAcquisitionPreservesALargeSessionIdentityAndFeedsRetirement(): void
+    {
+        $acquiring = new RootFixtureCleanupObserver([[self::LARGE_SESSION, true]]);
+
+        $host = php_persistence_example_host($acquiring);
+
+        self::assertSame(self::LARGE_SESSION, $host['session'], 'No cast narrows the acquired identity.');
+        self::assertSame(['SELECT CONNECTION_ID()'], $acquiring->queries);
+        self::assertSame(['query', 'close'], $acquiring->trace, 'The cursor release is acknowledged.');
+        $killed = [];
+        $observed = [];
+        $secondary = php_persistence_example_retire($host, static function (string $session) use (&$killed, &$observed): void {
+            php_persistence_example_end_session($session, static function (string $id) use (&$killed): int {
+                $killed[] = $id;
+
+                return 0;
+            }, static function (string $id) use (&$observed): bool {
+                $observed[] = $id;
+
+                return false;
+            }, 1.0);
+        });
+
+        self::assertSame([], $secondary);
+        self::assertSame([self::LARGE_SESSION], $killed);
+        self::assertSame([self::LARGE_SESSION], $observed);
+        self::assertSame('retired', $host['state']);
+        self::assertSame('42', php_persistence_example_host(new RootFixtureCleanupObserver([[42, true]]))['session'], 'A driver-native integer id becomes its decimal string.');
+    }
+
+    /** @return iterable<string, array{string|false|RuntimeException|array{mixed, bool|RuntimeException}}> */
+    public static function untrustedAcquisitions(): iterable
+    {
+        yield 'the query failed' => [false];
+        yield 'the fetched value is false' => [[false, true]];
+        yield 'zero' => [['0', true]];
+        yield 'a leading zero' => [['007', true]];
+        yield 'not a number' => [['x', true]];
+        yield 'a float' => [[9.2e18, true]];
+        yield 'the cursor release returned false' => [['42', false]];
+    }
+
+    /** EX-02: a Host session identity that cannot be read exactly is refused at acquisition, never recorded. */
+    /** @param string|false|RuntimeException|array{mixed, bool|RuntimeException} $read */
+    #[\PHPUnit\Framework\Attributes\DataProvider('untrustedAcquisitions')]
+    public function testAnUntrustedSessionAcquisitionIsRefused(string|false|RuntimeException|array $read): void
+    {
+        $failure = $this->thrownBy(static fn() => php_persistence_example_host(new RootFixtureCleanupObserver([$read])));
+
+        self::assertInstanceOf(RuntimeException::class, $failure);
+        self::assertNotInstanceOf(AssertionFailedError::class, $failure);
     }
 
     /** EX-02: a non-canonical id is refused before any KILL or observation. */
@@ -333,7 +423,7 @@ final class PageReadExampleRecoveryTest extends TestCase
             $host = ['pdo' => null, 'session' => $state === 'retired' ? null : '77', 'state' => $state];
             $before = $host;
             $recovered = [];
-            $attempt = null;
+            $attempt = ['attempt' => null];
             $secondary = [];
 
             $failure = $this->thrownBy(function () use (&$attempt, &$host, &$secondary, &$recovered): void {
@@ -357,10 +447,67 @@ final class PageReadExampleRecoveryTest extends TestCase
             });
 
             self::assertInstanceOf(LogicException::class, $failure);
-            self::assertNull($attempt, 'No attempt exists for a call that never ran.');
+            self::assertNull($attempt['attempt'], 'No attempt exists for a call that never ran.');
             self::assertSame([], $recovered, 'No Host action is applied to an invocation that never ran.');
             self::assertSame([], $secondary);
             self::assertSame($before, $host, 'A refused call changes nothing.');
+        }
+    }
+
+    /**
+     * F147-01: the by-reference output is cleared before any pre-run refusal, so a variable that still holds an earlier
+     * invocation's attempt never reaches the Host as this invocation's. The earlier receipt is untouched and no recovery or I/O runs.
+     */
+    public function testAStoppedHostClearsAPreviousAttemptOutputAndTouchesNothing(): void
+    {
+        /** @var array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'} $usable */
+        $usable = ['pdo' => $this->recordingPdo(), 'session' => '31', 'state' => 'usable'];
+        $secondary = [];
+        $previous = ['attempt' => null];
+        $this->thrownBy(function () use (&$previous, &$usable, &$secondary): void {
+            php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $previous, $usable, $this->query(), $this->config(), static fn(array $row): array => $row, static fn(PDO $pdo): bool => true, static function (string $session): void {}, $secondary);
+        });
+        $previousAttempt = $previous['attempt'];
+        self::assertInstanceOf(PdoOneShotPageReadAttempt::class, $previousAttempt);
+        $previousReceipt = $previousAttempt->settlement();
+        self::assertNotNull($previousReceipt, 'The earlier invocation has its own receipt.');
+
+        foreach (['retired', 'unresolved'] as $state) {
+            $otherPdo = $this->recordingPdo();
+            /** @var array{pdo: ?PDO, session: ?string, state: 'usable'|'unresolved'|'retired'} $stopped */
+            $stopped = ['pdo' => $otherPdo, 'session' => '88', 'state' => $state];
+            $before = $stopped;
+            $recovered = [];
+            $output = $previous;
+            $stoppedSecondary = [];
+
+            $failure = $this->thrownBy(function () use (&$output, &$stopped, &$stoppedSecondary, &$recovered): void {
+                php_persistence_example_read_page(
+                    PageReadPolicyEnum::SnapshotRequired,
+                    $output,
+                    $stopped,
+                    $this->query(),
+                    $this->config(),
+                    static fn(array $row): array => $row,
+                    static function (PDO $pdo) use (&$recovered): bool {
+                        $recovered[] = 'resolve';
+
+                        return true;
+                    },
+                    static function (string $session) use (&$recovered): void {
+                        $recovered[] = 'end:' . $session;
+                    },
+                    $stoppedSecondary,
+                );
+            });
+
+            self::assertInstanceOf(LogicException::class, $failure);
+            self::assertNull($output['attempt'], 'A previous invocation\'s attempt never survives a pre-invocation refusal.');
+            self::assertSame($previousReceipt, $previousAttempt->settlement(), 'The earlier receipt is unchanged.');
+            self::assertSame([], $recovered, 'No Host action runs for a call that never ran.');
+            self::assertSame([], $otherPdo->calls, 'No I/O reaches any PDO.');
+            self::assertSame([], $stoppedSecondary);
+            self::assertSame($before, $stopped);
         }
     }
 
@@ -376,16 +523,17 @@ final class PageReadExampleRecoveryTest extends TestCase
         $attempts = [];
 
         foreach ([PageReadPolicyEnum::SnapshotRequired, PageReadPolicyEnum::SnapshotOrHostTransaction] as $policy) {
-            $attempt = null;
+            $attempt = ['attempt' => null];
             $failure = $this->thrownBy(function () use ($policy, &$attempt, &$host, &$secondary): void {
                 php_persistence_example_read_page($policy, $attempt, $host, $this->query(), $this->config(), static fn(array $row): array => $row, static fn(PDO $pdo): bool => true, static function (string $session): void {}, $secondary);
             });
 
             self::assertInstanceOf(InvalidPaginationQueryException::class, $failure, 'The attempt\'s own admission refused the unqualified PDO.');
-            self::assertInstanceOf(PdoOneShotPageReadAttempt::class, $attempt);
-            self::assertSame(PageReadHostActionEnum::None, $attempt->settlement()?->hostAction, 'The receipt of this very invocation.');
-            self::assertNotContains($attempt, $attempts, 'Every invocation owns a new attempt.');
-            $attempts[] = $attempt;
+            $owned = $attempt['attempt'];
+            self::assertInstanceOf(PdoOneShotPageReadAttempt::class, $owned);
+            self::assertSame(PageReadHostActionEnum::None, $owned->settlement()?->hostAction, 'The receipt of this very invocation.');
+            self::assertNotContains($owned, $attempts, 'Every invocation owns a new attempt.');
+            $attempts[] = $owned;
         }
 
         self::assertSame('usable', $host['state'], 'An admission refusal with action NONE needs no recovery.');

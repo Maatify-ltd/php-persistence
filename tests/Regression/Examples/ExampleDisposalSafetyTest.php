@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Tests\Regression\Examples;
 
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\HostRaisedPdoException;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum as Disposition;
 use PHPUnit\Framework\TestCase;
 use Closure;
 use DomainException;
+use PDOException;
 use LogicException;
 use RuntimeException;
 use Throwable;
@@ -202,6 +204,52 @@ final class ExampleDisposalSafetyTest extends TestCase
         $missing = self::raised(static fn() => php_persistence_example_expect_failure(static fn(): int => 1, static fn(Throwable $failure): bool => true, 'the expected failure did not occur'));
         self::assertInstanceOf(RuntimeException::class, $missing);
         self::assertSame('the expected failure did not occur', $missing->getMessage());
+    }
+
+    /**
+     * F147-02: classification is best effort. A predicate that cannot establish the expected failure (it answers anything but
+     * `true`, or it throws, for example on an unreadable diagnostic accessor) never replaces the original Throwable.
+     */
+    public function testClassificationThatCannotEstablishTheExpectedFailureNeverReplacesTheOriginal(): void
+    {
+        $unreadable = new HostRaisedPdoException('original driver failure');
+        $thrown = self::raised(static fn() => php_persistence_example_expect_failure(
+            static fn(): never => throw $unreadable,
+            static fn(Throwable $failure): bool => $failure instanceof PDOException && ($failure->errorInfo[1] ?? null) === 1062,
+            'did not occur',
+        ));
+        self::assertSame($unreadable, $thrown, 'The unreadable diagnostic cannot replace the original failure.');
+        self::assertGreaterThan(0, $unreadable->accessorReads, 'The classification really reached the throwing accessor.');
+
+        $samePrimary = new PDOException('another duplicate-shaped failure');
+        $samePrimary->errorInfo = ['23000', 1062, 'dup'];
+        foreach ([
+            'the evidence is not established' => static fn(Throwable $failure): bool => false,
+            'another object than the proven one' => static fn(Throwable $failure): bool => $failure === new PDOException('other'),
+        ] as $label => $predicate) {
+            $thrown = self::raised(static fn() => php_persistence_example_expect_failure(static fn(): never => throw $samePrimary, $predicate, 'did not occur'));
+            self::assertSame($samePrimary, $thrown, $label . ': a same-type failure that is not proven expected escapes unchanged.');
+        }
+
+        $consumed = php_persistence_example_expect_failure(static fn(): never => throw $samePrimary, static fn(Throwable $failure): bool => $failure === $samePrimary, 'did not occur');
+        self::assertSame($samePrimary, $consumed, 'A failure proven expected is returned.');
+    }
+
+    /**
+     * F147-02: an expected failure is accepted only after its own receipt and recovery facts are proven. A proof that is
+     * false, not exactly true, or unreadable leaves the original Throwable escaping as the same object.
+     */
+    public function testAnExpectedFailureIsAcceptedOnlyAfterItsProofAndOtherwiseTheOriginalEscapes(): void
+    {
+        $original = new LogicException('original');
+
+        self::assertNull(self::raised(static fn() => php_persistence_example_accept_proven_failure($original, static fn(): bool => true)));
+
+        $unproven = self::raised(static fn() => php_persistence_example_accept_proven_failure($original, static fn(): bool => false));
+        self::assertSame($original, $unproven, 'An unconfirmed receipt or recovery leaves the original failure.');
+
+        $unreadable = self::raised(static fn() => php_persistence_example_accept_proven_failure($original, static fn(): bool => throw new RuntimeException('proof read failed')));
+        self::assertSame($original, $unreadable, 'A failed proof read never replaces the original failure.');
     }
 
     /**
