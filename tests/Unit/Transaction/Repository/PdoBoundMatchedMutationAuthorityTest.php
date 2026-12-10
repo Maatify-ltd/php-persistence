@@ -702,6 +702,7 @@ final class PdoBoundMatchedMutationAuthorityTest extends TestCase
             '__serialize' => '(): array',
             '__unserialize' => '(array $data): void',
             'runByIdentity' => '(PDO $pdo, Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan $plan, mixed $identity, array $assignments, ?Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum $ownership = NULL): bool',
+            'runByIntegerLookup' => '(PDO $pdo, Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan $plan, mixed $identity, array $assignments, ?Maatify\PhpPersistence\Transaction\Enum\MatchedMutationOwnershipEnum $ownership = NULL): bool',
             'settlement' => '(): ?Maatify\PhpPersistence\Transaction\DTO\MatchedMutationSettlementDTO',
         ], self::shape(Bound::class));
     }

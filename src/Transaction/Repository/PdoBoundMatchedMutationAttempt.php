@@ -43,7 +43,10 @@ use Throwable;
  * child of that root as above. In any frame its admission must observe the session the frame verified, in the
  * frame's expected state: another session, a contradicting transaction state or a failed eligibility predicate under
  * that already qualified frame is a loss of the frame's resource (DiscardRequired, retired), never a NoAccess
- * refusal. It adds no integer-key entry point.
+ * refusal. It adds no legacy integer-key `run()` entry point; {@see self::runByIntegerLookup()} is the same window
+ * for a one-column integer plan that also sends the locked read for a canonical value outside the declared range and
+ * returns false for it only after that read is actually empty and every existing proof, the settlement and the
+ * authentic handoff succeed; a row returned there, or any failure on the way, is never an absence.
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
  * in memory and without any driver call, that the PDO is exactly the owner's PDO, in every context. Standalone,
@@ -133,6 +136,78 @@ final class PdoBoundMatchedMutationAttempt
         array $assignments,
         ?MatchedMutationOwnershipEnum $ownership = null,
     ): bool {
+        return $this->invoke($pdo, $plan, $identity, $assignments, $ownership, false);
+    }
+
+    /**
+     * The same one-shot matched window as {@see self::runByIdentity()}, for a plan with exactly one integer identity
+     * column, which also accepts a canonical integer outside the plan's declared range, sends its read and reports an
+     * actually empty read as an absence.
+     *
+     * The plan's declared range is the Host-reviewed physical domain of the column and is not widened: an integer
+     * inside it runs exactly the target, SQL, binding and proof of {@see self::runByIdentity()}. An integer outside it,
+     * but inside the BIGINT envelope from -9223372036854775808 to 18446744073709551615, is not refused at admission:
+     * the same admission, lease and window run, and the same locking read is sent with the same predicate and lossless
+     * typed binding. False is returned only after that read is actually empty with confirmed end of results, cursor
+     * release, continuity, acknowledged settlement (NoMatch) and authentic handoff, as for an in-range absence, with no
+     * UPDATE; a failure on the way, a failed recovery included, stays that failure and is never turned into false. A
+     * row that read returns, even one carrying the exact requested value, is an observed contradiction of the
+     * declared-domain and exact-lookup premise (not a proof of unequal values or of a schema cause): it is refused
+     * before any UPDATE with {@see MatchedMutationExecutionException} at the Read stage, detected by the library at the
+     * target read validation, after which the existing recovery and settlement rules apply, with no guaranteed rollback
+     * or clearance. The library neither introspects nor certifies the schema (a wider column can still match an
+     * in-range value) and never decides the absence without that read. The caller makes one call for every value and
+     * never chooses the out-of-range path: it is computed from the plan.
+     *
+     * Ownership, the Basic, scope, root-child and subordinate-scope behavior, the strict or guarded non-strict
+     * profile, the receipt, the evidence and the terminal handoff are exactly those of {@see self::runByIdentity()}.
+     * Both entry points share this attempt's one invocation: a call of either after the first is refused as a repeat.
+     *
+     * @param PDO $pdo Must be the exact PDO object of the owner. Another object is refused before any I/O.
+     * @param SafeMatchedIdentityMutationPlan $plan Host-reviewed plan with exactly one integer identity column; a composite, text or binary plan is refused.
+     * @param int|string|array<string, int|string> $identity A canonical int or decimal string, or the exact one-column map. Mixed at runtime so that a float, bool, null, object or non-canonical text is refused, never coerced.
+     * @param array<array-key, mixed> $assignments Non-empty exact registered names mapped to int, string, bool or null.
+     * @param MatchedMutationOwnershipEnum|null $ownership As for {@see self::runByIdentity()}.
+     *
+     * @return bool True for an accepted UPDATE of a matched row in the declared range, as for {@see self::runByIdentity()}. False only for an actually empty read, inside or outside the declared range, after every existing proof, the settlement and the authentic handoff succeeded.
+     *
+     * @throws TransactionLifecycleException If this attempt already started through either entry point, or was not issued by an owner.
+     * @throws InvalidTransactionConfigurationException If the PDO, owner authority, plan, identity, assignment, ownership or connection state is ineligible.
+     * @throws MatchedMutationExecutionException For a row returned outside the declared range, an unacknowledged driver return, unconfirmed execution or settlement, or a lost authority.
+     * @throws TransactionExecutionException As for {@see self::runByIdentity()}.
+     * @throws Throwable The first driver or Host throwable is preserved unchanged.
+     */
+    public function runByIntegerLookup(
+        #[SensitiveParameter]
+        PDO $pdo,
+        SafeMatchedIdentityMutationPlan $plan,
+        #[SensitiveParameter]
+        mixed $identity,
+        #[SensitiveParameter]
+        array $assignments,
+        ?MatchedMutationOwnershipEnum $ownership = null,
+    ): bool {
+        return $this->invoke($pdo, $plan, $identity, $assignments, $ownership, true);
+    }
+
+    /**
+     * The one invocation shared by both entry points: the consumed one-shot state, the authority and admission order,
+     * the lease, the gate, the recorder and the terminal handoff are the same for both. Only the identity
+     * normalization and, outside the declared range, the target's proof differ for an integer lookup.
+     *
+     * @param array<array-key, mixed> $assignments
+     */
+    private function invoke(
+        #[SensitiveParameter]
+        PDO $pdo,
+        SafeMatchedIdentityMutationPlan $plan,
+        #[SensitiveParameter]
+        mixed $identity,
+        #[SensitiveParameter]
+        array $assignments,
+        ?MatchedMutationOwnershipEnum $ownership,
+        bool $integerLookup,
+    ): bool {
         $registration = $this->registration;
         if ($registration === null) {
             throw new TransactionLifecycleException('A bound matched mutation attempt must be created by its owner.');
@@ -179,8 +254,15 @@ final class PdoBoundMatchedMutationAttempt
             if ($ownership === MatchedMutationOwnershipEnum::Owned && $join) {
                 throw self::detected($recorder, new InvalidTransactionConfigurationException('Inside a root transaction a bound matched mutation attempt is a child; Owned is refused.'), Site::AdmissionValidation);
             }
+            $outsideDeclaredRange = false;
             try {
-                $values = $plan->normalizeIdentity($identity);
+                if ($integerLookup) {
+                    [$value, $outsideDeclaredRange] = $plan->normalizeIntegerLookup($identity);
+                    $values = [$value];
+                    unset($value);
+                } else {
+                    $values = $plan->normalizeIdentity($identity);
+                }
                 $assigned = $plan->validateAssignments($assignments);
             } catch (InvalidTransactionConfigurationException $invalid) {
                 // The plan validators run no Host code: their own exception type is a library detection.
@@ -218,7 +300,7 @@ final class PdoBoundMatchedMutationAttempt
             $execution = new MatchedMutationExecution($pdo, $gate, $recorder, $enclosing?->session);
             unset($enclosing);
             $matched = $execution->runTarget(
-                MatchedMutationTarget::identity($plan, $values),
+                $outsideDeclaredRange ? MatchedMutationTarget::outsideDeclaredRange($plan, $values[0]) : MatchedMutationTarget::identity($plan, $values),
                 $assigned,
                 $join ? MatchedMutationOwnershipEnum::JoinHost : MatchedMutationOwnershipEnum::Owned,
                 $registration->guardedNonStrict,

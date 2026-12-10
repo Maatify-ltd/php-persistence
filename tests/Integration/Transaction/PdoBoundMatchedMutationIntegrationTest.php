@@ -235,7 +235,29 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         self::assertFalse($owner->isStopped());
     }
 
-    public function testAHandlerThatReentersCannotTakeOrClearTheRunningLease(): void
+    /**
+     * The running entry and the reentering entry: the same entry, and both mixed directions of the two public entries
+     * of one attempt (runByIdentity() and runByIntegerLookup() share its one invocation, DEC-055).
+     *
+     * @return iterable<string, array{string, string}>
+     */
+    public static function reentryDirections(): iterable
+    {
+        yield 'identity, reentered by identity' => ['identity', 'identity'];
+        yield 'identity, reentered by integer lookup' => ['identity', 'lookup'];
+        yield 'integer lookup, reentered by identity' => ['lookup', 'identity'];
+    }
+
+    /** @param array<string, int> $assignments */
+    private function runEntry(Bound $attempt, string $entry, PDO $pdo, array $assignments): bool
+    {
+        return $entry === 'lookup'
+            ? $attempt->runByIntegerLookup($pdo, $this->plan(), 1, $assignments)
+            : $attempt->runByIdentity($pdo, $this->plan(), 1, $assignments);
+    }
+
+    #[DataProvider('reentryDirections')]
+    public function testAHandlerThatReentersCannotTakeOrClearTheRunningLease(string $running, string $reentering): void
     {
         $pdo = $this->connection(mode: PDO::ERRMODE_WARNING);
         $owner = Owner::strictIdentity($pdo);
@@ -243,12 +265,12 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         $second = $owner->newAttempt();
         $seen = [];
         $during = 'unset';
-        set_error_handler(function (int $level, string $message) use ($first, $second, $pdo, &$seen, &$during): bool {
+        set_error_handler(function (int $level, string $message) use ($first, $second, $pdo, $reentering, &$seen, &$during): bool {
             if ($seen === []) {
                 $during = $first->settlement();
                 foreach ([$first, $second] as $attempt) {
                     try {
-                        $attempt->runByIdentity($pdo, $this->plan(), 1, ['v' => 9]);
+                        $this->runEntry($attempt, $reentering, $pdo, ['v' => 9]);
                         $seen[] = 'returned';
                     } catch (Throwable $failure) {
                         $seen[] = $failure::class;
@@ -258,17 +280,24 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
 
             return true;
         });
+        $caught = null;
         try {
             try {
                 // A duplicate unique value fails at execute and raises a warning inside the driver call.
-                $first->runByIdentity($pdo, $this->plan(), 1, ['u' => 20]);
+                $this->runEntry($first, $running, $pdo, ['u' => 20]);
                 self::fail('The UPDATE must be rejected.');
             } catch (Failure $failure) {
                 self::assertSame(Stage::Update, $failure->failureStage);
+                $caught = $failure;
             }
         } finally {
             restore_error_handler();
         }
+        // The running operation keeps its own exact first and terminal record: the reentry replaced neither.
+        $record = (new ReflectionProperty(Bound::class, 'terminal'))->getValue($first);
+        self::assertInstanceOf(MatchedMutationTerminalRecord::class, $record);
+        self::assertSame($caught, $record->first);
+        self::assertSame($first->settlement(), $owner->failureOf($first, $caught)?->settlement);
 
         self::assertSame([TransactionLifecycleException::class, InvalidTransactionConfigurationException::class], $seen);
         self::assertNull($during, 'The running operation has no receipt while a handler reenters.');
@@ -277,7 +306,7 @@ final class PdoBoundMatchedMutationIntegrationTest extends IntegrationTestCase
         self::assertSame(Disposition::NoAccess, $second->settlement()?->disposition, 'The busy refusal has its own receipt.');
         self::assertSame('7', $this->scalar($this->observer, "SELECT v FROM `$this->table` WHERE id=1"), 'Neither reentrant call wrote.');
         self::assertFalse($owner->isStopped());
-        self::assertTrue($owner->newAttempt()->runByIdentity($pdo, $this->plan(), 1, ['v' => 8]));
+        self::assertTrue($this->runEntry($owner->newAttempt(), $reentering, $pdo, ['v' => 8]), 'The lease was handed back: the next attempt runs.');
     }
 
     public function testLostConnectionRetiresStickyAndNothingClearsIt(): void

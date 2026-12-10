@@ -11,6 +11,9 @@ declare(strict_types=1);
  * After a failure, `$owner->failureOf($attempt, $first)` returns evidence about that exact first Throwable: where it
  * occurred and, for the intended UPDATE, whether a duplicate key was verified. It is evidence, never authority: this
  * example only classifies and conservatively rethrows anything it cannot verify. It performs no domain conversion.
+ * An integer identifier from an untrusted source goes to `runByIntegerLookup()`: one call for every canonical integer of
+ * the BIGINT envelope. Outside the declared range the same locked read runs and an empty read is an ordinary absence;
+ * malformed input is still refused, and a row returned there contradicts the declaration and is refused, never matched.
  */
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedIdentityMutationPlan;
 use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationDispositionEnum as Disposition;
@@ -34,7 +37,7 @@ $created = false;
 $failure = null;
 $receipt = null;
 try {
-    php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
+    php_persistence_example_assert($observer->exec("CREATE TABLE $table (id INT UNSIGNED NOT NULL PRIMARY KEY,v TINYINT NOT NULL,u INT NOT NULL,UNIQUE KEY uq (u)) ENGINE=InnoDB") !== false, 'Fixture CREATE must be acknowledged');
     $created = true;
     php_persistence_example_assert($observer->exec("INSERT INTO $table VALUES(1,7,10),(2,7,20)") !== false, 'Fixture INSERT must be acknowledged');
     $scalar = static function (PDO $connection, string $sql): string {
@@ -46,8 +49,9 @@ try {
     };
 
     // Compose once: the owner registers this exact PDO (memory only, no SQL, no setting change) and the plan is reusable.
+    // The declared range is the reviewed physical domain of the key: INT UNSIGNED holds exactly 0..4294967295.
     $owner = Owner::strictIdentity($pdo);
-    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
+    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, '4294967295')], ['v', 'u']);
 
     // Per operation: a fresh attempt. Even when it throws, read its receipt before considering any other SQL.
     foreach ([[1, 8, true], [999, 9, false]] as [$id, $value, $expected]) {
@@ -70,6 +74,16 @@ try {
         php_persistence_example_assert($receipt?->disposition === Disposition::IdleConfirmed, 'The operation must finish on a confirmed idle session');
         php_persistence_example_assert($matched === $expected, 'The matched result must follow the identity');
         php_persistence_example_assert(!$owner->isStopped(), 'A confirmed idle handback leaves the owner usable');
+    }
+    // An untrusted integer id (a route parameter, for example): no range check of the Host's own is needed. An absent
+    // in-range id and an id outside the declared 0..4294967295 range (its maximum + 1, or a negative one) are sent as
+    // the same locked read; each returns false only after that read is actually empty and the window settled.
+    foreach ([['2', true], [999, false], ['4294967296', false], [-1, false]] as [$id, $expected]) {
+        $receipt = null;
+        $lookup = $owner->newAttempt();
+        $matched = $lookup->runByIntegerLookup($pdo, $plan, $id, ['v' => 6]);
+        $receipt = $lookup->settlement();
+        php_persistence_example_assert($receipt?->disposition === Disposition::IdleConfirmed && $matched === $expected, 'The lookup must follow the identity');
     }
     // A duplicate key: catch the first Throwable, read its evidence, and rethrow anything that is not verified.
     // Verified here means exactly: the intended UPDATE execute failed with SQLSTATE 23000 and driver code 1062.
@@ -102,7 +116,8 @@ try {
     php_persistence_example_assert($scalar($observer, "SELECT u FROM $table WHERE id=1") === '10', 'The rejected UPDATE changed nothing');
     php_persistence_example_assert($scalar($observer, "SELECT v FROM $table WHERE id=1") === '8', 'The observer sees the durable write');
     php_persistence_example_assert($scalar($observer, "SELECT COUNT(*) FROM $table WHERE id=999") === '0', 'The missing identity stays absent');
-    echo "Bound identity: owner configured once, a fresh attempt per operation, confirmed idle handback, verified duplicate evidence, no settings changed by the library.\n";
+    php_persistence_example_assert($scalar($observer, "SELECT v FROM $table WHERE id=2") === '6', 'The in-range lookup wrote its row');
+    echo "Bound identity: owner configured once, a fresh attempt per operation, confirmed idle handback, an out-of-range lookup settled as absent, verified duplicate evidence, no settings changed by the library.\n";
 } catch (Throwable $caught) {
     $failure = $caught;
     throw $caught;
@@ -112,7 +127,7 @@ try {
     // still reference the PDO), and sending DDL could wait on an open transaction. In that case the fixture is left
     // to the disposable environment's lifecycle and the outer path sends no SQL on the stopped PDO.
     $idle = $failure === null || $receipt?->disposition === Disposition::IdleConfirmed;
-    unset($owner, $attempt, $pdo);
+    unset($owner, $attempt, $lookup, $pdo);
     if ($created && $idle) {
         php_persistence_example_drop_fixture(static fn(): int|false => $observer->exec("DROP TABLE $table"), $failure);
     } elseif ($created) {

@@ -31,6 +31,7 @@ final readonly class MatchedMutationTarget
         #[SensitiveParameter]
         private array $columns,
         private ?int $legacyKey,
+        private bool $outsideDeclaredRange = false,
     ) {}
 
     /** Whether this is the published single positive integer identity, whose admission and SQL stay unchanged. */
@@ -58,6 +59,24 @@ final readonly class MatchedMutationTarget
         }
 
         return new self($plan->schema, $plan->table, $columns, null);
+    }
+
+    /**
+     * The one integer identity of an integer lookup whose canonical value lies outside the plan's declared range.
+     *
+     * The predicate and the lossless typed binding are exactly those of {@see self::identity()} for the same value, so
+     * the actual locking read is sent unchanged. Only its proof differs: any row that read returns, even one carrying
+     * the exact canonical value, is an observed contradiction of the Host-declared domain and is refused before any
+     * UPDATE. This certifies no schema. An empty read stays the ordinary absence, under the existing proofs.
+     *
+     * @param string $value Canonical base-10 integer inside the BIGINT envelope and outside the declared range, as
+     *                      {@see SafeMatchedIdentityMutationPlan::normalizeIntegerLookup()} computed it.
+     */
+    public static function outsideDeclaredRange(SafeMatchedIdentityMutationPlan $plan, #[SensitiveParameter] string $value): self
+    {
+        $target = self::identity($plan, [$value]);
+
+        return new self($target->schema, $target->table, $target->columns, null, true);
     }
 
     /** The key columns selected by the locking read. */
@@ -127,6 +146,11 @@ final readonly class MatchedMutationTarget
             return;
         }
 
+        if ($this->outsideDeclaredRange) {
+            // The declaration says no row can exist outside its domain: a returned one is an observed contradiction,
+            // whatever value it carries, and is never accepted as the target. No schema is certified either way.
+            throw new MatchedMutationExecutionException('The locked read returned a row for a value outside the declared identity range.', Stage::Read);
+        }
         if (count($row) !== count($this->columns)) {
             throw new MatchedMutationExecutionException('The locked row does not identify the exact target.', Stage::Read);
         }

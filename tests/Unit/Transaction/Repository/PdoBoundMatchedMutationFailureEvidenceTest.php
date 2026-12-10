@@ -324,7 +324,7 @@ final class PdoBoundMatchedMutationFailureEvidenceTest extends TestCase
     {
         $methods = array_map(static fn(ReflectionMethod $m): string => $m->getName(), (new ReflectionClass(Bound::class))->getMethods(ReflectionMethod::IS_PUBLIC));
         sort($methods);
-        self::assertSame(['__serialize', '__unserialize', 'runByIdentity', 'settlement'], $methods);
+        self::assertSame(['__serialize', '__unserialize', 'runByIdentity', 'runByIntegerLookup', 'settlement'], $methods);
         self::assertFalse((new ReflectionProperty(Bound::class, 'terminal'))->isPublic());
     }
 

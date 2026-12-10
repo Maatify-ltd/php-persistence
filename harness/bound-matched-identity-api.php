@@ -57,7 +57,7 @@ function boundValue(PDO $pdo, string $sql): mixed
     return $value;
 }
 
-/** The installed public surface checked here: class finality, private construction and clone, the runByIdentity parameter names, types, ownership default and return type, and the published ownership enum. */
+/** The installed public surface checked here: class finality, private construction and clone, the runByIdentity and runByIntegerLookup parameter names, types, ownership default and return type, and the published ownership enum. */
 foreach ([Owner::class, Bound::class] as $class) {
     $reflection = new ReflectionClass($class);
     boundAssert($reflection->isFinal() && $reflection->getConstructor()?->isPrivate() === true && $reflection->getMethod('__clone')->isPrivate(), "$class is final, privately constructed and not cloneable");
@@ -72,6 +72,16 @@ boundAssert(
 boundAssert(array_column(Ownership::cases(), 'name') === ['Owned', 'JoinHost'], 'The published ownership enum must not gain a case');
 $ownershipParameter = $run->getParameters()[4];
 boundAssert($ownershipParameter->isDefaultValueAvailable() && $ownershipParameter->getDefaultValue() === null && $ownershipParameter->allowsNull(), 'The installed ownership default must be null');
+// The STOP-2 integer lookup (DEC-055): the same parameter names, types, ownership default and return type.
+$lookup = new ReflectionMethod(Bound::class, 'runByIntegerLookup');
+$shape = static fn(ReflectionMethod $method): array => array_map(
+    static fn(ReflectionParameter $parameter): array => [$parameter->getName(), (string) $parameter->getType(), $parameter->isDefaultValueAvailable() ? $parameter->getDefaultValue() : 'required'],
+    $method->getParameters(),
+);
+boundAssert(
+    $lookup->isPublic() && !$lookup->isStatic() && $shape($lookup) === $shape($run) && (string) $lookup->getReturnType() === 'bool',
+    'Unexpected installed bound runByIntegerLookup signature',
+);
 
 // The U2 evidence surface: failureOf(), the readonly data-only view and its two enums, exactly as approved.
 $failureOf = new ReflectionMethod(Owner::class, 'failureOf');
@@ -94,12 +104,13 @@ $pdo = boundConnection();
 $observer = boundConnection();
 $table = 'consumer_bound_' . bin2hex(random_bytes(5));
 $schema = boundEnvironment('DATABASE');
-$observer->exec("CREATE TABLE $table (id INT PRIMARY KEY, v TINYINT NOT NULL, u INT NOT NULL, UNIQUE KEY uq (u)) ENGINE=InnoDB");
+$observer->exec("CREATE TABLE $table (id INT UNSIGNED NOT NULL PRIMARY KEY, v TINYINT NOT NULL, u INT NOT NULL, UNIQUE KEY uq (u)) ENGINE=InnoDB");
 
 $completed = false;
 try {
     $observer->exec("INSERT INTO $table VALUES (1,7,10),(2,7,20)");
-    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, 999)], ['v', 'u']);
+    // The declared range is the reviewed physical domain of the INT UNSIGNED key.
+    $plan = new SafeMatchedIdentityMutationPlan($schema, $table, ['id' => Domain::integer(0, '4294967295')], ['v', 'u']);
     $owner = Owner::strictIdentity($pdo);
 
     $attempt = $owner->newAttempt();
@@ -111,10 +122,25 @@ try {
     $missing = $owner->newAttempt();
     boundAssert(!$missing->runByIdentity($pdo, $plan, 999, ['v' => 9]) && $missing->settlement()?->disposition === Disposition::IdleConfirmed, 'A missing identity returns false after a confirmed idle handback');
 
+    // The integer lookup: an absent in-range id and a value outside the declared range (maximum + 1, negative) are the
+    // same locked read and, once it is actually empty and settled, an ordinary absence.
+    foreach ([999, '4294967296', -1] as $absent) {
+        $lookupAttempt = $owner->newAttempt();
+        boundAssert(!$lookupAttempt->runByIntegerLookup($pdo, $plan, $absent, ['v' => 9]) && $lookupAttempt->settlement()?->disposition === Disposition::IdleConfirmed, 'An absent or outside-range lookup returns false after a confirmed idle handback');
+    }
+    $malformed = $owner->newAttempt();
+    try {
+        $malformed->runByIntegerLookup($pdo, $plan, '01', ['v' => 9]);
+        boundAssert(false, 'A non-canonical lookup value must be refused');
+    } catch (InvalidTransactionConfigurationException) {
+        boundAssert($malformed->settlement()?->disposition === Disposition::NoAccess && !$owner->isStopped(), 'A malformed lookup is a known refusal');
+    }
+
     // A repeated call and an explicit serialization are package lifecycle refusals; the first receipt stays.
     $receipt = $attempt->settlement();
     foreach ([
         static fn() => $attempt->runByIdentity($pdo, $plan, 1, ['v' => 9]),
+        static fn() => $attempt->runByIntegerLookup($pdo, $plan, 1, ['v' => 9]),
         static fn() => serialize($attempt),
         static fn() => serialize($owner),
     ] as $refused) {
@@ -204,7 +230,7 @@ try {
 } finally {
     // Release every alias, including the loop variables. A failed run keeps its first error and sends no DDL: the
     // session end is not confirmed and the fixture belongs to the disposable consumer database.
-    unset($owner, $attempt, $missing, $joined, $refusedAttempt, $connection, $foreign, $duplicate, $original, $evidence, $range, $rangeFailure, $rangeEvidence, $pdo);
+    unset($owner, $attempt, $missing, $lookupAttempt, $malformed, $joined, $refusedAttempt, $connection, $foreign, $duplicate, $original, $evidence, $range, $rangeFailure, $rangeEvidence, $pdo);
     if ($completed) {
         $observer->exec("DROP TABLE IF EXISTS $table");
     } else {
