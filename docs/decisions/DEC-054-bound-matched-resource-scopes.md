@@ -8,7 +8,7 @@
 - **Scope / Concern:** S1-U4 only, as implemented. Public inventory: three additive methods of the final `Transaction\Repository\PdoMatchedMutationOwner`: `scope(callable $work): mixed`, `hostWork(callable $work): mixed` and `stopAfterCompositeFailure(Throwable $first, ?callable $cleanup = null): void`. Internal, not public API: `MatchedMutationResourceFrame`, `MatchedMutationResourceProof` and the frame, scope-lease, operation binding, hostWork, CleanupOnly and boundary-proof phases of `TransactionConnectionClaim`. Named-lock SQL exists only in the Host's trusted callbacks of tests, the harness and the example; the library sends none.
 - **Supersedes:** —
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation-unreleased). [DEC-051](./DEC-051-bound-matched-identity-attempt.md), [DEC-052](./DEC-052-matched-mutation-failure-evidence.md) and [DEC-053](./DEC-053-bound-matched-root-child-transaction.md) remain `ACTIVE` and unchanged in contract.
+- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation). [DEC-051](./DEC-051-bound-matched-identity-attempt.md), [DEC-052](./DEC-052-matched-mutation-failure-evidence.md) and [DEC-053](./DEC-053-bound-matched-root-child-transaction.md) remain `ACTIVE` and unchanged in contract.
 
 ## Context
 

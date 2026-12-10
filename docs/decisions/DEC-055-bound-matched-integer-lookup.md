@@ -8,7 +8,7 @@
 - **Scope / Concern:** STOP-2 only, as implemented. Public inventory: one additive method of the final `Transaction\Repository\PdoBoundMatchedMutationAttempt`, `runByIntegerLookup(PDO $pdo, SafeMatchedIdentityMutationPlan $plan, mixed $identity, array $assignments, ?MatchedMutationOwnershipEnum $ownership = null): bool`, with the same parameters, `#[SensitiveParameter]` carriers and result type as `runByIdentity()`. Internal only: `SafeMatchedIdentityMutationPlan::normalizeIntegerLookup()` (`@internal`) and the `MatchedMutationTarget::outsideDeclaredRange()` marker.
 - **Supersedes:** —
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation-unreleased) · [DEC-051](./DEC-051-bound-matched-identity-attempt.md) · [DEC-045](./DEC-045-matched-mutation-by-complete-identity.md)
+- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation) · [DEC-051](./DEC-051-bound-matched-identity-attempt.md) · [DEC-045](./DEC-045-matched-mutation-by-complete-identity.md)
 
 ## Context
 

@@ -8,7 +8,7 @@
 - **Scope / Concern:** S1-U2 only. Public inventory: `PdoMatchedMutationOwner::failureOf()`, `Transaction\DTO\MatchedMutationFailureEvidenceDTO`, `Transaction\Enum\MatchedMutationFailureSourceEnum` and `Transaction\Enum\MatchedMutationFailureSiteEnum`. Internal, not public API: the per-operation `Transaction\Repository\MatchedMutationFailureRecorder` and its use in the matched engine and driver. The unbound `PdoSafeMatchedMutationAttempt` is unchanged in its existing contract (the shared diagnostic-capture correction of its driver only restores the original-Throwable precedence already promised by DEC-037 and DEC-051, Public Contract Evolution §4.3, and adds no precise evidence on that path): it keeps its existing coarse receipt evidence and gains no precise recorder or `failureOf`. It specifies nothing of S1-U3 or S1-U4.
 - **Supersedes:** —
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation-unreleased). [DEC-051](./DEC-051-bound-matched-identity-attempt.md) remains `ACTIVE` and owns the attempt, owner, registry and gate.
+- **Canonical Contract / Current Owner:** [Package Reference, optional bound matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#optional-bound-matched-identity-mutation). [DEC-051](./DEC-051-bound-matched-identity-attempt.md) remains `ACTIVE` and owns the attempt, owner, registry and gate.
 
 ## Context
 

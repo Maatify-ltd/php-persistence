@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.2.0]
+
 ### Added
 
 - `Transaction\Repository\PdoOneShotTransactionAttempt`, the compliant replacement of `PdoTransactionAttempt`, with the same constructor, `run()`, `runWithDecision()` and `settlement()` signatures, callback and decision semantics, admission, owned and Host savepoint paths, and receipt. A repeated or reentrant call, serialization and restoration throw the new `Transaction\Exception\TransactionLifecycleException` (a `SystemMaatifyException` with the package marker) before any I/O and never replace the receipt; restoration is refused without reading any serialized field. Both classes are thin facades over one internal engine, `TransactionAttemptExecution`.
@@ -31,7 +33,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
-- The shared driver's best-effort `PDOException::errorInfo` capture no longer lets a secondary failure replace the first Throwable (F141-09, DEC-052). This restores the original-Throwable precedence already promised by DEC-037 and DEC-051 and applies to every caller of the shared matched-mutation driver, including the published, legacy and unbound `PdoSafeMatchedMutationAttempt`; it adds no precise failure evidence there and does not reopen #141.
+- This `1.2.0` target fixes the shared matched-mutation driver's best-effort `PDOException::errorInfo` capture so a secondary failure no longer replaces the first Throwable (F141-09, DEC-052). This restores the original-Throwable precedence already promised by DEC-037 and DEC-051 for every caller of the shared driver, including the retained legacy, unbound `PdoSafeMatchedMutationAttempt` contract; it adds no precise failure evidence there.
 
 ## [1.1.0] - 2026-12-02
 
