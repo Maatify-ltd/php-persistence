@@ -103,6 +103,20 @@ final class PageReadAttemptExecution
     }
 
     /**
+     * Admission, policy and ownership selection of one page read.
+     * - An ineligible connection is a known refusal before any driver call
+     *   beyond attribute reads: nothing is observed and no Host action is owed.
+     * - A failure while reading the session settings is uncertain: a
+     *   cursor that was opened is released and the Host is asked to stop and
+     *   reconcile the connection.
+     * - The driver state must be stable across the preflight; a change is a
+     *   disagreement that leaves the scope to the Host and is never an idle
+     *   admission.
+     * - An active transaction, or autocommit off, is a Host-managed scope. It
+     *   is read only when the policy allows a Host transaction; the strict
+     *   policy refuses it with no Host action. Otherwise the read is Owned.
+     * The receipt reports what was observed and creates no new authority.
+     *
      * @template TItem of array<array-key, mixed>|object
      * @param callable(array<string, mixed>): TItem $mapper
      * @return PageResultDTO<TItem>

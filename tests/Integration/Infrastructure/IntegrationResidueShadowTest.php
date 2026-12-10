@@ -40,6 +40,21 @@ final class IntegrationResidueShadowTest extends IntegrationTestCase
         }
     }
 
+    /**
+     * Drives the diagnostic residue shadow against real server controls with a
+     * committed or rolled-back writer, and proves that the shadow never relaxes
+     * the strict residue gate: every classification is checked with
+     * assertOriginalGate(), so the original gate verdict is unchanged.
+     *
+     * The shadow is diagnostic only. The fixture temporarily enables
+     * performance_schema transaction instrumentation (MySQL only) and uses
+     * separate actors: an observer with admin rights, a writer that owns an open
+     * transaction, a read-only reader and a contender that makes a real lock
+     * wait. The instrumentation settings are always restored and every
+     * fixture session is rolled back, also when an assertion fails, before the
+     * fixture table is dropped. The engine profile that cannot be qualified
+     * returns early after the unqualified shadow and gate checks.
+     */
     private function exerciseServerControls(bool $commit): void
     {
         $observer = $this->session('root', self::setting('ADMIN_PASSWORD'));

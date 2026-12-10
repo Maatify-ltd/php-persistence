@@ -34,6 +34,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - This `1.2.0` target fixes the shared matched-mutation driver's best-effort `PDOException::errorInfo` capture so a secondary failure no longer replaces the first Throwable (F141-09, DEC-052). This restores the original-Throwable precedence already promised by DEC-037 and DEC-051 for every caller of the shared driver, including the retained legacy, unbound `PdoSafeMatchedMutationAttempt` contract; it adds no precise failure evidence there.
+- This `1.2.0` target fixes two further places where reading `PDOException::errorInfo` could replace the first Throwable (SD-R01 and SD-R02 of #132). The shared page-read engine, behind both `PdoOneShotPageReadAttempt` and the deprecated `PdoPageReadAttempt`, now reads a failure's diagnostics once, best effort, so an extensible Host exception whose accessor throws keeps its identity, the usual cleanup still runs and the receipt falls back to the boundary facts or none, with no invented code. The owned transaction runner behind `PdoTransactionRunner` and `PdoSavepointTransactionRunner` no longer takes unreadable diagnostics for a deadlock: with retry enabled it does not replay, rolls back as before and rethrows the exact original Throwable. No public API, admission, policy, retry budget or receipt shape changes.
 
 ## [1.1.0] - 2026-12-02
 

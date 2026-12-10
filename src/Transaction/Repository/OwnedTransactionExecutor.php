@@ -168,13 +168,24 @@ final readonly class OwnedTransactionExecutor
         }
     }
 
+    /**
+     * Classifies the callback Throwable by its driver diagnostics. Reading them
+     * is best effort: an extensible Host class may throw from its accessor, and
+     * unreadable diagnostics never establish a deadlock or a replay. The caller
+     * then takes the usual best-effort rollback and rethrows the original
+     * Throwable, which this secondary failure never replaces.
+     */
     private function isDeadlock(Throwable $throwable): bool
     {
         if (!$throwable instanceof PDOException) {
             return false;
         }
 
-        $errorInfo = $throwable->errorInfo;
+        try {
+            $errorInfo = $throwable->errorInfo;
+        } catch (Throwable) {
+            return false;
+        }
 
         return is_array($errorInfo)
             && ($errorInfo[0] ?? null) === self::DEADLOCK_SQLSTATE

@@ -29,6 +29,7 @@ use Maatify\PhpPersistence\Pagination\ValueObject\SortWhitelist;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadFactsStatement;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadFalseCloseStatement;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadThrowingCloseStatement;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\HostRaisedPdoException;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -306,6 +307,35 @@ final class PdoPageReadAttemptTest extends TestCase
         $ended->finish(PageReadConsistencyEnum::NotEstablished, PageReadConnectionObservationEnum::Unconfirmed, PageReadHostActionEnum::StopAndReconcileConnection);
         $endedReceipt = $ended->settle();
         self::assertSame([PageReadTransactionOutcomeEnum::Committed, PageReadCleanupStatusEnum::NotNeeded], [$endedReceipt->transactionOutcome, $endedReceipt->cleanupStatus], 'No rollback is owed after an acknowledged end.');
+    }
+
+    /**
+     * SD-R01: reading a failure's diagnostics is best effort. When the accessor throws,
+     * the recorded facts fall back to the boundary facts (or stay empty) and no code is invented.
+     */
+    public function testUnreadableDiagnosticsFallBackToBoundaryFactsAndNeverThrow(): void
+    {
+        $evidence = new PageReadEvidence();
+        $evidence->scope(PageReadScopeEnum::Owned);
+        $evidence->startSent();
+        $evidence->enter(PageReadFailureStageEnum::Read);
+        $evidence->failed(new HostRaisedPdoException('first'), ['HY000', 2013]);
+        $evidence->cleanupFailed(PageReadFailureStageEnum::Rollback, new HostRaisedPdoException('cleanup'), ['08S01', 2006]);
+        $receipt = $evidence->settle();
+
+        self::assertSame([PageReadFailureStageEnum::Read, 'HY000', 2013], [$receipt->failureStage, $receipt->failureSqlState, $receipt->failureDriverCode]);
+        self::assertSame([PageReadFailureStageEnum::Rollback, '08S01', 2006], [$receipt->cleanupFailureStage, $receipt->cleanupSqlState, $receipt->cleanupDriverCode]);
+
+        $empty = new PageReadEvidence();
+        $empty->scope(PageReadScopeEnum::Owned);
+        $empty->enter(PageReadFailureStageEnum::Read);
+        $empty->failed(new HostRaisedPdoException('first'));
+        $empty->cleanupFailed(PageReadFailureStageEnum::Rollback, new HostRaisedPdoException('cleanup'));
+        $emptyReceipt = $empty->settle();
+
+        self::assertSame(PageReadFailureStageEnum::Read, $emptyReceipt->failureStage);
+        self::assertSame([null, null, null, null], [$emptyReceipt->failureSqlState, $emptyReceipt->failureDriverCode, $emptyReceipt->cleanupSqlState, $emptyReceipt->cleanupDriverCode], 'No driver facts are invented.');
+        self::assertSame(PageReadFailureStageEnum::Rollback, $emptyReceipt->cleanupFailureStage);
     }
 
     private function closeFailingStatement(): PaginationStatement

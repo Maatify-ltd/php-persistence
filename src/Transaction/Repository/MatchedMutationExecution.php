@@ -172,6 +172,16 @@ final class MatchedMutationExecution
         return $this->receipt;
     }
 
+    /**
+     * Admission: proves the session and its settings before any transaction
+     * control or recovery SQL, and records them as the fingerprint every later
+     * confirmation must match. Inside an enclosing resource scope, a session
+     * that is not that scope's verified session, or an activity that
+     * contradicts the scope, retires the operation and stops the frame; it is
+     * never an ordinary refusal. Settings or state ineligible for the selected
+     * ownership are a NoAccess refusal that granted no authority. Nothing here
+     * authorizes reuse of the connection by itself.
+     */
     private function admit(): void
     {
         [$session, $active] = $this->strict ? $this->inspectStable() : $this->inspectPublished();
@@ -252,6 +262,11 @@ final class MatchedMutationExecution
         return [$session, $active];
     }
 
+    /**
+     * Opens the one window: START for an owned transaction (returns null), or a
+     * savepoint inside the Host transaction (returns its scope). Ownership of
+     * the enclosing transaction is not changed.
+     */
     private function openWindow(): ?SavepointScope
     {
         if ($this->host) {
@@ -268,6 +283,13 @@ final class MatchedMutationExecution
         return null;
     }
 
+    /**
+     * Re-inspects the same session and requires the admitted settings and the
+     * expected activity. A different session or settings, or an unexpected
+     * activity, is a detected failure and the connection stays unconfirmed. A
+     * Host transaction that is no longer active is recorded as lost. The stage
+     * is recorded first, so a later first-failure record names this check.
+     */
     private function confirm(bool $active, Stage $stage): void
     {
         $this->stage = $stage;
@@ -284,6 +306,13 @@ final class MatchedMutationExecution
         }
     }
 
+    /**
+     * Ends the owned transaction with an explicit COMMIT or ROLLBACK. The
+     * outcome is recorded only after the control statement was acknowledged,
+     * so a failed end claims nothing. An effect not yet known becomes the
+     * acknowledged end. The idle disposition is granted only after the same
+     * session was confirmed idle again.
+     */
     private function finishOwned(bool $commit): void
     {
         $this->stage = $commit ? Stage::Commit : Stage::Rollback;
@@ -299,6 +328,12 @@ final class MatchedMutationExecution
         $this->disposition = Disposition::IdleConfirmed;
     }
 
+    /**
+     * Matched row inside a Host transaction: releases the window's savepoint,
+     * confirms the same Host transaction is still active, and records the
+     * effect as pending in the Host's transaction, never as committed. A failed
+     * release attempts the bounded local undo and rethrows the first failure.
+     */
     private function releaseMatched(SavepointScope $scope): void
     {
         $this->stage = Stage::Release;
@@ -315,6 +350,12 @@ final class MatchedMutationExecution
         $this->confirmHostDisposition();
     }
 
+    /**
+     * No match inside a Host transaction, or a bounded recovery: rolls back to
+     * the window's savepoint and releases it, confirming the same active Host
+     * transaction after each step. The effect is recorded as locally undone
+     * only if it was not already known. The Host transaction stays the Host's.
+     */
     private function undoLocal(SavepointScope $scope): void
     {
         $this->stage = Stage::RollbackTo;

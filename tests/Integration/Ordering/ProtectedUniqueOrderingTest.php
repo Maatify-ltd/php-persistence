@@ -52,6 +52,13 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
         $this->manager = new ProtectedScopedOrderingManager();
     }
 
+    /**
+     * Runs every cleanup action even when an earlier one fails: lifecycle
+     * finish first, then the optional fixture schema and account, the fixture
+     * tables and finally the parent teardown. The first cleanup failure is
+     * rethrown after all actions ran; PHPUnit keeps a failure from the test
+     * body over it, so a cleanup problem never hides the primary failure.
+     */
     protected function tearDown(): void
     {
         $actions = [$this->lifecycle->finish(...)];
@@ -859,6 +866,15 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
         ]);
     }
 
+    /**
+     * Waits, within bounded time, until the contender partner is blocked in its
+     * locking read of the anchor. The partner reports its connection id, is
+     * started, and the observer then polls the process list for that
+     * connection running a statement on this anchor that ends in FOR UPDATE.
+     * It observes the real server state, not a fixed delay, and fails the test
+     * if the read is not reached in time. It proves the contender reached the
+     * read; it does not prove that the lock wait outcome is fixed.
+     */
     private function waitForAnchorRead(PartnerProcess $writer): void
     {
         $ready = $writer->readLine(12.0);

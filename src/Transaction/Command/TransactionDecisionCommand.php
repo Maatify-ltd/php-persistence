@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Transaction\Command;
 
 /**
- * An explicit decision for PdoTransactionAttempt::runWithDecision(), with an
- * independent application payload. Payloads, including false, null and
- * objects, pass through unchanged when the attempt confirms the effect.
- * Only runWithDecision() interprets this command; run() returns it as an
- * ordinary result.
+ * An explicit decision for the attempt method runWithDecision(), with an
+ * independent application payload. The preferred entry point is
+ * PdoOneShotTransactionAttempt::runWithDecision(); the deprecated
+ * PdoTransactionAttempt::runWithDecision() is retained with the same decision
+ * semantics. Payloads, including false, null and objects, pass through
+ * unchanged when the attempt confirms the effect. Only runWithDecision()
+ * interprets this command; run() returns it as an ordinary result.
  *
  * @template-covariant TPayload
  */

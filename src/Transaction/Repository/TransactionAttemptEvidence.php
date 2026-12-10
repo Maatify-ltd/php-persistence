@@ -17,10 +17,13 @@ use Throwable;
 
 /**
  * @internal Collects the evidence of one transaction attempt and builds its
- * terminal receipt once. Acknowledged ends and undos are monotonic: later
+ * terminal receipt from it. Acknowledged ends and undos are monotonic: later
  * checks never erase them. An attempt that stops without a recorded terminal
  * state, for example when a suspended Fiber is destroyed, gets a conservative
- * receipt.
+ * receipt. settle() builds a snapshot of the current evidence and may be
+ * repeated: a bound root takes an internal terminal snapshot before it hands
+ * its authority back and rebuilds the final receipt after the handoff, so a
+ * lost handoff is reflected. The public receipt is published once.
  */
 final class TransactionAttemptEvidence
 {
@@ -49,6 +52,11 @@ final class TransactionAttemptEvidence
         $this->stage = $stage;
     }
 
+    /**
+     * Records who owns the transaction scope of this attempt. A Host savepoint
+     * runs inside a Host transaction that this attempt does not own, so that
+     * transaction stays Unknown until the attempt observes it again.
+     */
     public function own(Ownership $ownership): void
     {
         $this->ownership = $ownership;
@@ -198,6 +206,16 @@ final class TransactionAttemptEvidence
         $this->terminal = true;
     }
 
+    /**
+     * Builds the receipt snapshot from the evidence recorded so far; repeating
+     * it is safe. BEGIN sent without an acknowledged end makes the transaction
+     * Unknown and the cleanup Unconfirmed. A failed or unresolved cleanup is
+     * Unconfirmed, never Confirmed. Without a recorded terminal state nothing
+     * is claimed about the effect or the connection and the Host is asked to
+     * stop and reconcile it. A lost handoff withdraws only the claim of a
+     * cleared connection; acknowledged ends and undos stay. The receipt is
+     * evidence and grants no new authority over the connection.
+     */
     public function settle(): TransactionAttemptSettlementDTO
     {
         if ($this->transactionMayExist) {

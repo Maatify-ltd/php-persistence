@@ -76,6 +76,16 @@ final class TransactionAttemptConnection
         return $this->pdo->inTransaction();
     }
 
+    /**
+     * Sends one control or probe statement. Evidence from earlier calls is
+     * reset first. A bound holder whose authority is no longer current refuses
+     * before any driver call. The registered dispatch marker then runs once,
+     * immediately before the statement reaches the driver, so a refusal never
+     * marks a statement that was not sent. A return of false is a reported
+     * failure whose driver facts are captured; a thrown failure propagates
+     * unchanged, with its facts captured by the bound holder from the emitting
+     * handle where applicable.
+     */
     public function exec(string $sql): int|false
     {
         $this->facts = [null, null];

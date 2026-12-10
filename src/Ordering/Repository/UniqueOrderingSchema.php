@@ -131,8 +131,18 @@ REGEX;
     }
 
     /**
-     * @param list<string>|null $orderKey
-     * @return array<string, string>
+     * Checks the table's visible INFORMATION_SCHEMA metadata against the B1
+     * ordering profile (an InnoDB base table, ordinary full-column BTREE
+     * indexes, a single-column primary key, exactly the expected UNIQUE key,
+     * no generated columns, CHECK constraints or triggers) and returns the
+     * column types of the NOT NULL columns. Metadata that cannot be read as
+     * expected is unverified; metadata that is readable and outside the profile
+     * is ineligible. Passing this check is a statement about visible metadata
+     * only: it is not proof of full deployment eligibility, because
+     * dependencies the connection cannot see remain unchecked.
+     *
+     * @param list<string>|null $orderKey The one expected non-primary UNIQUE key, or null for none.
+     * @return array<string, string> Column name to column type, NOT NULL columns only.
      */
     private function tableTypes(ScopedOrderingConfig $table, ?array $orderKey = null): array
     {

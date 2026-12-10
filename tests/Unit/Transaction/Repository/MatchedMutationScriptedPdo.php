@@ -165,6 +165,14 @@ final class MatchedMutationScriptedPdo extends PDO
         return $this->active;
     }
 
+    /**
+     * Accepts only the library's transaction-control statements and records
+     * them in the control ledger; any other statement is an unexpected control
+     * and throws. A scripted fault for that control makes it report failure by
+     * returning false, as a driver that reports without throwing; otherwise
+     * the simulated activity changes only for BEGIN, COMMIT and ROLLBACK
+     * (savepoint statements leave it unchanged). It models no server.
+     */
     public function exec(string $statement): int|false
     {
         $this->controlSql[] = $statement;
@@ -214,6 +222,14 @@ final class MatchedMutationScriptedPdo extends PDO
         throw new LogicException("Unexpected control $attempt.");
     }
 
+    /**
+     * Answers only the known session probes and the Host's own trusted resource
+     * and read statements; any other query is an unexpected probe and throws.
+     * A scripted fault for that probe returns false. Otherwise it returns a
+     * scripted statement whose rows come from a per-probe override, the
+     * configured rows or the simulated session defaults. It never reaches a
+     * server.
+     */
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
         $name = match (true) {

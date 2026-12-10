@@ -4,7 +4,14 @@ declare(strict_types=1);
 
 namespace Maatify\PhpPersistence\Transaction\Enum;
 
-/** Whether this attempt permits continued use of the connection. */
+/**
+ * Whether this attempt permits continued use of the connection.
+ *
+ * The disposition is per-attempt evidence in the receipt. It cannot
+ * independently authorize reuse of the connection, and it never clears an
+ * enclosing resource scope or an owner stop: a Host that holds such a scope
+ * stays bound by it whatever a later attempt reports.
+ */
 enum MatchedMutationDispositionEnum: string
 {
     /** No new authority to use the connection was granted. */

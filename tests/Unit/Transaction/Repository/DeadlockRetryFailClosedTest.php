@@ -175,6 +175,33 @@ final class DeadlockRetryFailClosedTest extends TestCase
         self::assertSame(['DO 0'], $pdo->executedStatements);
     }
 
+    /**
+     * SD-R02: an unreadable diagnostic never establishes a deadlock. The callback's
+     * own Throwable is rolled back and rethrown by identity, without a probe or a replay.
+     *
+     * @param callable(PDO): TransactionRunnerInterface $runnerFactory
+     */
+    #[DataProvider('retryingRunners')]
+    public function testUnreadableDiagnosticsNeverEstablishADeadlockOrReplayAndKeepThePrimaryThrowable(callable $runnerFactory): void
+    {
+        $pdo = new RetryTransactionPdo();
+        $primary = new HostRaisedPdoException('host raised');
+        $calls = 0;
+
+        $thrown = $this->runCatching($runnerFactory($pdo), static function () use (&$calls, $primary): never {
+            $calls++;
+
+            throw $primary;
+        });
+
+        self::assertSame($primary, $thrown, 'The secondary diagnostic failure never replaces the primary Throwable.');
+        self::assertSame(1, $calls, 'Unreadable diagnostics are never a replay.');
+        self::assertSame(1, $pdo->beginTransactionCalls);
+        self::assertSame([], $pdo->executedStatements, 'No attribution probe: nothing established a deadlock.');
+        self::assertSame(1, $pdo->rollBackCalls, 'The usual best-effort rollback still runs.');
+        self::assertFalse($pdo->inTransaction());
+    }
+
     /** @param callable(): mixed $callback */
     private function runCatching(TransactionRunnerInterface $runner, callable $callback): Throwable
     {

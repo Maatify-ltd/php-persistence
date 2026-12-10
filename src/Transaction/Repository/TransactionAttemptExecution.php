@@ -162,6 +162,18 @@ final class TransactionAttemptExecution
         }
     }
 
+    /**
+     * Admission of a bound root. The seam's admit step is the only qualifier:
+     * - it throws: the admission is uncertain, so the connection state is
+     *   unknown and the Host is asked to stop and reconcile it; the failure's
+     *   driver facts come only from the admission record of that same failure;
+     * - it returns null: a known refusal before any transaction control, with
+     *   nothing observed and no Host action;
+     * - it returns a session: the root runs on the verified Owned lifecycle.
+     * A refusal is never a normal result and never claims a cleared connection.
+     *
+     * @param bool $refused Set to true for a known refusal, which needs no handoff proof of a cleared connection.
+     */
     private function executeRoot(TransactionAttemptConnection $connection, callable $callback, MatchedMutationRootSeam $seam, TransactionAttemptEvidence $evidence, bool &$refused): mixed
     {
         $evidence->enter(Stage::Admission);
@@ -185,6 +197,18 @@ final class TransactionAttemptExecution
         return $this->runOwned($connection, $callback, false, $evidence, $session, $seam);
     }
 
+    /**
+     * Admission and ownership selection of a non-bound attempt. Known
+     * refusals precede any session read or transaction control: an
+     * ineligible connection is refused with nothing observed. Admission that
+     * becomes uncertain after the preflight started stops the connection.
+     * The preflight must be stable: a driver state that changed between its
+     * two reads is a disagreement, never an admission, and leaves the scope to
+     * the Host. Then the observed state selects the ownership: an active
+     * transaction runs as a Host savepoint, an idle connection with server
+     * autocommit runs as Owned, and an idle connection without autocommit is
+     * refused. The receipt reports what was observed and grants no authority.
+     */
     private function execute(TransactionAttemptConnection $connection, callable $callback, bool $decision, TransactionAttemptEvidence $evidence): mixed
     {
         $evidence->enter(Stage::Admission);

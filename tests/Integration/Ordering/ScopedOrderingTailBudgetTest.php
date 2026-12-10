@@ -165,6 +165,22 @@ final class ScopedOrderingTailBudgetTest extends OrderingIntegrationTestCase
         }
     }
 
+    /**
+     * Runs one getNextPositionForUpdate() inside a caller transaction that
+     * already wrote a marker row, with the scoped tail reads observed, and checks
+     * the outcome against a scheduled tail growth.
+     *
+     * The fixture appends one scoped row after each of the first $appends
+     * observed tail reads, so the next read sees a moved tail. With $closeFails
+     * the observed cursor release of read number $readCount reports failure.
+     * $expected is the position the manager must return, or null when it must
+     * fail with an OrderingExecutionException: the tail-read budget
+     * ($budget, default 64) was exhausted, or the failed release was surfaced.
+     * The schedule follows the observed read numbers, not timing. The checks
+     * cover the exact reads and tails, that the caller transaction stays active
+     * with its marker uncommitted until the test commits it, and, on failure,
+     * that the tail row lock is still held.
+     */
     private function assertScheduledTail(
         bool $emulated,
         int $appends,

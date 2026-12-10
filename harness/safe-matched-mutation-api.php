@@ -341,6 +341,19 @@ function verifyMatchedDiagnostics(PDO $observer, SafeMatchedMutationPlan $plan, 
     );
 }
 
+/**
+ * Proves that a failed named-lock release is a separate, later fact from the
+ * attempt's receipt, and that it never rewrites the first failure.
+ *
+ * The attempt runs and settles first, and its receipt must already state what
+ * happened to the work. The outer owner's release is then pointed at an unused
+ * lock name, so the server returns no acknowledgment while the observer
+ * verifies that the real lock is still held by the session. The proof requires
+ * that no outer commit, rollback or later use is allowed, that a work error
+ * stays the primary failure when there is one, and that a standalone release
+ * failure is observable. The observer also proves the committed or pending
+ * distinction, and that the outer owner disposes of the PDO and its aliases.
+ */
 function verifyMatchedReleaseFailure(
     PDO $observer,
     SafeMatchedMutationPlan $plan,
