@@ -21,6 +21,7 @@ use Maatify\PhpPersistence\Pagination\Exception\InvalidPaginationQueryException;
 use Maatify\PhpPersistence\Pagination\Exception\PaginationExecutionException;
 use PDO;
 use PDOStatement;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -221,7 +222,7 @@ final class PageReadAttemptExecution
         $evidence->scope(Scope::HostManaged);
         $evidence->enter(Stage::Read);
         try {
-            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $mapper, $resources);
+            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $this->boundary($mapper, $evidence), $resources);
         } catch (Throwable $failure) {
             $this->failedAt($connection, $resources, $evidence, $failure);
             if (! $this->releaseAfterFailure($connection, $resources, $evidence)) {
@@ -294,7 +295,7 @@ final class PageReadAttemptExecution
 
         $evidence->enter(Stage::Read);
         try {
-            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $mapper, $resources);
+            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $this->boundary($mapper, $evidence), $resources);
         } catch (Throwable $failure) {
             $this->failedAt($connection, $resources, $evidence, $failure);
             $this->rollBackAfterReadFailure($connection, $resources, $evidence, $session);
@@ -379,6 +380,37 @@ final class PageReadAttemptExecution
 
         $evidence->cleanupConfirmed();
         $evidence->finish(Consistency::NotEstablished, Observation::IdleObserved, HostAction::None);
+    }
+
+    /**
+     * Wraps the Host mapper at its actual invocation boundary. A Throwable the
+     * mapper itself throws is an external failure: the first failure is latched
+     * as a Read failure with no driver facts, and the exact same object is
+     * rethrown. Its diagnostics are never read to decide where it came from, so
+     * a PDOException with readable errorInfo, or one raised by another resource
+     * the mapper uses, cannot supply the receipt's SQLSTATE or driver code.
+     * Failures of the library's own driver calls do not pass through here and
+     * keep their existing diagnostic precedence. The mapper receives the same
+     * row and is called the same number of times; this adds no driver call.
+     *
+     * @template TItem of array<array-key, mixed>|object
+     * @param callable(array<string, mixed>): TItem $mapper
+     * @return Closure(array<string, mixed>): TItem
+     */
+    private function boundary(callable $mapper, PageReadEvidence $evidence): Closure
+    {
+        $guarded = static function (#[SensitiveParameter] array $row) use ($mapper, $evidence): array|object {
+            /** @var array<string, mixed> $row The paginator passes only associative data rows. */
+            try {
+                return $mapper($row);
+            } catch (Throwable $failure) {
+                $evidence->mapperFailed();
+
+                throw $failure;
+            }
+        };
+
+        return $guarded;
     }
 
     /**

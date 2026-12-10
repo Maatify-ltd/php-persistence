@@ -90,6 +90,21 @@ final class PageReadEvidence
     }
 
     /**
+     * Latches the first failure as thrown by the Host mapper: a Read failure
+     * with no driver facts. The mapper's Throwable is external, so its
+     * diagnostics are not read and no code is taken from it, even when it is a
+     * PDOException with valid errorInfo. A failure already recorded is never
+     * replaced, and a later failed() call for the same Throwable is a no-op.
+     */
+    public function mapperFailed(): void
+    {
+        if ($this->failureStage !== null) {
+            return;
+        }
+        $this->failureStage = Stage::Read;
+    }
+
+    /**
      * Records the first cleanup command that failed, with its own driver
      * facts. A later cleanup failure never replaces it.
      *

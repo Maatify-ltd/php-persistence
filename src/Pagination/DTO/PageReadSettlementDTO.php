@@ -18,7 +18,9 @@ use Maatify\PhpPersistence\Pagination\Enum\PageReadTransactionOutcomeEnum;
  *
  * Observations describe what this attempt saw. They never authorize reuse of
  * a pooled connection. Driver facts are the SQLSTATE and numeric driver code
- * only, captured at the failed call before any further SQL.
+ * only, captured at the failed call before any further SQL, best effort. A
+ * failure thrown by the Host mapper has none, even when it is a PDOException
+ * with readable diagnostics.
  */
 final readonly class PageReadSettlementDTO implements JsonSerializable
 {

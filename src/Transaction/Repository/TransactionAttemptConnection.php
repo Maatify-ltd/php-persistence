@@ -84,9 +84,10 @@ final class TransactionAttemptConnection
      * runs once, immediately before the statement reaches the driver, so a
      * refusal never marks a statement that was not sent.
      *
-     * A thrown failure propagates unchanged. Only a bound holder or a current
-     * authority attempts to keep verified same-handle driver facts for it, best
-     * effort, and those facts may be null. A return of false is a reported
+     * A thrown failure propagates unchanged. Only a bound holder attempts to keep
+     * verified same-handle driver facts for it, best effort and only while its
+     * authority is proven current before and after the read, and those facts may
+     * be null. A return of false is a reported
      * failure, and the two paths differ: the bound path reads the facts best
      * effort, while the unbound path keeps its existing diagnostic read of the
      * handle's errorInfo(), which is not guarded and may itself throw. So not
