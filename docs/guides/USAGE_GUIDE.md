@@ -43,7 +43,7 @@ The example links in this map are to the **current source checkout**. They are n
 The immutable tag [`v1.1.0`](https://github.com/Maatify-ltd/php-persistence/tree/v1.1.0/examples) and the installed `1.1.0` package contain the examples as they were released. Compared with that tag, the current source checkout:
 
 - adds `examples/ordering_protected_usage.php` (traditional protected Ordering with a registered parent lock). It does not exist in `1.1.0`;
-- extends `ordering_basic_usage.php` (preview and existence reads), `ordering_unique_usage.php` (a Scoped playlist flow beside the Global list) and `verified_transaction_usage.php` (explicit Apply and Host-local Discard) without changing the runtime API they use, which is unchanged from `1.1.0`;
+- extends `ordering_basic_usage.php` (preview and existence reads), `ordering_unique_usage.php` (a Scoped playlist flow beside the Global list) and `verified_transaction_usage.php` without changing the runtime API they use, which is unchanged from `1.1.0`;
 - changes `transaction_attempt_usage.php`, `pagination_page_read_usage.php`, `safe_matched_identity_usage.php` (binary and unsigned identities) and `safe_matched_mutation_usage.php` to use the one-shot facades and `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`, runtime APIs added in `1.2.0` and not in `1.1.0`;
 - changes how the updated standalone examples clean up their fixtures and dispose of a checkout, so that a secondary failure never replaces the first one, and the shared `_bootstrap.php` with it. The Host Snapshot B example file is unchanged and is verified separately, loaded by a Consumer Verification harness scenario.
 

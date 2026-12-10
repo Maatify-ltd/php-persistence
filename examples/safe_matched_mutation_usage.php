@@ -5,9 +5,9 @@ declare(strict_types=1);
 /**
  * Safe matched mutation (integer key). This copy creates its attempts with
  * PdoSafeMatchedMutationAttempt::withLifecycleFailures(), added in 1.2.0 and absent from 1.1.0: run it from a
- * source checkout, a candidate build, or the installed 1.2.0 package once it is published. A Stable consumer uses
- * the published `new PdoSafeMatchedMutationAttempt()` (same behavior, LogicException lifecycle refusal) and the
- * example of its tag.
+ * source checkout, a candidate build, or the installed 1.2.0 package once it is published. A Stable 1.1.0 consumer
+ * uses the published `new PdoSafeMatchedMutationAttempt()` (same behavior, LogicException lifecycle refusal) and
+ * the example of its tag.
  */
 
 use Maatify\PhpPersistence\Transaction\Criteria\SafeMatchedMutationPlan;
