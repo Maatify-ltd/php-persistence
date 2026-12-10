@@ -44,7 +44,9 @@ use Throwable;
  * frame's expected state: another session, a contradicting transaction state or a failed eligibility predicate under
  * that already qualified frame is a loss of the frame's resource (DiscardRequired, retired), never a NoAccess
  * refusal. It adds no legacy integer-key `run()` entry point; {@see self::runByIntegerLookup()} is the same window
- * for a one-column integer plan that also settles a value outside the declared range as an absence.
+ * for a one-column integer plan that also sends the locked read for a canonical value outside the declared range and
+ * returns false for it only after that read is actually empty and every existing proof, the settlement and the
+ * authentic handoff succeed; a row returned there, or any failure on the way, is never an absence.
  *
  * Its first call is consumed before any library validation, binding or authority check. It then checks,
  * in memory and without any driver call, that the PDO is exactly the owner's PDO, in every context. Standalone,

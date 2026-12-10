@@ -46,8 +46,12 @@ use Throwable;
  * The bound integer lookup (#132 STOP-2, DEC-055): normalization, the outside-range target, its locked read on the
  * deterministic driver, and the shared one-shot invocation of the bound attempt.
  *
- * The bound attempt's connections here are constructor-less native PDOs: any driver access raises an Error, so a
- * refusal raised before that Error was made in memory, and an Error proves that the call reached the driver. The
+ * Three kinds of connection are used, each named where it is used. The bound attempt's standalone calls use
+ * constructor-less native PDOs: any driver access raises an Error, so a refusal raised before that Error was made in
+ * memory, and an Error proves that the call reached the driver. The engine-level target cases (the empty-read and
+ * settlement failure points included) use the deterministic scripted PDO with its exact call ledger. The frame and
+ * authority cases run the actual owner, registry and bound attempt on a scripted connection whose Basic scope frame is
+ * seeded through the registry exactly as its proven admission leaves it (SIMULATED: no native frame is created). The
  * actual locked read and settlement on MySQL and MariaDB are in the Integration suite.
  */
 final class PdoBoundMatchedIntegerLookupTest extends TestCase

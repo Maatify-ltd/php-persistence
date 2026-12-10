@@ -216,7 +216,7 @@ final class PdoBoundMatchedIntegerLookupIntegrationTest extends IntegrationTestC
         });
         self::assertFalse($result, 'Control: an in-range absence.');
         self::assertSame(0, $control['Com_update']);
-        self::assertGreaterThanOrEqual(1, $control['Com_select'] + $control['Com_stmt_execute'], 'Control: the locked read was sent.');
+        self::assertGreaterThanOrEqual(1, $control['Com_select'] + $control['Com_stmt_execute'], 'Control: the measured Com_select plus Com_stmt_execute count is at least one (an aggregate count, not a trace).');
 
         foreach ([4294967296, '4294967296', -1, ['id' => '18446744073709551615'], '-9223372036854775808', PHP_INT_MAX] as $outside) {
             $attempt = $owner->newAttempt();
