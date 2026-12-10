@@ -57,7 +57,7 @@ final class PdoSafeMatchedMutationAttempt
      * before the object is exposed (Public Contract Evolution §7 bounded internal allocation); that is no
      * recommendation to use the legacy profile.
      *
-     * @deprecated Unreleased (DEP-002): use {@see self::withLifecycleFailures()} for the package lifecycle
+     * @deprecated 1.2.0 (DEP-002): use {@see self::withLifecycleFailures()} for the package lifecycle
      *             refusal {@see TransactionLifecycleException}. The default instance stays supported with its published
      *             LogicException behavior and is neither removed nor warned about at runtime in a minor or patch release.
      */
@@ -92,7 +92,7 @@ final class PdoSafeMatchedMutationAttempt
     }
 
     /**
-     * Creates a fresh one-shot attempt with the Unreleased identity-only non-strict opt-in, absent from 1.1.0.
+     * Creates a fresh one-shot attempt with the identity-only non-strict opt-in added in 1.2.0, absent from 1.1.0.
      *
      * Only runByIdentity() may admit an otherwise eligible non-strict session. A matched UPDATE requires zero
      * counted execution diagnostics and confirmed settlement. Legitimate counted warnings or notes can fail;
@@ -190,7 +190,7 @@ final class PdoSafeMatchedMutationAttempt
      * authority for that PDO, for a clone or for a restored receipt. An external Throwable, even a
      * TransactionLifecycleException, escapes unchanged.
      *
-     * Unreleased: withGuardedNonStrict() opts this entry point alone into otherwise eligible non-strict
+     * Added in 1.2.0: withGuardedNonStrict() opts this entry point alone into otherwise eligible non-strict
      * sessions. A matched UPDATE requires zero counted execution diagnostics and confirmed settlement;
      * legitimate counted diagnostics can fail, and zero proves neither lossless storage nor strict equivalence.
      * Default/legacy admission and eligible strict execution are unchanged; no Host settings are changed.
@@ -207,7 +207,7 @@ final class PdoSafeMatchedMutationAttempt
      * @throws TransactionLifecycleException If an attempt created by withLifecycleFailures() or withGuardedNonStrict() was already started by either entry point.
      * @throws InvalidTransactionConfigurationException If the connection, identity, assignment or ownership precondition is ineligible.
      * @throws MatchedMutationExecutionException For an unacknowledged driver return or unconfirmed execution/settlement;
-     *     the Unreleased guarded non-strict path also rejects a nonzero/malformed diagnostic count or an
+     *     the guarded non-strict path added in 1.2.0 also rejects a nonzero/malformed diagnostic count or an
      *     unacknowledged diagnostic return at Update. A counted refusal alone has no SQLSTATE or driver code.
      * @throws Throwable When the first failure is a genuine driver/Host Throwable, it escapes unchanged; later cleanup never replaces it.
      */

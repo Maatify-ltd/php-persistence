@@ -8,7 +8,7 @@
 - **Scope / Concern:** D1 only: one additive opt-in factory for identity-based matched mutation on an otherwise eligible non-strict session.
 - **Supersedes:** —
 - **Superseded By:** [DEC-049](./DEC-049-matched-mutation-lifecycle-refusals.md)
-- **Canonical Contract / Current Owner:** [Package Reference, guarded non-strict matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation-unreleased). [DEC-037](DEC-037-safe-matched-mutation.md) and [DEC-045](DEC-045-matched-mutation-by-complete-identity.md) remain `ACTIVE`.
+- **Canonical Contract / Current Owner:** [Package Reference, guarded non-strict matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation). [DEC-037](DEC-037-safe-matched-mutation.md) and [DEC-045](DEC-045-matched-mutation-by-complete-identity.md) remain `ACTIVE`.
 
 ## Context
 

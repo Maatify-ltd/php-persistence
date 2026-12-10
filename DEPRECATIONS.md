@@ -2,15 +2,15 @@
 
 This is the single ledger of deprecated public contracts of `maatify/php-persistence` and the obligations to migrate and retire them. It follows the Public Contract Evolution Standard §8. The CHANGELOG records release history, the [Package Reference](PHP_PERSISTENCE_PACKAGE_REFERENCE.md) records the supported behavior, and `@deprecated` DocBlocks raise the notice in PHP. This file owns the inventory. No runtime `E_USER_DEPRECATED` warning is raised, and no removal happens in a minor or patch release.
 
-Availability follows §8.2(3): `Unreleased` before a change is allocated to a release target; once a target is allocated, its exact target and the fact that it is not yet published; `Published` only after the actual publication of the release that carries the claim is proved. No version, date or publication is claimed here.
+Availability follows §8.2(3): `Unreleased` before a change is allocated to a release target; once a target is allocated, its exact target version and the fact that it is not yet published; `Published` only after the actual publication of the release that carries the claim is proved. A legacy contract's own actual publication is stated as a historical fact once already proved; for an allocated-but-unpublished target, only the exact target version is claimed, never a date or a publication.
 
 ## Inventory
 
 | ID | Deprecated contract | Approved replacement | Status | Available |
 |---|---|---|---|---|
-| `DEP-001` | `Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt` with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: `Unreleased` |
-| `DEP-002` | Default construction and legacy lifecycle contract of `Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt`: `new PdoSafeMatchedMutationAttempt()` and its native `LogicException` repeat refusal (the class itself, `run()`, `runByIdentity()` and `settlement()` are not deprecated) | `PdoSafeMatchedMutationAttempt::withLifecycleFailures()` (same class) with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (`run()` in 1.0.0, `runByIdentity()` in 1.1.0). Replacement and deprecation marking: `Unreleased` |
-| `DEP-003` | `Maatify\PhpPersistence\Pagination\Repository\PdoPageReadAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Pagination\Repository\PdoOneShotPageReadAttempt` with `Maatify\PhpPersistence\Pagination\Exception\PaginationLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: `Unreleased` |
+| `DEP-001` | `Maatify\PhpPersistence\Transaction\Repository\PdoTransactionAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Transaction\Repository\PdoOneShotTransactionAttempt` with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: Release Target `1.2.0` (unpublished) |
+| `DEP-002` | Default construction and legacy lifecycle contract of `Maatify\PhpPersistence\Transaction\Repository\PdoSafeMatchedMutationAttempt`: `new PdoSafeMatchedMutationAttempt()` and its native `LogicException` repeat refusal (the class itself, `run()`, `runByIdentity()` and `settlement()` are not deprecated) | `PdoSafeMatchedMutationAttempt::withLifecycleFailures()` (same class) with `Maatify\PhpPersistence\Transaction\Exception\TransactionLifecycleException` | `DEPRECATED` | Legacy: Published (`run()` in 1.0.0, `runByIdentity()` in 1.1.0). Replacement and deprecation marking: Release Target `1.2.0` (unpublished) |
+| `DEP-003` | `Maatify\PhpPersistence\Pagination\Repository\PdoPageReadAttempt` (final class, native `LogicException` lifecycle refusals) | `Maatify\PhpPersistence\Pagination\Repository\PdoOneShotPageReadAttempt` with `Maatify\PhpPersistence\Pagination\Exception\PaginationLifecycleException` | `DEPRECATED` | Legacy: Published (1.1.0). Replacement and deprecation marking: Release Target `1.2.0` (unpublished) |
 
 Later units of the same remediation append their own obligations here, one entry per contract identity.
 
@@ -32,10 +32,10 @@ Later units of the same remediation append their own obligations here, one entry
 
 ### 3. Deprecation start and availability
 
-- **Started in:** `Unreleased`. The deprecation is recorded in the DocBlock of `PdoTransactionAttempt` and in this file; no release target has been allocated.
+- **Started in:** Release Target `1.2.0` (unpublished). The deprecation is recorded in the DocBlock of `PdoTransactionAttempt` and in this file.
 - **Legacy class:** Published in `1.1.0` and still supported with its published guarantees.
-- **Replacement:** `Unreleased`; not in `1.1.0` or any earlier version.
-- **Not established:** the next version number and any date. No publication is claimed.
+- **Replacement:** Release Target `1.2.0` (unpublished); not in `1.1.0` or any earlier version.
+- **Not established:** the replacement's publication date. No publication of Release Target `1.2.0` is claimed.
 
 ### 4. Known consumers and migration status
 
@@ -65,22 +65,22 @@ Consumer identities are neutral and stable. Their names are not published here; 
 ### 1. Contract and scope
 
 - **Old contract:** `new PdoSafeMatchedMutationAttempt()` as published in `1.0.0` (`run()`) and `1.1.0` (adds `runByIdentity()`): an implicit zero-argument construction and one shared one-shot state. A second or reentrant call of either entry point throws `LogicException('A matched mutation attempt can only be started once.')` before any validation, claim or I/O and keeps the first receipt. Both releases serialize the same two private fields (`started`, `receipt`) and define no constructor, clone or serialization hook.
-- **Replacement:** `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`, an additive factory of the **same class** that returns a fresh strict-policy attempt with the same admission, defaults, results, receipts and entry points. Its refusal of an already started attempt, through either entry point, is `TransactionLifecycleException` (`SystemMaatifyException`, `PhpPersistenceExceptionInterface`, `MAATIFY_ERROR`), before validation, claim, driver access or I/O, without replacing the first receipt or the first failure. The Unreleased `withGuardedNonStrict()` uses the same refusal.
+- **Replacement:** `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`, an additive factory of the **same class** that returns a fresh strict-policy attempt with the same admission, defaults, results, receipts and entry points. Its refusal of an already started attempt, through either entry point, is `TransactionLifecycleException` (`SystemMaatifyException`, `PhpPersistenceExceptionInterface`, `MAATIFY_ERROR`), before validation, claim, driver access or I/O, without replacing the first receipt or the first failure. The `withGuardedNonStrict()` factory, also added in `1.2.0`, uses the same refusal.
 - **Scope kept narrow:** what is deprecated is the default construction and its legacy lifecycle contract. The class identity, `run()`, `runByIdentity()`, `settlement()`, the plans, the receipt, the enums, PHP's `LogicException` type and the new factories are not deprecated. A genuine external `LogicException` stays an external failure. The deprecation is marked with `@deprecated` on an explicit no-op constructor that preserves construction and repeated-call semantics and never resets state.
 
 ### 2. Why the legacy contract cannot be corrected in place, and the migration
 
 - **Proof of the break:** `MaatifyException` extends `RuntimeException`, while `LogicException` extends `Exception`, so one exception object cannot satisfy both. Replacing the thrown type for default instances would stop `catch (LogicException)` handlers from catching repeated or reentrant use, and an old caller cannot be told apart from a new one at the call. A same-class default therefore has to keep the native type.
 - **Why a same-class factory is sufficient here:** unlike DEP-001, the policy is instance-local data with a default equal to the legacy behavior. Evidence from the actual released classes: the two measured released-state fixtures (fresh, and consumed by an admission refusal with a NoAccess/Admission receipt) have identical serialized bytes across `v1.0.0` and `v1.1.0`; no other receipt shape or real database settlement was measured. Restored under the candidate, they get the default policy and neither opted in nor uninitialized, and a consumed one refuses with the legacy `LogicException`. A constructor-less object is a default attempt. Clone and a supported round trip of a new-profile attempt keep policy, consumption and receipt. A repeated explicit constructor call is a no-op. No global switch, constructor argument, reset method or serialization hook exists. No duplicated engine or facade class is introduced; the conditional facade alternative was not needed.
-- **Migration:** `new PdoSafeMatchedMutationAttempt()` becomes `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`. A `catch (LogicException)` meant for a repeated or reentrant use becomes `catch (TransactionLifecycleException)`. `catch (PhpPersistenceExceptionInterface)` is broader (it also catches ineligibility and execution failures) and is not an equivalent of the lifecycle catch. A deliberately broader `LogicException` catch stays valid. The class identity is unchanged, so no type-hint or `instanceof` migration is needed. See the [usage guide](docs/guides/USAGE_GUIDE.md#matched-mutation-lifecycle-refusals-unreleased) and the [runnable example](examples/safe_matched_identity_usage.php).
+- **Migration:** `new PdoSafeMatchedMutationAttempt()` becomes `PdoSafeMatchedMutationAttempt::withLifecycleFailures()`. A `catch (LogicException)` meant for a repeated or reentrant use becomes `catch (TransactionLifecycleException)`. `catch (PhpPersistenceExceptionInterface)` is broader (it also catches ineligibility and execution failures) and is not an equivalent of the lifecycle catch. A deliberately broader `LogicException` catch stays valid. The class identity is unchanged, so no type-hint or `instanceof` migration is needed. See the [usage guide](docs/guides/USAGE_GUIDE.md#matched-mutation-lifecycle-refusals) and the [runnable example](examples/safe_matched_identity_usage.php).
 - **Intentional semantic deltas:** supported default invocation and refusal behavior is unchanged. The additive, observable representation differences are the explicit no-op constructor (Reflection and member inventory) and two more private fields than the Stable tags; byte identity and downgrade are not promised ([DEC-049](docs/decisions/DEC-049-matched-mutation-lifecycle-refusals.md) item 3). The new profile differs only in the lifecycle refusal type. The never published `withGuardedNonStrict()` changes its native repeat refusal to the package refusal (an explicit amendment recorded in DEC-049, with no published behavior affected).
 
 ### 3. Deprecation start and availability
 
-- **Started in:** `Unreleased`. Recorded in the DocBlock of the constructor and in this file. No release target has been allocated.
+- **Started in:** Release Target `1.2.0` (unpublished). Recorded in the DocBlock of the constructor and in this file.
 - **Default construction:** Published (`run()` in `1.0.0`, `runByIdentity()` in `1.1.0`) and still supported with its published guarantees.
-- **Replacement:** `Unreleased`; not in `1.1.0` or any earlier version.
-- **Not established:** the next version number and any date. No publication is claimed.
+- **Replacement:** Release Target `1.2.0` (unpublished); not in `1.1.0` or any earlier version.
+- **Not established:** the replacement's publication date. No publication of Release Target `1.2.0` is claimed.
 
 ### 4. Known consumers and migration status
 
@@ -122,10 +122,10 @@ Consumer identities are those of DEP-001 (neutral identifiers `C-01` to `C-06`);
 
 ### 3. Deprecation start and availability
 
-- **Started in:** `Unreleased`. Recorded in the DocBlock of `PdoPageReadAttempt` and in this file; no release target has been allocated.
+- **Started in:** Release Target `1.2.0` (unpublished). Recorded in the DocBlock of `PdoPageReadAttempt` and in this file.
 - **Legacy class:** Published in `1.1.0` and still supported with its published guarantees.
-- **Replacement:** `Unreleased`; not in `1.1.0` or any earlier version.
-- **Not established:** the next version number and any date. No publication is claimed.
+- **Replacement:** Release Target `1.2.0` (unpublished); not in `1.1.0` or any earlier version.
+- **Not established:** the replacement's publication date. No publication of Release Target `1.2.0` is claimed.
 
 ### 4. Known consumers and migration status
 

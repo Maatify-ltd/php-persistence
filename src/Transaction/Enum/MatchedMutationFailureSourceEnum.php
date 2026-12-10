@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Transaction\Enum;
 
 /**
- * Where the first Throwable of one bound matched mutation was proven to originate. Unreleased, absent from 1.1.0.
+ * Where the first Throwable of one bound matched mutation was proven to originate. Added in 1.2.0, absent from 1.1.0.
  *
  * It is evidence about origin, never authority: it does not grant retry, reuse or recovery.
  */

@@ -1,6 +1,6 @@
 # Guarded non-strict matched mutation — verification inventory
 
-This is a verification map for the Unreleased D1 addition and the Unreleased U2 lifecycle refusals (#136), not a separate runtime contract or a release qualification. The [Package Reference](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation-unreleased) and [DEC-049](../decisions/DEC-049-matched-mutation-lifecycle-refusals.md) (superseding [DEC-047](../decisions/DEC-047-guarded-non-strict-matched-mutation.md), which keeps the historical D1 rationale) own the contract. Exact-head results and unresolved gates belong in the implementation PR.
+This is a verification map for the D1 addition and the U2 lifecycle refusals (#136), both added in `1.2.0`, not a separate runtime contract or a release qualification. The [Package Reference](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation) and [DEC-049](../decisions/DEC-049-matched-mutation-lifecycle-refusals.md) (superseding [DEC-047](../decisions/DEC-047-guarded-non-strict-matched-mutation.md), which keeps the historical D1 rationale) own the contract. Exact-head results and unresolved gates belong in the implementation PR.
 
 | Concern | Executable evidence |
 | --- | --- |

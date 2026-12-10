@@ -8,7 +8,7 @@
 - **Scope / Concern:** `Transaction\Repository\PdoSafeMatchedMutationAttempt` lifecycle refusals for both entry points, `run()` and `runByIdentity()`: the new strict factory `withLifecycleFailures()`, the lifecycle behavior of the unpublished `withGuardedNonStrict()` and the controlled deprecation of the default construction and its legacy lifecycle contract. U2 only; the other capabilities are untouched.
 - **Supersedes:** [DEC-047](./DEC-047-guarded-non-strict-matched-mutation.md)
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Package Reference, matched mutation lifecycle refusals](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#matched-mutation-lifecycle-refusals-unreleased) and [guarded non-strict matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation-unreleased). Retirement obligation: [DEPRECATIONS.md](../../DEPRECATIONS.md) (`DEP-002`). [DEC-037](./DEC-037-safe-matched-mutation.md), [DEC-045](./DEC-045-matched-mutation-by-complete-identity.md) and [DEC-048](./DEC-048-one-shot-transaction-attempt.md) remain `ACTIVE`.
+- **Canonical Contract / Current Owner:** [Package Reference, matched mutation lifecycle refusals](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#matched-mutation-lifecycle-refusals) and [guarded non-strict matched identity mutation](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation). Retirement obligation: [DEPRECATIONS.md](../../DEPRECATIONS.md) (`DEP-002`). [DEC-037](./DEC-037-safe-matched-mutation.md), [DEC-045](./DEC-045-matched-mutation-by-complete-identity.md) and [DEC-048](./DEC-048-one-shot-transaction-attempt.md) remain `ACTIVE`.
 
 ## Context
 

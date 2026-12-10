@@ -6,7 +6,7 @@ namespace Maatify\PhpPersistence\Transaction\Enum;
 
 /**
  * The exact call or check boundary at which the first Throwable of one bound matched mutation was proven to
- * occur. Unreleased, absent from 1.1.0. A site is null in the evidence when it could not be proven.
+ * occur. Added in 1.2.0, absent from 1.1.0. A site is null in the evidence when it could not be proven.
  *
  * Every site names a real boundary, never a guess from the coarse failure stage. The stage of the settlement
  * (for example Begin, Commit or Rollback for TransactionControl, and the original stage of a confirmation probe)

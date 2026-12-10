@@ -13,7 +13,7 @@ use Maatify\PhpPersistence\Transaction\Enum\MatchedMutationFailureStageEnum;
 /**
  * A library-detected matched-mutation refusal, unacknowledged driver return or inconclusive check.
  *
- * Unreleased: the identity-only guarded non-strict path also rejects nonzero/malformed diagnostic counts
+ * Added in 1.2.0: the identity-only guarded non-strict path also rejects nonzero/malformed diagnostic counts
  * or an unacknowledged diagnostic return at Update. A conclusive nonzero count can reject an acknowledged
  * UPDATE even with confirmed undo; legitimate counted diagnostics can fail too. A count alone supplies
  * no SQLSTATE or driver code, and zero is not a lossless-storage proof or strict-mode equivalence.

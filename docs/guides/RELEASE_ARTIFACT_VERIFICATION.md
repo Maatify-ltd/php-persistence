@@ -10,7 +10,7 @@ bash scripts/historical-release-guard.sh --checkout=published-1.1.0 --ref=refs/t
   -- composer release:verify -- --target=1.1.0 --sha=41bf988a10af522168de18a835947309b03b8376
 ```
 
-The SHA in the command is the independently recorded qualified commit, as for the earlier targets, and the same guard runs before the tagged verifier. The required CI job runs this check in a separate checkout of `v1.1.0` next to the two checks below. The moving `main` is not checked against an earlier target: its documents describe the published release and differ from the undated qualified artifact.
+The SHA in the command is the independently recorded qualified commit, as for the earlier targets, and the same guard runs before the tagged verifier. The required CI job runs this check in a separate checkout of `v1.1.0` next to the two checks below. The moving `main` is not checked against an earlier target: its documents describe the current release target and differ from the undated qualified artifact.
 
 ## Verify the Stable 1.0.0 target
 

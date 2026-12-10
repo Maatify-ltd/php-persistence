@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 /**
- * Bound matched identity mutations under one root transaction. Unreleased: available from this candidate only, not
- * from tagged 1.1.0. The Host owns this disposable example connection, its SQL mode, its serialized use and its
- * disposal; the library never changes a setting.
+ * Bound matched identity mutations under one root transaction. Added in 1.2.0: absent from tagged 1.1.0. The Host
+ * owns this disposable example connection, its SQL mode, its serialized use and its disposal; the library never
+ * changes a setting.
  *
  * Simple use: a fresh root per unit of work from the one owner of the connection, and ordinary attempts inside it.
  * Meaning of the results: inside the root an attempt that returns true is PENDING in the root transaction, not

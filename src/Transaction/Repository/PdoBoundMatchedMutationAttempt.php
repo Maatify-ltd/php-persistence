@@ -23,7 +23,7 @@ use Throwable;
 
 /**
  * One fresh, one-shot matched identity mutation bound to its {@see PdoMatchedMutationOwner} and that
- * owner's exact PDO object. Unreleased, absent from 1.1.0. Obtain it only from
+ * owner's exact PDO object. Added in 1.2.0, absent from 1.1.0. Obtain it only from
  * {@see PdoMatchedMutationOwner::newAttempt()}; it has no public constructor and no other source of
  * authority.
  *
