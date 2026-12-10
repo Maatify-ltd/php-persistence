@@ -286,9 +286,11 @@ final class MatchedMutationExecution
     /**
      * Re-inspects the same session and requires the admitted settings and the
      * expected activity. A different session or settings, or an unexpected
-     * activity, is a detected failure and the connection stays unconfirmed. A
-     * Host transaction that is no longer active is recorded as lost. The stage
-     * is recorded first, so a later first-failure record names this check.
+     * activity, is a detected failure and the connection stays unconfirmed.
+     * HostLost is recorded only when the session fingerprint matched and the
+     * activity then disagreed on a Host scope that is observed inactive; it is
+     * never inferred from a different session or settings. The stage is recorded
+     * first, so a later first-failure record names this check.
      */
     private function confirm(bool $active, Stage $stage): void
     {
@@ -332,7 +334,11 @@ final class MatchedMutationExecution
      * Matched row inside a Host transaction: releases the window's savepoint,
      * confirms the same Host transaction is still active, and records the
      * effect as pending in the Host's transaction, never as committed. A failed
-     * release attempts the bounded local undo and rethrows the first failure.
+     * release rethrows the first failure. The bounded local undo is attempted
+     * only when recover() finds that probing is still allowed
+     * (mayProbeAfter()) and a fresh confirmation succeeds, so no undo is promised
+     * when that eligibility is not proved. The first Throwable and the
+     * acknowledged evidence are kept either way.
      */
     private function releaseMatched(SavepointScope $scope): void
     {

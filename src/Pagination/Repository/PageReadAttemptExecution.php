@@ -104,17 +104,23 @@ final class PageReadAttemptExecution
 
     /**
      * Admission, policy and ownership selection of one page read.
-     * - An ineligible connection is a known refusal before any driver call
-     *   beyond attribute reads: nothing is observed and no Host action is owed.
-     * - A failure while reading the session settings is uncertain: a
-     *   cursor that was opened is released and the Host is asked to stop and
-     *   reconcile the connection.
-     * - The driver state must be stable across the preflight; a change is a
-     *   disagreement that leaves the scope to the Host and is never an idle
-     *   admission.
-     * - An active transaction, or autocommit off, is a Host-managed scope. It
-     *   is read only when the policy allows a Host transaction; the strict
-     *   policy refuses it with no Host action. Otherwise the read is Owned.
+     * - Admission checks the connection attributes only. A failure of that
+     *   check, or an ineligible connection, is a refusal before the preflight:
+     *   nothing is observed (NotObserved) and no Host action is owed (None).
+     * - Any failure in the preflight, which covers both state reads
+     *   (inTransaction() before and after) and the session-settings read, is
+     *   uncertain: the observation is Unconfirmed and the Host is asked to
+     *   StopAndReconcileConnection. A release of a cursor that may have been
+     *   opened is attempted where it applies. That attempt may itself be refused
+     *   or may record a cleanup failure, so success of the release is never
+     *   claimed here, and the first Throwable stays primary.
+     * - Once the preflight completed, the driver state must agree across it. A
+     *   changed state is an observed disagreement: the scope is left to the Host
+     *   (ResolveHostScope) and it is never an idle admission.
+     * - The Host scope is chosen only after the policy has allowed it. An active
+     *   transaction, or autocommit off, is Host-managed. The strict policy
+     *   refuses it with the observed state and no Host action; otherwise the
+     *   Host-managed read runs. An idle session with autocommit on is Owned.
      * The receipt reports what was observed and creates no new authority.
      *
      * @template TItem of array<array-key, mixed>|object

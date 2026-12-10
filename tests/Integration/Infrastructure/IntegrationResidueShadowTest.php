@@ -42,18 +42,26 @@ final class IntegrationResidueShadowTest extends IntegrationTestCase
 
     /**
      * Drives the diagnostic residue shadow against real server controls with a
-     * committed or rolled-back writer, and proves that the shadow never relaxes
-     * the strict residue gate: every classification is checked with
-     * assertOriginalGate(), so the original gate verdict is unchanged.
+     * committed or rolled-back writer. Most classifications are checked with
+     * assertOriginalGate() to show that the shadow does not relax the strict
+     * residue gate, but not all of them are: the otherActive observation and the
+     * disabled-instrumentation observation assert their own state or reason only
+     * and do not call assertOriginalGate().
      *
      * The shadow is diagnostic only. The fixture temporarily enables
      * performance_schema transaction instrumentation (MySQL only) and uses
      * separate actors: an observer with admin rights, a writer that owns an open
      * transaction, a read-only reader and a contender that makes a real lock
-     * wait. The instrumentation settings are always restored and every
-     * fixture session is rolled back, also when an assertion fails, before the
-     * fixture table is dropped. The engine profile that cannot be qualified
-     * returns early after the unqualified shadow and gate checks.
+     * wait.
+     *
+     * Cleanup is attempted, not guaranteed, in nested finally blocks. The outer
+     * block tries to roll back the owner and the reader when each is still in a
+     * transaction; a failure on the first can stop the loop before the second is
+     * tried. The inner block then restores the instrumentation settings and
+     * drops the fixture table, and a failure of the restore can prevent the drop.
+     * So nothing here promises that every session was rolled back or the settings
+     * restored when a cleanup step itself fails. The engine profile that cannot
+     * be qualified returns early after the unqualified shadow and gate checks.
      */
     private function exerciseServerControls(bool $commit): void
     {

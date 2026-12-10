@@ -16,9 +16,14 @@ use RuntimeException;
  * allowed because it performs no SQL; a prepare is allowed only for the next
  * expected probe text; an execute is allowed only for the id the server
  * returned for that prepared probe. Any other SQL or driver command throws.
- * observeResponse() reads the server's prepare reply to learn that id, and
- * complete() is true only after both probes were executed. It does not model
- * the server and makes no claim beyond these two confirmations.
+ * observeResponse() checks only that the server's prepare reply has the shape of
+ * a successful prepare and reads the id from it. It does not look at the reply
+ * to an execute and does not decide the outcome of any confirmation.
+ * complete() counts accepted execute dispatches: it is true once the two
+ * expected probe executions were let through, not once they succeeded or once
+ * the library accepted their results. The fence is a restriction on what may be
+ * relayed and never grants authorization. It does not model the server and
+ * makes no claim beyond these limits.
  */
 final class MatchedTimeoutRelayFence
 {

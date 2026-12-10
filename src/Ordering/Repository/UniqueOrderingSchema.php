@@ -135,11 +135,21 @@ REGEX;
      * ordering profile (an InnoDB base table, ordinary full-column BTREE
      * indexes, a single-column primary key, exactly the expected UNIQUE key,
      * no generated columns, CHECK constraints or triggers) and returns the
-     * column types of the NOT NULL columns. Metadata that cannot be read as
-     * expected is unverified; metadata that is readable and outside the profile
-     * is ineligible. Passing this check is a statement about visible metadata
-     * only: it is not proof of full deployment eligibility, because
-     * dependencies the connection cannot see remain unchecked.
+     * column types of the NOT NULL columns. The checks run in this order and
+     * the split between the two outcomes follows it, not a general readability
+     * rule:
+     * - The table row must be exactly one InnoDB BASE TABLE. Any other result,
+     *   including a readable table that is not InnoDB or not a base table, is
+     *   unverified at this first branch, and so is a column row whose name,
+     *   type or extra is not a string.
+     * - After that, readable metadata that falls outside the profile is
+     *   ineligible: generated or auto-updating columns, a malformed or
+     *   non-ordinary index (not BTREE or with a prefix), a primary key that is
+     *   not the single id column, unexpected UNIQUE keys, CHECK or other extra
+     *   constraints, and triggers.
+     * Passing this check is a statement about visible metadata only: it is not
+     * proof of full deployment eligibility, because dependencies the connection
+     * cannot see remain unchecked.
      *
      * @param list<string>|null $orderKey The one expected non-primary UNIQUE key, or null for none.
      * @return array<string, string> Column name to column type, NOT NULL columns only.

@@ -867,13 +867,18 @@ final class ProtectedUniqueOrderingTest extends IntegrationTestCase
     }
 
     /**
-     * Waits, within bounded time, until the contender partner is blocked in its
-     * locking read of the anchor. The partner reports its connection id, is
-     * started, and the observer then polls the process list for that
-     * connection running a statement on this anchor that ends in FOR UPDATE.
-     * It observes the real server state, not a fixed delay, and fails the test
-     * if the read is not reached in time. It proves the contender reached the
-     * read; it does not prove that the lock wait outcome is fixed.
+     * Waits, within bounded time (about five seconds after START), until the
+     * process list shows the contender partner running its locking read of the
+     * anchor. The partner reports its connection id, is started, and the
+     * observer then polls SHOW FULL PROCESSLIST every ten milliseconds for that
+     * connection with a statement text that contains the quoted anchor and ends
+     * in FOR UPDATE. It reads the real server state, not a fixed delay, and
+     * fails the test if no such statement is seen in time.
+     *
+     * Limits: this proves only that the statement was observed in the process
+     * list. It does not prove a wait state, such as the statement being blocked
+     * on a lock, and it does not fix the outcome of the lock wait. The statement
+     * could also have finished between two polls and not be seen.
      */
     private function waitForAnchorRead(PartnerProcess $writer): void
     {

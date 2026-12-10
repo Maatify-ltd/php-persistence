@@ -447,11 +447,14 @@ final class MatchedMutationDriver
 
     /**
      * Executes a prepared statement. With $gated false the caller has already
-     * passed the authority gate for this stage immediately before, and no
-     * record may be written between that gate and the dispatch; the flag is a
-     * dispatch precondition, not an independent permission to use the
-     * connection. A statement that the driver did not acknowledge is an
-     * unacknowledged failure.
+     * passed the authority gate for this stage. The target UPDATE path orders
+     * that as: final gate, then the possible-dispatch marker ($beforeDispatch,
+     * registered by the caller), then this actual execute, with no further gate
+     * and no other driver interaction between the marker and the execute. The
+     * marker only records that a dispatch may follow; it is not a new
+     * authorization. The flag is a dispatch precondition, not an independent
+     * permission to use the connection. A statement that the driver did not
+     * acknowledge is an unacknowledged failure.
      */
     private function execute(#[SensitiveParameter] MatchedMutationStatementHandle $statement, Stage $stage, Site $site, bool $gated = true): void
     {

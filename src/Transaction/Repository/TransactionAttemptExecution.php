@@ -165,8 +165,10 @@ final class TransactionAttemptExecution
     /**
      * Admission of a bound root. The seam's admit step is the only qualifier:
      * - it throws: the admission is uncertain, so the connection state is
-     *   unknown and the Host is asked to stop and reconcile it; the failure's
-     *   driver facts come only from the admission record of that same failure;
+     *   unknown and the Host is asked to stop and reconcile it. The failure's
+     *   driver facts come from the seam's optional admissionFacts reader for
+     *   that same failure when one is supplied, and otherwise from the holder's
+     *   own facts, so the seam is not guaranteed to carry an admission record;
      * - it returns null: a known refusal before any transaction control, with
      *   nothing observed and no Host action;
      * - it returns a session: the root runs on the verified Owned lifecycle.
@@ -198,16 +200,23 @@ final class TransactionAttemptExecution
     }
 
     /**
-     * Admission and ownership selection of a non-bound attempt. Known
-     * refusals precede any session read or transaction control: an
-     * ineligible connection is refused with nothing observed. Admission that
-     * becomes uncertain after the preflight started stops the connection.
-     * The preflight must be stable: a driver state that changed between its
-     * two reads is a disagreement, never an admission, and leaves the scope to
-     * the Host. Then the observed state selects the ownership: an active
-     * transaction runs as a Host savepoint, an idle connection with server
-     * autocommit runs as Owned, and an idle connection without autocommit is
-     * refused. The receipt reports what was observed and grants no authority.
+     * Admission and ownership selection of a non-bound attempt.
+     * - An early eligibility refusal (an eligibility check that throws, or an
+     *   ineligible connection) precedes any session read or transaction
+     *   control: nothing is observed and no Host action is owed.
+     * - Any failure after the preflight started, in either state read or in the
+     *   session-settings read, is uncertain: the observation is Unconfirmed and
+     *   the Host is asked to stop and reconcile the connection.
+     * - After a completed preflight, a driver state that changed between its two
+     *   reads is an observed disagreement, never an admission, and leaves the
+     *   scope to the Host.
+     * - Then the observed state selects the ownership: an active transaction
+     *   runs as a Host savepoint, and an idle connection with server autocommit
+     *   runs as Owned. An idle connection without autocommit is a policy
+     *   refusal made after a successful preflight, so it carries the observed
+     *   IdleObserved state and no Host action, which is different from the early
+     *   refusal above.
+     * The receipt reports what was observed and grants no authority.
      */
     private function execute(TransactionAttemptConnection $connection, callable $callback, bool $decision, TransactionAttemptEvidence $evidence): mixed
     {
