@@ -9,6 +9,7 @@ use LogicException;
 use Maatify\PhpPersistence\Pagination\Criteria\PageRequest;
 use Maatify\PhpPersistence\Pagination\Enum\PageReadPolicyEnum;
 use Maatify\PhpPersistence\Pagination\Exception\InvalidPaginationQueryException;
+use Maatify\PhpPersistence\Pagination\Exception\PaginationExecutionException;
 use Maatify\PhpPersistence\Pagination\Exception\PaginationLifecycleException;
 use Maatify\PhpPersistence\Pagination\Repository\PdoOneShotPageReadAttempt;
 use Maatify\PhpPersistence\Pagination\Repository\PdoPageReadAttempt;
@@ -326,6 +327,96 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
                 $reader->rollBack();
             }
         }
+    }
+
+    /**
+     * F146-06, owned scope: a mapper that returns a value that is neither array nor object
+     * reaches the engine's own validator, which refuses it with the package exception. The
+     * mapper boundary must not retype it, so no native TypeError escapes, and the receipt
+     * carries the Read stage with no driver facts. A TypeError the mapper itself throws is
+     * external and keeps its identity.
+     *
+     * @param class-string<PdoOneShotPageReadAttempt|PdoPageReadAttempt> $class
+     * @param class-string<Throwable> $refusal
+     */
+    #[DataProvider('facades')]
+    public function testOwnedInvalidMapperOutputIsRefusedByTheEngineValidatorAndAMapperTypeErrorKeepsItsIdentity(string $class, string $refusal): void
+    {
+        foreach ([5, null, 'text'] as $value) {
+            [$reader, $table] = $this->connectWithPaginationTable();
+            $this->insertMultiTenantDataset($reader, $table);
+            $attempt = new $class();
+
+            $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), $this->invalidMapper($value)));
+            $leaked = $reader->inTransaction();
+            if ($leaked) {
+                $reader->rollBack(); // A leaked owned transaction would otherwise block the fixture teardown.
+            }
+
+            self::assertSame(PaginationExecutionException::class, $failure::class);
+            self::assertSame('Pagination mapper must return array or object.', $failure->getMessage());
+            self::assertFalse($leaked, 'The owned transaction is rolled back.');
+            self::assertSame('OWNED', $this->field($attempt, 'scope'));
+            self::assertSame('ROLLED_BACK', $this->field($attempt, 'transactionOutcome'));
+            self::assertSame('READ', $this->field($attempt, 'failureStage'));
+            self::assertNull($this->field($attempt, 'failureSqlState'));
+            self::assertNull($this->field($attempt, 'failureDriverCode'));
+            self::assertSame('CONFIRMED', $this->field($attempt, 'cleanupStatus'));
+        }
+
+        [$reader, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($reader, $table);
+        $attempt = new $class();
+        $primary = new \TypeError('thrown by the mapper');
+        $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): never => throw $primary));
+        if ($reader->inTransaction()) {
+            $reader->rollBack();
+        }
+
+        self::assertSame($primary, $failure);
+        self::assertSame('READ', $this->field($attempt, 'failureStage'));
+        self::assertNull($this->field($attempt, 'failureSqlState'));
+    }
+
+    /**
+     * F146-06, Host-managed scope: the same invalid mapper output reaches the engine validator
+     * and leaves the Host transaction to the Host.
+     *
+     * @param class-string<PdoOneShotPageReadAttempt|PdoPageReadAttempt> $class
+     * @param class-string<Throwable> $refusal
+     */
+    #[DataProvider('facades')]
+    public function testHostManagedInvalidMapperOutputIsRefusedByTheEngineValidator(string $class, string $refusal): void
+    {
+        [$reader, $table] = $this->connectWithPaginationTable();
+        $this->insertMultiTenantDataset($reader, $table);
+        self::assertTrue($reader->beginTransaction());
+
+        try {
+            foreach ([5, null] as $value) {
+                $attempt = new $class(PageReadPolicyEnum::SnapshotOrHostTransaction);
+                $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), $this->invalidMapper($value)));
+
+                self::assertSame(PaginationExecutionException::class, $failure::class);
+                self::assertSame('Pagination mapper must return array or object.', $failure->getMessage());
+                self::assertSame('HOST_MANAGED', $this->field($attempt, 'scope'));
+                self::assertSame('NOT_OWNED', $this->field($attempt, 'transactionOutcome'));
+                self::assertSame('READ', $this->field($attempt, 'failureStage'));
+                self::assertNull($this->field($attempt, 'failureSqlState'));
+                self::assertNull($this->field($attempt, 'failureDriverCode'));
+                self::assertTrue($reader->inTransaction(), 'The Host scope is left to the Host.');
+            }
+        } finally {
+            if ($reader->inTransaction()) {
+                $reader->rollBack();
+            }
+        }
+    }
+
+    /** A mapper that breaks the declared contract by returning a value that is neither array nor object. */
+    private function invalidMapper(mixed $value): callable
+    {
+        return static fn(array $row): mixed => $value;
     }
 
     /**

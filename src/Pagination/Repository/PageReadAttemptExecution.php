@@ -393,13 +393,19 @@ final class PageReadAttemptExecution
      * keep their existing diagnostic precedence. The mapper receives the same
      * row and is called the same number of times; this adds no driver call.
      *
+     * The wrapper is return-transparent: it declares no native return type, so
+     * whatever the mapper returns reaches the engine unchanged and the engine's
+     * single validator (assertMappedItem) alone refuses an invalid result with
+     * the package exception. A value the mapper returns is never retyped here,
+     * and a TypeError the mapper itself throws is external and keeps its identity.
+     *
      * @template TItem of array<array-key, mixed>|object
      * @param callable(array<string, mixed>): TItem $mapper
      * @return Closure(array<string, mixed>): TItem
      */
     private function boundary(callable $mapper, PageReadEvidence $evidence): Closure
     {
-        $guarded = static function (#[SensitiveParameter] array $row) use ($mapper, $evidence): array|object {
+        $guarded = static function (#[SensitiveParameter] array $row) use ($mapper, $evidence) {
             /** @var array<string, mixed> $row The paginator passes only associative data rows. */
             try {
                 return $mapper($row);
