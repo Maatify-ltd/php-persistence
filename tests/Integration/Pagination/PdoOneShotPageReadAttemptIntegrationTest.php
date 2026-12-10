@@ -186,6 +186,7 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
         }
 
         self::assertSame($primary, $failure);
+        self::assertSame(0, $primary->accessorReads, 'The mapper Throwable diagnostics are never read.');
         self::assertSame([
             'scope' => 'OWNED',
             'consistency' => 'NOT_ESTABLISHED',
@@ -223,6 +224,7 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
             $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): never => throw $primary));
 
             self::assertSame($primary, $failure);
+            self::assertSame(0, $primary->accessorReads, 'The mapper Throwable diagnostics are never read.');
             self::assertSame('HOST_MANAGED', $this->field($attempt, 'scope'));
             self::assertSame('NOT_OWNED', $this->field($attempt, 'transactionOutcome'));
             self::assertSame('READ', $this->field($attempt, 'failureStage'));
@@ -348,20 +350,13 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
             $attempt = new $class();
 
             $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), $this->invalidMapper($value)));
-            $leaked = $reader->inTransaction();
-            if ($leaked) {
-                $reader->rollBack(); // A leaked owned transaction would otherwise block the fixture teardown.
-            }
+            $leaked = $reader->inTransaction(); // Observed before any fixture cleanup.
+            $this->emergencyRollback($reader);
 
+            self::assertFalse($leaked, 'The library rolled the owned transaction back.');
             self::assertSame(PaginationExecutionException::class, $failure::class);
             self::assertSame('Pagination mapper must return array or object.', $failure->getMessage());
-            self::assertFalse($leaked, 'The owned transaction is rolled back.');
-            self::assertSame('OWNED', $this->field($attempt, 'scope'));
-            self::assertSame('ROLLED_BACK', $this->field($attempt, 'transactionOutcome'));
-            self::assertSame('READ', $this->field($attempt, 'failureStage'));
-            self::assertNull($this->field($attempt, 'failureSqlState'));
-            self::assertNull($this->field($attempt, 'failureDriverCode'));
-            self::assertSame('CONFIRMED', $this->field($attempt, 'cleanupStatus'));
+            $this->assertOwnedReadFailureWithoutDriverFacts($attempt);
         }
 
         [$reader, $table] = $this->connectWithPaginationTable();
@@ -369,13 +364,33 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
         $attempt = new $class();
         $primary = new \TypeError('thrown by the mapper');
         $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), static fn(array $row): never => throw $primary));
+        $leaked = $reader->inTransaction(); // Observed before any fixture cleanup.
+        $this->emergencyRollback($reader);
+
+        self::assertFalse($leaked, 'The library rolled the owned transaction back.');
+        self::assertSame($primary, $failure);
+        $this->assertOwnedReadFailureWithoutDriverFacts($attempt);
+    }
+
+    /** The owned receipt of a mapper-boundary Read failure: rolled back, idle, no Host action, no driver facts. */
+    private function assertOwnedReadFailureWithoutDriverFacts(PdoOneShotPageReadAttempt|PdoPageReadAttempt $attempt): void
+    {
+        self::assertSame('OWNED', $this->field($attempt, 'scope'));
+        self::assertSame('ROLLED_BACK', $this->field($attempt, 'transactionOutcome'));
+        self::assertSame('IDLE_OBSERVED', $this->field($attempt, 'connectionObservation'));
+        self::assertSame('NONE', $this->field($attempt, 'hostAction'));
+        self::assertSame('READ', $this->field($attempt, 'failureStage'));
+        self::assertNull($this->field($attempt, 'failureSqlState'));
+        self::assertNull($this->field($attempt, 'failureDriverCode'));
+        self::assertSame('CONFIRMED', $this->field($attempt, 'cleanupStatus'));
+    }
+
+    /** Fixture safety net only; it is never library proof, and the library's own observation is taken first. */
+    private function emergencyRollback(PDO $reader): void
+    {
         if ($reader->inTransaction()) {
             $reader->rollBack();
         }
-
-        self::assertSame($primary, $failure);
-        self::assertSame('READ', $this->field($attempt, 'failureStage'));
-        self::assertNull($this->field($attempt, 'failureSqlState'));
     }
 
     /**
@@ -388,27 +403,31 @@ final class PdoOneShotPageReadAttemptIntegrationTest extends PaginationIntegrati
     #[DataProvider('facades')]
     public function testHostManagedInvalidMapperOutputIsRefusedByTheEngineValidator(string $class, string $refusal): void
     {
-        [$reader, $table] = $this->connectWithPaginationTable();
-        $this->insertMultiTenantDataset($reader, $table);
-        self::assertTrue($reader->beginTransaction());
+        foreach ([5, null] as $value) {
+            // An independent Host transaction per value: the Host resolves each scope before any further SQL.
+            [$reader, $table] = $this->connectWithPaginationTable();
+            $this->insertMultiTenantDataset($reader, $table);
+            self::assertTrue($reader->beginTransaction());
+            $attempt = new $class(PageReadPolicyEnum::SnapshotOrHostTransaction);
 
-        try {
-            foreach ([5, null] as $value) {
-                $attempt = new $class(PageReadPolicyEnum::SnapshotOrHostTransaction);
+            try {
                 $failure = $this->thrownBy(fn() => $attempt->run($reader, $this->descriptor($table), new PageRequest(), $this->config(), $this->invalidMapper($value)));
+                $stillHostOwned = $reader->inTransaction();
 
                 self::assertSame(PaginationExecutionException::class, $failure::class);
                 self::assertSame('Pagination mapper must return array or object.', $failure->getMessage());
                 self::assertSame('HOST_MANAGED', $this->field($attempt, 'scope'));
                 self::assertSame('NOT_OWNED', $this->field($attempt, 'transactionOutcome'));
+                self::assertSame('ACTIVE_OBSERVED', $this->field($attempt, 'connectionObservation'));
+                self::assertSame('RESOLVE_HOST_SCOPE', $this->field($attempt, 'hostAction'));
                 self::assertSame('READ', $this->field($attempt, 'failureStage'));
                 self::assertNull($this->field($attempt, 'failureSqlState'));
                 self::assertNull($this->field($attempt, 'failureDriverCode'));
-                self::assertTrue($reader->inTransaction(), 'The Host scope is left to the Host.');
-            }
-        } finally {
-            if ($reader->inTransaction()) {
-                $reader->rollBack();
+                self::assertSame('CONFIRMED', $this->field($attempt, 'cleanupStatus'));
+                self::assertTrue($stillHostOwned, 'The Host scope is left to the Host.');
+            } finally {
+                // The Host resolves the scope as the receipt requires, before any next SQL.
+                $this->emergencyRollback($reader);
             }
         }
     }

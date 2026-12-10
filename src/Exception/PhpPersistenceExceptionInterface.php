@@ -24,12 +24,15 @@ use Throwable;
  * The marker does not cover every refusal or failure a package entry point can
  * throw. Native engine errors are not marker exceptions. Neither are the native
  * LogicException lifecycle refusals that the retained legacy contracts keep
- * (DEP-001 to DEP-003 in DEPRECATIONS.md): the legacy PdoTransactionAttempt and
- * PdoPageReadAttempt facades refuse a repeated or reentrant use, serialization
- * and restoration with a native LogicException, and a default-constructed
- * PdoSafeMatchedMutationAttempt refuses a repeated or reentrant use the same way.
- * Only those lifecycle contracts are deprecated, not the PdoSafeMatchedMutationAttempt
- * class itself. The replacements throw lifecycle exceptions that do carry the
+ * (DEP-001 to DEP-003 in DEPRECATIONS.md, which is canonical): the legacy
+ * PdoTransactionAttempt and PdoPageReadAttempt facades refuse a repeated or
+ * reentrant use, serialization and restoration with a native LogicException, and
+ * a default-constructed PdoSafeMatchedMutationAttempt refuses a repeated or
+ * reentrant use the same way. DEP-001 and DEP-003 deprecate the complete legacy
+ * facade classes (PdoTransactionAttempt and PdoPageReadAttempt). DEP-002
+ * deprecates only the default construction and legacy lifecycle contract of
+ * PdoSafeMatchedMutationAttempt, not the class itself, its run(), runByIdentity()
+ * or settlement(). The replacements throw lifecycle exceptions that do carry the
  * marker. A consumer who must catch every failure, package-owned or not, catches
  * Throwable. See the Package Reference exceptions section and the README for the
  * full table.

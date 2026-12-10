@@ -207,14 +207,19 @@ final class TransactionAttemptEvidence
     }
 
     /**
-     * Builds the receipt snapshot from the evidence recorded so far; repeating
-     * it is safe. BEGIN sent without an acknowledged end makes the transaction
-     * Unknown and the cleanup Unconfirmed. A failed or unresolved cleanup is
-     * Unconfirmed, never Confirmed. Without a recorded terminal state nothing
-     * is claimed about the effect or the connection and the Host is asked to
-     * stop and reconcile it. A lost handoff withdraws only the claim of a
-     * cleared connection; acknowledged ends and undos stay. The receipt is
-     * evidence and grants no new authority over the connection.
+     * Builds the receipt snapshot from the evidence recorded so far. BEGIN sent
+     * without an acknowledged end makes the transaction Unknown and the cleanup
+     * Unconfirmed. A failed or unresolved cleanup is Unconfirmed, never Confirmed.
+     * Without a recorded terminal state the snapshot infers no additional,
+     * unproved effect or connection state: the recorded operation outcome and
+     * every acknowledged end or undo remain, while the connection observation
+     * and Host action are conservatively reset to Unconfirmed and
+     * StopAndReconcileConnection, a failure stage may be latched, and a pending
+     * Host savepoint transaction observation may be downgraded to Unknown. A lost
+     * handoff withdraws only the claim of a cleared connection; acknowledged ends
+     * and undos stay. Repeated snapshots are supported at the finalization and
+     * handoff boundary only; this is not a side-effect-free live polling API.
+     * The receipt is evidence and grants no new authority over the connection.
      */
     public function settle(): TransactionAttemptSettlementDTO
     {
@@ -229,7 +234,7 @@ final class TransactionAttemptEvidence
             $cleanup = Cleanup::Confirmed;
         }
         if (! $this->terminal) {
-            // No recorded terminal state: claim nothing about the effect or the connection.
+            // No recorded terminal state: infer nothing further; recorded operation and acknowledged ends stay, the rest is conservatively reset.
             $this->failureStage ??= $this->stage === Stage::Admission ? Stage::Lifecycle : $this->stage;
             $this->observation = Observation::Unconfirmed;
             $this->action = HostAction::StopAndReconcileConnection;

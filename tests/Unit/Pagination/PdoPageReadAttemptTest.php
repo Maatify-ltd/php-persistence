@@ -319,9 +319,12 @@ final class PdoPageReadAttemptTest extends TestCase
         $evidence->scope(PageReadScopeEnum::Owned);
         $evidence->startSent();
         $evidence->enter(PageReadFailureStageEnum::Read);
-        $evidence->failed(new HostRaisedPdoException('first'), ['HY000', 2013]);
+        $first = new HostRaisedPdoException('first');
+        $evidence->failed($first, ['HY000', 2013]);
         $evidence->cleanupFailed(PageReadFailureStageEnum::Rollback, new HostRaisedPdoException('cleanup'), ['08S01', 2006]);
         $receipt = $evidence->settle();
+
+        self::assertGreaterThan(0, $first->accessorReads, 'Witness control: a driver-boundary failure does reach the accessor, so the witness observes access.');
 
         self::assertSame([PageReadFailureStageEnum::Read, 'HY000', 2013], [$receipt->failureStage, $receipt->failureSqlState, $receipt->failureDriverCode]);
         self::assertSame([PageReadFailureStageEnum::Rollback, '08S01', 2006], [$receipt->cleanupFailureStage, $receipt->cleanupSqlState, $receipt->cleanupDriverCode]);
@@ -346,6 +349,9 @@ final class PdoPageReadAttemptTest extends TestCase
         $mapper->scope(PageReadScopeEnum::Owned);
         $mapper->enter(PageReadFailureStageEnum::Read);
         $mapper->mapperFailed();
+        $witnessed = new HostRaisedPdoException('mapper');
+        $mapper->failed($witnessed, ['HY000', 2013]);
+        self::assertSame(0, $witnessed->accessorReads, 'A latched mapper failure never reads the Throwable diagnostics.');
         $readable = new PDOException('mapper');
         $readable->errorInfo = ['23000', 1062, 'dup'];
         $mapper->failed($readable, ['HY000', 2013]);
