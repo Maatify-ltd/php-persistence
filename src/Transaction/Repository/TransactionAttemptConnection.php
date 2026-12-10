@@ -76,6 +76,25 @@ final class TransactionAttemptConnection
         return $this->pdo->inTransaction();
     }
 
+    /**
+     * Sends one control or probe statement. Evidence from earlier calls is
+     * reset first, and the gate check of a bound holder runs before any
+     * dispatch: a holder whose authority is no longer current refuses before any
+     * driver call. The dispatch marker is optional. When one is registered it
+     * runs once, immediately before the statement reaches the driver, so a
+     * refusal never marks a statement that was not sent.
+     *
+     * A thrown failure propagates unchanged. Only a bound holder attempts to keep
+     * verified same-handle driver facts for it, best effort and only while its
+     * authority is proven current before and after the read, and those facts may
+     * be null. A return of false is a reported
+     * failure, and the two paths differ: the bound path reads the facts best
+     * effort, while the unbound path keeps its existing diagnostic read of the
+     * handle's errorInfo(), which is not guarded and may itself throw. So not
+     * every false result is guaranteed to yield facts, and the capture is not
+     * uniform across the two paths. See captureThrown() and driver() for the
+     * bound holder.
+     */
     public function exec(string $sql): int|false
     {
         $this->facts = [null, null];

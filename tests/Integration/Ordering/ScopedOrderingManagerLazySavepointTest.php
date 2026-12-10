@@ -685,6 +685,14 @@ final class ScopedOrderingManagerLazySavepointTest extends IntegrationTestCase
         );
     }
 
+    /**
+     * Waits for up to 15 seconds until the control connection sees the named
+     * partner connection running a locking read (a statement containing
+     * FOR UPDATE). The process list is polled, so the test continues as soon
+     * as the partner is at the lock request and never depends on a fixed
+     * delay. It proves the request was issued, not that it will remain blocked.
+     * The test fails if the partner never reaches the locking read.
+     */
     private function awaitBlockedPartner(string $connectionId): void
     {
         $deadline = microtime(true) + 15;

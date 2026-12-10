@@ -21,6 +21,7 @@ use Maatify\PhpPersistence\Pagination\Exception\InvalidPaginationQueryException;
 use Maatify\PhpPersistence\Pagination\Exception\PaginationExecutionException;
 use PDO;
 use PDOStatement;
+use SensitiveParameter;
 use Throwable;
 
 /**
@@ -103,6 +104,26 @@ final class PageReadAttemptExecution
     }
 
     /**
+     * Admission, policy and ownership selection of one page read.
+     * - Admission checks the connection attributes only. A failure of that
+     *   check, or an ineligible connection, is a refusal before the preflight:
+     *   nothing is observed (NotObserved) and no Host action is owed (None).
+     * - Any failure in the preflight, which covers both state reads
+     *   (inTransaction() before and after) and the session-settings read, is
+     *   uncertain: the observation is Unconfirmed and the Host is asked to
+     *   StopAndReconcileConnection. A release of a cursor that may have been
+     *   opened is attempted where it applies. That attempt may itself be refused
+     *   or may record a cleanup failure, so success of the release is never
+     *   claimed here, and the first Throwable stays primary.
+     * - Once the preflight completed, the driver state must agree across it. A
+     *   changed state is an observed disagreement: the scope is left to the Host
+     *   (ResolveHostScope) and it is never an idle admission.
+     * - The Host scope is chosen only after the policy has allowed it. An active
+     *   transaction, or autocommit off, is Host-managed. The strict policy
+     *   refuses it with the observed state and no Host action; otherwise the
+     *   Host-managed read runs. An idle session with autocommit on is Owned.
+     * The receipt reports what was observed and creates no new authority.
+     *
      * @template TItem of array<array-key, mixed>|object
      * @param callable(array<string, mixed>): TItem $mapper
      * @return PageResultDTO<TItem>
@@ -201,7 +222,7 @@ final class PageReadAttemptExecution
         $evidence->scope(Scope::HostManaged);
         $evidence->enter(Stage::Read);
         try {
-            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $mapper, $resources);
+            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $this->boundary($mapper, $evidence), $resources);
         } catch (Throwable $failure) {
             $this->failedAt($connection, $resources, $evidence, $failure);
             if (! $this->releaseAfterFailure($connection, $resources, $evidence)) {
@@ -274,7 +295,7 @@ final class PageReadAttemptExecution
 
         $evidence->enter(Stage::Read);
         try {
-            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $mapper, $resources);
+            $page = (new PdoPaginationExecution())->paginateOn($connection, $query, $request, $config, $this->boundary($mapper, $evidence), $resources);
         } catch (Throwable $failure) {
             $this->failedAt($connection, $resources, $evidence, $failure);
             $this->rollBackAfterReadFailure($connection, $resources, $evidence, $session);
@@ -359,6 +380,43 @@ final class PageReadAttemptExecution
 
         $evidence->cleanupConfirmed();
         $evidence->finish(Consistency::NotEstablished, Observation::IdleObserved, HostAction::None);
+    }
+
+    /**
+     * Wraps the Host mapper at its actual invocation boundary. A Throwable the
+     * mapper itself throws is an external failure: the first failure is latched
+     * as a Read failure with no driver facts, and the exact same object is
+     * rethrown. Its diagnostics are never read to decide where it came from, so
+     * a PDOException with readable errorInfo, or one raised by another resource
+     * the mapper uses, cannot supply the receipt's SQLSTATE or driver code.
+     * Failures of the library's own driver calls do not pass through here and
+     * keep their existing diagnostic precedence. The mapper receives the same
+     * row and is called the same number of times; this adds no driver call.
+     *
+     * The wrapper is return-transparent: it declares no native return type, so
+     * whatever the mapper returns reaches the engine unchanged and the engine's
+     * single validator (assertMappedItem) alone refuses an invalid result with
+     * the package exception. A value the mapper returns is never retyped here,
+     * and a TypeError the mapper itself throws is external and keeps its identity.
+     *
+     * @template TItem of array<array-key, mixed>|object
+     * @param callable(array<string, mixed>): TItem $mapper
+     * @return Closure(array<string, mixed>): TItem
+     */
+    private function boundary(callable $mapper, PageReadEvidence $evidence): Closure
+    {
+        $guarded = static function (#[SensitiveParameter] array $row) use ($mapper, $evidence) {
+            /** @var array<string, mixed> $row The paginator passes only associative data rows. */
+            try {
+                return $mapper($row);
+            } catch (Throwable $failure) {
+                $evidence->mapperFailed();
+
+                throw $failure;
+            }
+        };
+
+        return $guarded;
     }
 
     /**

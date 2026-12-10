@@ -45,6 +45,13 @@ final class PageReadEvidence
         $this->stage = $stage;
     }
 
+    /**
+     * Records the transaction scope this attempt runs in. A Host-managed scope
+     * belongs to the Host, so its outcome is NotOwned from the start and the
+     * attempt never claims to have committed or rolled it back. Recording the
+     * scope is evidence only: it grants neither the attempt nor the Host any
+     * new authority over the connection.
+     */
     public function scope(Scope $scope): void
     {
         $this->scope = $scope;
@@ -83,6 +90,21 @@ final class PageReadEvidence
     }
 
     /**
+     * Latches the first failure as thrown by the Host mapper: a Read failure
+     * with no driver facts. The mapper's Throwable is external, so its
+     * diagnostics are not read and no code is taken from it, even when it is a
+     * PDOException with valid errorInfo. A failure already recorded is never
+     * replaced, and a later failed() call for the same Throwable is a no-op.
+     */
+    public function mapperFailed(): void
+    {
+        if ($this->failureStage !== null) {
+            return;
+        }
+        $this->failureStage = Stage::Read;
+    }
+
+    /**
      * Records the first cleanup command that failed, with its own driver
      * facts. A later cleanup failure never replaces it.
      *
@@ -118,6 +140,18 @@ final class PageReadEvidence
         $this->terminal = true;
     }
 
+    /**
+     * Builds the receipt from the evidence recorded so far. It is conservative:
+     * - START sent without an acknowledged end makes the outcome Unknown and
+     *   the cleanup Unconfirmed, whatever the terminal path;
+     * - a cleanup that failed or could not be attempted is Unconfirmed, and
+     *   only otherwise-clean, confirmed cleanup is reported as Confirmed;
+     * - an attempt with no recorded terminal state (for example a destroyed
+     *   suspended Fiber) claims nothing about consistency or the connection
+     *   and asks the Host to stop and reconcile it.
+     * Acknowledged ends are never erased. The receipt is evidence for the
+     * Host; it creates no authority to keep using the connection.
+     */
     public function settle(): PageReadSettlementDTO
     {
         $cleanup = Cleanup::NotNeeded;
@@ -163,13 +197,25 @@ final class PageReadEvidence
      *
      * A thrown driver error carries its own errorInfo. Any other Throwable
      * uses only the facts recorded at a holder call that reported failure.
+     * Reading that diagnostic is best effort and happens once: an extensible
+     * Host class may throw from its accessor, and that secondary failure
+     * never replaces the first Throwable or interrupts cleanup. The boundary
+     * facts, or no facts at all, are used instead; no code is invented.
      *
      * @param array{?string, ?int} $boundaryFacts
      * @return array{?string, ?int}
      */
     private static function facts(Throwable $failure, array $boundaryFacts): array
     {
-        $info = $failure instanceof PDOException && is_array($failure->errorInfo) ? $failure->errorInfo : $boundaryFacts;
+        $info = $boundaryFacts;
+        if ($failure instanceof PDOException) {
+            try {
+                $thrown = $failure->errorInfo;
+                $info = is_array($thrown) ? $thrown : $boundaryFacts;
+            } catch (Throwable) {
+                $info = $boundaryFacts;
+            }
+        }
         $state = $info[0] ?? null;
         $code = $info[1] ?? null;
 

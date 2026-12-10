@@ -6,7 +6,25 @@ namespace Maatify\PhpPersistence\Tests\Integration\Support;
 
 use RuntimeException;
 
-/** Whitelists same-session confirmation after a real 1205 until the Host observes retirement. */
+/**
+ * Test-only relay state for a real lock wait timeout (1205) on a Host-owned
+ * connection. After that timeout the library may confirm the same session
+ * with exactly two read-only probe queries and nothing else, until the Host
+ * observes the connection retirement.
+ *
+ * The fence inspects the relayed protocol commands: a statement close is
+ * allowed because it performs no SQL; a prepare is allowed only for the next
+ * expected probe text; an execute is allowed only for the id the server
+ * returned for that prepared probe. Any other SQL or driver command throws.
+ * observeResponse() checks only that the server's prepare reply has the shape of
+ * a successful prepare and reads the id from it. It does not look at the reply
+ * to an execute and does not decide the outcome of any confirmation.
+ * complete() counts accepted execute dispatches: it is true once the two
+ * expected probe executions were let through, not once they succeeded or once
+ * the library accepted their results. The fence is a restriction on what may be
+ * relayed and never grants authorization. It does not model the server and
+ * makes no claim beyond these limits.
+ */
 final class MatchedTimeoutRelayFence
 {
     private const string SESSION_PROBE = 'SELECT CONNECTION_ID(), @@SESSION.autocommit, VERSION(), @@SESSION.sql_mode, '

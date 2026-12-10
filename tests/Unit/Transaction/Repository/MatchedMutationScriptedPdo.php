@@ -165,6 +165,21 @@ final class MatchedMutationScriptedPdo extends PDO
         return $this->active;
     }
 
+    /**
+     * Accepts only the library's transaction-control statements and records
+     * them in the control ledger; any other statement is an unexpected control
+     * and throws a LogicException. Every accepted control goes through fault(),
+     * which first records the call, runs the optional onEvent callback and
+     * applies the scripted hostLossAt and hostStartAt changes to the simulated
+     * activity, and only then resolves the scripted fault. A scripted fault that
+     * is false makes the control report failure by returning false, as a driver
+     * that reports without throwing, and a scripted Throwable is thrown. Those
+     * callbacks and host-change points can therefore alter the activity at a
+     * fault point regardless of the control. Without a fault the simulated
+     * activity then changes only for BEGIN, COMMIT and ROLLBACK (savepoint
+     * statements leave it unchanged), on top of any such scripted change. It
+     * models no server.
+     */
     public function exec(string $statement): int|false
     {
         $this->controlSql[] = $statement;
@@ -214,6 +229,18 @@ final class MatchedMutationScriptedPdo extends PDO
         throw new LogicException("Unexpected control $attempt.");
     }
 
+    /**
+     * Answers only the known session probes and the Host's own trusted resource
+     * and read statements; any other query is an unexpected probe and throws.
+     * The call goes through fault() first, so the same onEvent callback and
+     * hostLossAt and hostStartAt changes apply at this fault point. A scripted
+     * fault for that probe that is false returns false, and a scripted
+     * Throwable is thrown. Otherwise it returns a scripted statement. The rows
+     * are chosen in this order: the per-probe queryRows override for the probe
+     * name, if any, wins; only without one are the rows built from the
+     * per-occurrence sessionValues entry, falling back to the simulated session
+     * defaults. It never reaches a server.
+     */
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
         $name = match (true) {

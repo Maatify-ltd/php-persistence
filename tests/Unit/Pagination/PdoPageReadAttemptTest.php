@@ -29,6 +29,7 @@ use Maatify\PhpPersistence\Pagination\ValueObject\SortWhitelist;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadFactsStatement;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadFalseCloseStatement;
 use Maatify\PhpPersistence\Tests\Support\Pagination\PageReadThrowingCloseStatement;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\HostRaisedPdoException;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -306,6 +307,69 @@ final class PdoPageReadAttemptTest extends TestCase
         $ended->finish(PageReadConsistencyEnum::NotEstablished, PageReadConnectionObservationEnum::Unconfirmed, PageReadHostActionEnum::StopAndReconcileConnection);
         $endedReceipt = $ended->settle();
         self::assertSame([PageReadTransactionOutcomeEnum::Committed, PageReadCleanupStatusEnum::NotNeeded], [$endedReceipt->transactionOutcome, $endedReceipt->cleanupStatus], 'No rollback is owed after an acknowledged end.');
+    }
+
+    /**
+     * SD-R01: reading a failure's diagnostics is best effort. When the accessor throws,
+     * the recorded facts fall back to the boundary facts (or stay empty) and no code is invented.
+     */
+    public function testUnreadableDiagnosticsFallBackToBoundaryFactsAndNeverThrow(): void
+    {
+        $evidence = new PageReadEvidence();
+        $evidence->scope(PageReadScopeEnum::Owned);
+        $evidence->startSent();
+        $evidence->enter(PageReadFailureStageEnum::Read);
+        $first = new HostRaisedPdoException('first');
+        $evidence->failed($first, ['HY000', 2013]);
+        $evidence->cleanupFailed(PageReadFailureStageEnum::Rollback, new HostRaisedPdoException('cleanup'), ['08S01', 2006]);
+        $receipt = $evidence->settle();
+
+        self::assertGreaterThan(0, $first->accessorReads, 'Witness control: a driver-boundary failure does reach the accessor, so the witness observes access.');
+
+        self::assertSame([PageReadFailureStageEnum::Read, 'HY000', 2013], [$receipt->failureStage, $receipt->failureSqlState, $receipt->failureDriverCode]);
+        self::assertSame([PageReadFailureStageEnum::Rollback, '08S01', 2006], [$receipt->cleanupFailureStage, $receipt->cleanupSqlState, $receipt->cleanupDriverCode]);
+
+        $empty = new PageReadEvidence();
+        $empty->scope(PageReadScopeEnum::Owned);
+        $empty->enter(PageReadFailureStageEnum::Read);
+        $empty->failed(new HostRaisedPdoException('first'));
+        $empty->cleanupFailed(PageReadFailureStageEnum::Rollback, new HostRaisedPdoException('cleanup'));
+        $emptyReceipt = $empty->settle();
+
+        self::assertSame(PageReadFailureStageEnum::Read, $emptyReceipt->failureStage);
+        self::assertSame([null, null, null, null], [$emptyReceipt->failureSqlState, $emptyReceipt->failureDriverCode, $emptyReceipt->cleanupSqlState, $emptyReceipt->cleanupDriverCode], 'No driver facts are invented.');
+        self::assertSame(PageReadFailureStageEnum::Rollback, $emptyReceipt->cleanupFailureStage);
+    }
+
+    public function testMapperFailureLatchesReadWithNoFactsAndDriverFailuresKeepTheirDiagnostics(): void
+    {
+        // F146-05: a latched mapper failure is never replaced and takes no facts, even when a
+        // later failed() call carries a readable, valid PDOException for the same boundary.
+        $mapper = new PageReadEvidence();
+        $mapper->scope(PageReadScopeEnum::Owned);
+        $mapper->enter(PageReadFailureStageEnum::Read);
+        $mapper->mapperFailed();
+        $witnessed = new HostRaisedPdoException('mapper');
+        $mapper->failed($witnessed, ['HY000', 2013]);
+        self::assertSame(0, $witnessed->accessorReads, 'A latched mapper failure never reads the Throwable diagnostics.');
+        $readable = new PDOException('mapper');
+        $readable->errorInfo = ['23000', 1062, 'dup'];
+        $mapper->failed($readable, ['HY000', 2013]);
+        $receipt = $mapper->settle();
+        self::assertSame([PageReadFailureStageEnum::Read, null, null], [$receipt->failureStage, $receipt->failureSqlState, $receipt->failureDriverCode]);
+
+        // A genuine driver failure keeps the existing precedence and filtering.
+        $driver = new PageReadEvidence();
+        $driver->scope(PageReadScopeEnum::Owned);
+        $driver->enter(PageReadFailureStageEnum::Read);
+        $driver->failed($readable, ['HY000', 2013]);
+        $driverReceipt = $driver->settle();
+        self::assertSame(['23000', 1062], [$driverReceipt->failureSqlState, $driverReceipt->failureDriverCode]);
+
+        $returned = new PageReadEvidence();
+        $returned->enter(PageReadFailureStageEnum::Read);
+        $returned->failed(new RuntimeException('false return'), ['08S01', 2006]);
+        self::assertSame(['08S01', 2006], [$returned->settle()->failureSqlState, $returned->settle()->failureDriverCode]);
     }
 
     private function closeFailingStatement(): PaginationStatement

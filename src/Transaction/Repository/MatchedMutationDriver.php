@@ -445,6 +445,17 @@ final class MatchedMutationDriver
         }
     }
 
+    /**
+     * Executes a prepared statement. With $gated false the caller has already
+     * passed the authority gate for this stage. The target UPDATE path orders
+     * that as: final gate, then the possible-dispatch marker ($beforeDispatch,
+     * registered by the caller), then this actual execute, with no further gate
+     * and no other driver interaction between the marker and the execute. The
+     * marker only records that a dispatch may follow; it is not a new
+     * authorization. The flag is a dispatch precondition, not an independent
+     * permission to use the connection. A statement that the driver did not
+     * acknowledge is an unacknowledged failure.
+     */
     private function execute(#[SensitiveParameter] MatchedMutationStatementHandle $statement, Stage $stage, Site $site, bool $gated = true): void
     {
         if ($gated) {
@@ -536,6 +547,13 @@ final class MatchedMutationDriver
         }
     }
 
+    /**
+     * Best-effort observation of whether the driver reports failures by
+     * exception, used only to decide if thrown diagnostics may be trusted. It
+     * needs a gate that is open (a refused gate is not recorded here) and any
+     * Throwable while reading the mode yields false. It is not a permission to
+     * use the connection and never replaces the failure being diagnosed.
+     */
     private function driverThrowsExceptions(): bool
     {
         try {

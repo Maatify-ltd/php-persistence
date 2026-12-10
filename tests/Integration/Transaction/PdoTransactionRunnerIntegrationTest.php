@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Tests\Integration\Transaction;
 
 use Maatify\PhpPersistence\Tests\Integration\IntegrationTestCase;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\HostRaisedPdoException;
 use Maatify\PhpPersistence\Transaction\Repository\PdoTransactionRunner;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -60,6 +61,34 @@ final class PdoTransactionRunnerIntegrationTest extends IntegrationTestCase
         self::assertSame($failure, $thrown);
         self::assertFalse($pdo->inTransaction());
         self::assertSame([], $this->values($pdo, $table));
+        self::assertSame([], $this->values($reader, $table));
+    }
+
+    /**
+     * SD-R02 on a real server: with deadlock retry enabled, a callback Throwable whose
+     * diagnostics cannot be read is neither classified as a deadlock nor replayed. The
+     * exact Throwable is rethrown after the real rollback.
+     */
+    public function testUnreadableDiagnosticsOnARetryEnabledRunnerRollBackAndRethrowTheExactThrowable(): void
+    {
+        $pdo = $this->connect();
+        $reader = $this->connect();
+        $table = $this->createTable($pdo);
+        $failure = new HostRaisedPdoException('host raised');
+        $calls = 0;
+
+        $callback = function () use ($pdo, $table, $failure, &$calls): never {
+            $calls++;
+            $pdo->exec('INSERT INTO `' . $table . '` (id, v) VALUES (1, 10)');
+
+            throw $failure;
+        };
+
+        $thrown = $this->catchThrowable(fn() => (new PdoTransactionRunner($pdo, 3))->run($callback));
+
+        self::assertSame($failure, $thrown);
+        self::assertSame(1, $calls, 'No replay.');
+        self::assertFalse($pdo->inTransaction());
         self::assertSame([], $this->values($reader, $table));
     }
 

@@ -143,6 +143,13 @@ final class PdoSnapshotPaginator
         throw new SnapshotPaginationException('A snapshot operation cannot be restored from serialized data.');
     }
 
+    /**
+     * Distinguishes a known ineligible connection from an uncertain observation.
+     * A readable non-mysql driver, or a readable error mode other than
+     * exception, is known to be ineligible and returns false. A driver name or
+     * error mode that cannot be read as an expected value is not evidence of
+     * ineligibility: it is uncertain and throws instead of guessing.
+     */
     private function hasEligibleDriver(PDO $pdo): bool
     {
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
