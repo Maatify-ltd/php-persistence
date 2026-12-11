@@ -6,7 +6,7 @@ WU-6 implemented the Transaction rows (T-07, T-08, T-20 to T-26) exactly as mapp
 
 B1 adds an independent opt-in configuration and three methods on `ProtectedScopedOrderingManager`. The legacy rows below preserve their signatures, defaults and SQL. See the [B1 contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#541-protected-unique-safe-ordering-b1).
 
-The Unreleased D1 addition is inventoried in [Guarded non-strict matched mutation — verification](./GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md). Its only public addition to `PdoSafeMatchedMutationAttempt` is the identity-only `withGuardedNonStrict(): self` factory. The separate Unreleased U2 unit of #136 ([DEC-049](../decisions/DEC-049-matched-mutation-lifecycle-refusals.md)) adds `withLifecycleFailures(): self` and a deprecated no-op constructor marker (DEP-002), and amends the lifecycle refusal of the D1 factory; the same verification map records its evidence. The historical rows below and published `1.0.0`/`1.1.0` contracts stay unchanged.
+The D1 addition, published in `1.2.0`, is inventoried in [Guarded non-strict matched mutation — verification](./GUARDED_NON_STRICT_MATCHED_MUTATION_VERIFICATION.md). Its only public addition to `PdoSafeMatchedMutationAttempt` is the identity-only `withGuardedNonStrict(): self` factory. The separate U2 unit of #136 ([DEC-049](../decisions/DEC-049-matched-mutation-lifecycle-refusals.md)), also published in `1.2.0`, adds `withLifecycleFailures(): self` and a deprecated no-op constructor marker (DEP-002), and amends the lifecycle refusal of the D1 factory, which no earlier release contained; the same verification map records its evidence. The historical rows below and published `1.0.0`/`1.1.0` contracts stay unchanged.
 
 ## 1. Sources and how to reproduce
 

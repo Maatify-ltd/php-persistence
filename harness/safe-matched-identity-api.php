@@ -133,7 +133,7 @@ try {
     $missing = new Attempt();
     identityAssert(!$missing->runByIdentity($pdo, $plan, ['tenant_id' => 1, 'code' => 'none', 'token' => 'x'], ['label' => 'x']) && $missing->settlement() instanceof MatchedMutationSettlementDTO, 'A missing identity returns false with a receipt');
 
-    // Lifecycle refusals (Unreleased): the published default keeps LogicException; both new profiles use the package refusal.
+    // Lifecycle refusals (Added in 1.2.0): the published default keeps LogicException; both new profiles use the package refusal.
     // The refusal precedes validation, claim and driver access, and never replaces the first receipt.
     $absent = ['tenant_id' => 1, 'code' => 'none', 'token' => 'x'];
     foreach (['default' => [new Attempt(), false], 'lifecycle' => [Attempt::withLifecycleFailures(), true], 'guarded' => [Attempt::withGuardedNonStrict(), true]] as $profile => [$subject, $package]) {

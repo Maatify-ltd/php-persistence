@@ -100,7 +100,7 @@ final class PdoSafeMatchedMutationAttempt
      * The integer run() and eligible strict calls retain their established admission and execution behavior.
      *
      * This profile also uses the package lifecycle refusal {@see TransactionLifecycleException} for both entry points,
-     * like withLifecycleFailures(). It was unpublished, so this is an explicit amendment of its earlier native refusal
+     * like withLifecycleFailures(). It was not in any published release before 1.2.0, so this is an explicit amendment of its earlier unreleased native refusal
      * (DEC-049, which supersedes DEC-047, amends its one-shot lifecycle clause). Default instances keep the native LogicException.
      *
      * On that guarded identity call, library-detected nonzero/malformed diagnostic counts or an unacknowledged
@@ -251,7 +251,7 @@ final class PdoSafeMatchedMutationAttempt
     {
         if ($this->started) {
             // The corrected refusal is selected by either flag, so a guarded instance restored from an intermediate
-            // pre-U2 candidate (guardedNonStrict set, no lifecycleFailures field) still refuses with the package type.
+            // pre-U2 state that was never published (guardedNonStrict set, no lifecycleFailures field) still refuses with the package type.
             throw $this->lifecycleFailures || $this->guardedNonStrict
                 ? new TransactionLifecycleException('A matched mutation attempt can only be started once.')
                 : new LogicException('A matched mutation attempt can only be started once.');

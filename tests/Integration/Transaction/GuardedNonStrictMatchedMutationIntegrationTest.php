@@ -265,7 +265,7 @@ final class GuardedNonStrictMatchedMutationIntegrationTest extends IntegrationTe
         }
     }
 
-    /** Default and strict profiles refuse non-strict sessions; guarded keeps strict-only run(); each profile has its own lifecycle refusal type (the guarded one is an intentional, unpublished delta). */
+    /** Default and strict profiles refuse non-strict sessions; guarded keeps strict-only run(); each profile has its own lifecycle refusal type (the guarded one corrects its unreleased pre-U2 refusal, before its first publication in 1.2.0). */
     public function testDefaultAndStrictProfilesRefuseNonStrictAndEachProfileKeepsItsOwnLifecycleRefusal(): void
     {
         $pdo = $this->connection();

@@ -168,7 +168,7 @@ The original work units also required verification of the legacy source commit (
 
 ## 10. First-Stable preparation (historical record)
 
-This section records how the first Stable `1.0.0` was prepared. It is history: `1.0.0` and `1.1.0` are published. The current pin and its adoption are in [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) and [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md), and the release verification of an exact target is in [Release Artifact Verification](../guides/RELEASE_ARTIFACT_VERIFICATION.md).
+This section records how the first Stable `1.0.0` was prepared. It is history: `1.0.0`, `1.1.0` and `1.2.0` are published. The current pin and its adoption are in [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) and [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md), and the release verification of an exact target is in [Release Artifact Verification](../guides/RELEASE_ARTIFACT_VERIFICATION.md).
 
 The standards upgrade in [DEC-029](../decisions/DEC-029-selective-pinned-standards-upgrade.md) was completed before `1.0.0`. [DEC-030](../decisions/DEC-030-successor-transition-before-first-stable.md) recorded the ownership boundary before Stable publication and retained separate authorization for consumer migration and the legacy package lifecycle.
 

@@ -424,13 +424,14 @@ final class IntegrationInfrastructureTest extends TestCase
         [, $following] = array_pad(explode("\n  release-artifact:\n", $workflow, 2), 2, '');
         [$job] = explode("\n  exploratory:\n", $following, 2);
         $verificationSteps = explode('      - uses: actions/checkout@', $job);
-        self::assertCount(5, $verificationSteps);
-        [, $current, $latest, $stable, $historical] = $verificationSteps;
+        self::assertCount(6, $verificationSteps);
+        [, $current, $newest, $latest, $stable, $historical] = $verificationSteps;
 
         // The current checkout supplies the floor-enforcing PHP setup and the guard; tags supply only their verifiers.
         self::assertStringNotContainsString('ref:', $current);
         self::assertStringContainsString("      - uses: ./.github/actions/setup-php-composer\n", $current);
         foreach ([
+            [$newest, 'v1.2.0', 'published-1.2.0', '2b8c10cd4d969d104c424d87b6f5a9cb4425285c', '1.2.0'],
             [$latest, 'v1.1.0', 'published-1.1.0', '41bf988a10af522168de18a835947309b03b8376', '1.1.0'],
             [$stable, 'v1.0.0', 'published-1.0.0', 'c6aeab8863aa34a43387d0698c42e50841cfa263', '1.0.0'],
             [$historical, 'v1.0.0-rc.2', 'published-rc2', '71dc61548e48fd053376db69149a00bc87069b70', '1.0.0-rc.2'],
@@ -448,6 +449,7 @@ final class IntegrationInfrastructureTest extends TestCase
 
         $guide = self::read('docs/guides/RELEASE_ARTIFACT_VERIFICATION.md');
         $documented = [
+            ['published-1.2.0', 'v1.2.0', '1.2.0', '2b8c10cd4d969d104c424d87b6f5a9cb4425285c'],
             ['published-1.1.0', 'v1.1.0', '1.1.0', '41bf988a10af522168de18a835947309b03b8376'],
             ['published-1.0.0', 'v1.0.0', '1.0.0', 'c6aeab8863aa34a43387d0698c42e50841cfa263'],
             ['published-rc2', 'v1.0.0-rc.2', '1.0.0-rc.2', '71dc61548e48fd053376db69149a00bc87069b70'],
