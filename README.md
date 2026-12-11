@@ -144,7 +144,7 @@ Table and column identifiers passed to `ScopedOrderingConfig` and sort-key ident
 
 ## Examples
 
-Runnable [examples](examples/) cover Transaction, Pagination and Ordering on a real MySQL/MariaDB connection. The [opt-in Snapshot example](examples/pagination_snapshot_usage.php) shows a single page with Host-owned connection settlement. See the [C1 contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#531-optional-c1-snapshot-pagination) for eligibility and usage. The [Host Snapshot B example](examples/pagination_host_snapshot_usage.php) requires an application-owned PDO and page-plan catalog. The links point to the current source checkout; for how that differs from the installed `1.1.0` package and its `v1.1.0` tag, see the [Usage Guide](docs/guides/USAGE_GUIDE.md#published-110-examples-and-the-source-checkout).
+Runnable [examples](examples/) cover Transaction, Pagination and Ordering on a real MySQL/MariaDB connection. The [opt-in Snapshot example](examples/pagination_snapshot_usage.php) shows a single page with Host-owned connection settlement. See the [C1 contract](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#531-optional-c1-snapshot-pagination) for eligibility and usage. The [Host Snapshot B example](examples/pagination_host_snapshot_usage.php) requires an application-owned PDO and page-plan catalog. The links point to the current source checkout; for how that differs from the installed `1.2.0` package and its `v1.2.0` tag (comment text only), see the [Usage Guide](docs/guides/USAGE_GUIDE.md#published-120-examples-and-the-source-checkout); the comparison with the installed `1.1.0` package and its `v1.1.0` tag is in the [Usage Guide](docs/guides/USAGE_GUIDE.md#published-110-examples-and-the-source-checkout).
 
 ## Documentation
 
