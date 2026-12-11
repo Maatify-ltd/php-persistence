@@ -1,10 +1,10 @@
 # PHP Persistence
 
-> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README lists the published release and its installation command.
+> Direct-PDO Transaction, Pagination, and Ordering utilities for MySQL and MariaDB, over a caller-supplied `PDO` connection. The README states the release artifact target, the latest published release at qualification, and the installation command with its conditional resolution.
 
 This map is for package consumers. A file that is visible in the repository, or a member that PHP makes public, is not a Supported Consumer Contract on that basis alone. Do not infer a contract from `src/` internals, private or internal classes, undocumented public members, tests or fixtures, implementation details, or contributor-only files such as `AGENTS.md` and the engineering standards. When the canonical documentation below does not support a claim, do not invent one from the implementation; reading the source to debug or inspect is fine, but it does not create a supported contract.
 
-`composer.json` owns the exact manifest and installation facts: package identity, PHP and extension requirements, dependencies and the production autoload. The Package Reference owns the public runtime and behavioral contract. The Usage Guide explains the workflows and their boundaries. The examples show how to call the documented API and do not create a contract of their own. The README and the Usage Guide say which examples ship in the published release and which exist only in the source checkout.
+`composer.json` owns the exact manifest and installation facts: package identity, PHP and extension requirements, dependencies and the production autoload. The Package Reference owns the public runtime and behavioral contract. The Usage Guide explains the workflows and their boundaries. The examples show how to call the documented API and do not create a contract of their own. The README and the Usage Guide distinguish the release artifact target's examples from those of earlier published versions and explain how to use an exact source checkout.
 
 ## Consumer documentation
 
