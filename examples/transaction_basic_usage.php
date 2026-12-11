@@ -7,11 +7,24 @@ declare(strict_types=1);
  *
  * Demonstrates both outcomes of run():
  * - a package-owned transaction that commits and returns the callback's result;
- * - a package-owned transaction that fails and is rolled back, with the
- *   callback's own exception rethrown unchanged.
+ * - a package-owned transaction whose callback throws: the callback's own
+ *   exception is rethrown unchanged, and this fixture then verifies that no row
+ *   was kept.
+ *
+ * The rollback after a failed callback is best effort in the raw runner (see
+ * Package Reference section 5.1), which swallows a failed state check or
+ * rollback, so the callback's exception alone proves nothing about the
+ * connection. This example proves the rollback only for its own healthy
+ * fixture: the connection is observed idle (no SQL is sent on it) and the row
+ * count is read from a separate fixture connection before anything else is
+ * done. It is not a general guarantee. If that proof cannot be established, the
+ * callback's exception escapes unchanged, and this example never runs further
+ * SQL on that connection: the next scenario starts on a fresh connection. No
+ * connection reuse is certified.
  *
  * The caller-owned example shows a failed callback with successful local
- * undo, followed by the caller committing its earlier write.
+ * undo, proven before it is accepted, followed by the caller committing its
+ * earlier write.
  *
  * Run standalone: php examples/transaction_basic_usage.php
  * Requires a real MySQL/MariaDB connection; see examples/_bootstrap.php.
@@ -65,14 +78,16 @@ try {
     php_persistence_example_assert($persisted === 1, 'the committed invoice row is not visible after run() returned');
     echo "Result   -> committed invoice id={$invoiceId}, visible outside the callback\n";
 
-    // Boundary: a callback failure rolls back the whole owned transaction and the
-    // original Throwable is rethrown unchanged; no row is persisted.
+    // Boundary: the callback's own Throwable is rethrown unchanged. The raw runner's
+    // cleanup is best effort, so the callback's exception is accepted as the expected
+    // outcome only after this fixture observes the connection idle (no SQL sent on
+    // it) and a separate connection reads the committed rows. That proves this run
+    // only and is no guarantee for other callers; if it cannot be established, the
+    // exception escapes unchanged.
     echo "Input -> a second run() whose callback throws after inserting a row\n";
     $failure = new RuntimeException('simulated failure after an uncommitted insert');
-    $rolledBack = false;
-
-    try {
-        $runner->run(static function () use ($pdo, $quotedTable, $failure): never {
+    $callbackError = php_persistence_example_expect_failure(
+        static fn(): mixed => $runner->run(static function () use ($pdo, $quotedTable, $failure): never {
             $statement = php_persistence_example_require_statement(
                 $pdo->prepare("INSERT INTO {$quotedTable} (total_cents) VALUES (:total)"),
                 'failed to prepare the insert statement',
@@ -80,19 +95,18 @@ try {
             php_persistence_example_assert($statement->execute(['total' => 500]), 'failed to insert the rollback fixture');
 
             throw $failure;
-        });
-    } catch (RuntimeException $exception) {
-        $rolledBack = $exception === $failure;
-    }
+        }),
+        static fn(Throwable $thrown): bool => $thrown === $failure, // An unexpected failure keeps its identity and is never replaced.
+        'the expected callback exception did not propagate',
+    );
+    // Accepted only after the suspect connection is observed idle (no SQL on it) and a separate connection reads only the first committed row.
+    php_persistence_example_accept_proven_failure($callbackError, static fn(): bool => php_persistence_example_raw_rollback_proven($pdo, $fixture, $quotedTable, 1));
 
-    php_persistence_example_assert($rolledBack, 'the callback exception did not propagate unchanged');
+    echo "Boundary -> the connection was observed idle and a separate connection reads only the first committed row; the second insert was rolled back in this run\n";
 
-    $totalRows = php_persistence_example_require_statement(
-        $pdo->query("SELECT COUNT(*) FROM {$quotedTable}"),
-        'failed to run the row-count verification query',
-    )->fetchColumn();
-    php_persistence_example_assert(php_persistence_example_to_int($totalRows) === 1, 'the failed callback was not fully rolled back');
-    echo "Boundary -> the second insert was rolled back; only the first committed row remains\n";
+    // This connection is not reused: the raw runner's own rollback is best effort, so the next scenario starts on a fresh one.
+    unset($runner, $countStatement);
+    $pdo = php_persistence_example_connect();
 
     echo "Input -> the caller writes an invoice before running savepoint-local work\n";
     php_persistence_example_assert($pdo->beginTransaction(), 'failed to begin the caller transaction');
@@ -102,33 +116,23 @@ try {
     );
     php_persistence_example_assert($insert->execute(['total' => 2500]), 'failed to insert the earlier caller invoice');
 
+    $readTotals = static fn(PDO $connection): array => php_persistence_example_read_totals($connection, $quotedTable);
+
     $localFailure = new RuntimeException('simulated failure after a savepoint-local insert');
-    $originalFailureCaught = false;
-    try {
-        (new PdoSavepointTransactionRunner($pdo))->run(static function () use ($insert, $localFailure): never {
+    $localError = php_persistence_example_expect_failure(
+        static fn(): mixed => (new PdoSavepointTransactionRunner($pdo))->run(static function () use ($insert, $localFailure): never {
             php_persistence_example_assert($insert->execute(['total' => 300]), 'failed to insert the savepoint-local invoice');
 
             throw $localFailure;
-        });
-    } catch (RuntimeException $caught) {
-        if ($caught !== $localFailure) {
-            throw $caught;
-        }
-        $originalFailureCaught = true;
-    }
+        }),
+        static fn(Throwable $thrown): bool => $thrown === $localFailure,
+        'the original savepoint callback exception did not escape',
+    );
+    // Accepted as the expected outcome only after the local undo is proven: the caller transaction is still
+    // active and only the callback's own write is gone. A failed proof leaves the original failure escaping.
+    php_persistence_example_accept_proven_failure($localError, static fn(): bool => php_persistence_example_local_undo_proven($pdo, $readTotals, [1999, 2500]));
 
-    php_persistence_example_assert($originalFailureCaught, 'the original savepoint callback exception did not escape');
     php_persistence_example_assert($pdo->inTransaction(), 'the savepoint runner ended the caller transaction');
-    $readTotals = static function (PDO $connection) use ($quotedTable): array {
-        $rows = php_persistence_example_require_statement(
-            $connection->query("SELECT total_cents FROM {$quotedTable} ORDER BY id"),
-            'failed to read invoice totals',
-        );
-        $totals = array_map(php_persistence_example_to_int(...), $rows->fetchAll(PDO::FETCH_COLUMN));
-        php_persistence_example_assert($rows->closeCursor(), 'failed to close the invoice totals query');
-
-        return $totals;
-    };
     php_persistence_example_assert($readTotals($pdo) === [1999, 2500], 'only the failed callback write should be undone');
 
     $observer = php_persistence_example_connect();
