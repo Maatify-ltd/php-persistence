@@ -116,17 +116,7 @@ try {
     );
     php_persistence_example_assert($insert->execute(['total' => 2500]), 'failed to insert the earlier caller invoice');
 
-    /** @return list<int> */
-    $readTotals = static function (PDO $connection) use ($quotedTable): array {
-        $rows = php_persistence_example_require_statement(
-            $connection->query("SELECT total_cents FROM {$quotedTable} ORDER BY id"),
-            'failed to read invoice totals',
-        );
-        $totals = array_values(array_map(php_persistence_example_to_int(...), $rows->fetchAll(PDO::FETCH_COLUMN)));
-        php_persistence_example_assert($rows->closeCursor(), 'failed to close the invoice totals query');
-
-        return $totals;
-    };
+    $readTotals = static fn(PDO $connection): array => php_persistence_example_read_totals($connection, $quotedTable);
 
     $localFailure = new RuntimeException('simulated failure after a savepoint-local insert');
     $localError = php_persistence_example_expect_failure(

@@ -12,6 +12,7 @@ use Closure;
 use DomainException;
 use PDO;
 use PDOException;
+use PDOStatement;
 use LogicException;
 use RuntimeException;
 use Throwable;
@@ -359,6 +360,10 @@ final class ExampleDisposalSafetyTest extends TestCase
         self::assertSame(['inTransaction'], $suspect->calls, 'Only a local state check runs on the suspect connection.');
         self::assertSame(['SELECT COUNT(*) FROM `invoices`'], $independent->queries);
 
+        foreach ([[1, true], '1'] as $exact) {
+            self::assertNull(self::raised(static fn() => $accept(self::scriptedConnection(), new RootFixtureCleanupObserver([$exact]))), 'The native integer and its exact decimal string are both accepted.');
+        }
+
         $unresolved = self::scriptedConnection(true);
         $untouched = new RootFixtureCleanupObserver(['1']);
         self::assertSame($original, self::raised(static fn() => $accept($unresolved, $untouched)), 'An unresolved transaction leaves the original failure.');
@@ -370,11 +375,129 @@ final class ExampleDisposalSafetyTest extends TestCase
             'a refused query' => [false],
             'a throwing query' => [new RuntimeException('observer failed')],
             'a non-canonical count' => ['x'],
+            'a trailing garbage count that casts to the expected one' => ['1x'],
+            'a fractional string that casts to the expected one' => ['1.5'],
+            'a float that casts to the expected one' => [[1.5, true]],
+            'an exponent string' => ['1e0'],
+            'a leading zero' => ['01'],
+            'a padded count' => [' 1'],
+            'a count beyond the integer range' => ['9223372036854775808'],
+            'an unacknowledged cursor release' => [['1', false]],
+            'a cursor release that throws' => [['1', new RuntimeException('close failed')]],
         ] as $label => $reads) {
             $suspect = self::scriptedConnection();
             $thrown = self::raised(static fn() => $accept($suspect, new RootFixtureCleanupObserver($reads)));
             self::assertSame($original, $thrown, $label . ': the original callback exception escapes.');
             self::assertSame(['inTransaction'], $suspect->calls, $label);
+        }
+    }
+
+    /** @return iterable<string, array{mixed, int|null}> */
+    public static function exactIntegerObservations(): iterable
+    {
+        yield 'a native int' => [7, 7];
+        yield 'zero' => ['0', 0];
+        yield 'an exact decimal' => ['1999', 1999];
+        yield 'a negative decimal' => ['-5', -5];
+        yield 'the largest int' => [(string) PHP_INT_MAX, PHP_INT_MAX];
+        yield 'one beyond the largest int' => ['9223372036854775808', null];
+        yield 'trailing garbage' => ['1x', null];
+        yield 'a fraction' => ['1.5', null];
+        yield 'a float' => [1.0, null];
+        yield 'an exponent' => ['1e3', null];
+        yield 'a leading zero' => ['01', null];
+        yield 'a plus sign' => ['+1', null];
+        yield 'negative zero' => ['-0', null];
+        yield 'padding' => [' 1', null];
+        yield 'the empty string' => ['', null];
+        yield 'false' => [false, null];
+        yield 'null' => [null, null];
+    }
+
+    /** F147-03 residual: the proof's integer observation is exact; only an int or its canonical decimal in range is accepted. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('exactIntegerObservations')]
+    public function testAnIntegerObservationIsExactAndNeverCastIntoAMatch(mixed $value, ?int $expected): void
+    {
+        $result = null;
+        $failure = self::raised(static function () use ($value, &$result): void {
+            $result = php_persistence_example_exact_int($value);
+        });
+
+        if ($expected === null) {
+            self::assertInstanceOf(RuntimeException::class, $failure);
+            self::assertNull($result);
+        } else {
+            self::assertNull($failure);
+            self::assertSame($expected, $result);
+        }
+    }
+
+    /**
+     * @param list<mixed> $rows
+     * @return PDO&object{calls: list<string>}
+     */
+    private static function totalsConnection(array $rows, bool|RuntimeException $closeResult = true): PDO
+    {
+        return new class ($rows, $closeResult) extends PDO {
+            /** @var list<string> */
+            public array $calls = [];
+
+            /** @param list<mixed> $rows */
+            public function __construct(private readonly array $rows, private readonly bool|RuntimeException $closeResult) {}
+
+            public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement
+            {
+                $this->calls[] = 'query';
+
+                return new class ($this->rows, $this->closeResult) extends PDOStatement {
+                    /** @param list<mixed> $rows */
+                    public function __construct(private readonly array $rows, private readonly bool|RuntimeException $closeResult) {}
+
+                    /** @return list<mixed> */
+                    public function fetchAll(int $mode = PDO::FETCH_DEFAULT, mixed ...$args): array
+                    {
+                        return $this->rows;
+                    }
+
+                    public function closeCursor(): bool
+                    {
+                        if ($this->closeResult instanceof RuntimeException) {
+                            throw $this->closeResult;
+                        }
+
+                        return $this->closeResult;
+                    }
+                };
+            }
+        };
+    }
+
+    /** F147-03 residual: the local totals path itself converts exactly, so a lossy value can never equal the expected list. */
+    public function testTheLocalTotalsReadIsExactAndAcknowledgesItsCursor(): void
+    {
+        self::assertSame([1999, 2500], php_persistence_example_read_totals(self::totalsConnection(['1999', 2500]), '`invoices`'));
+
+        foreach ([
+            'trailing garbage' => [['1999', '2500x']],
+            'a fraction' => [['1999', '2500.5']],
+            'a float' => [['1999', 2500.0]],
+            'an out of range total' => [['1999', '9223372036854775808']],
+            'an unacknowledged cursor release' => [['1999', '2500'], false],
+            'a cursor release that throws' => [['1999', '2500'], new RuntimeException('close failed')],
+        ] as $label => $arguments) {
+            $thrown = self::raised(static fn() => php_persistence_example_read_totals(self::totalsConnection(...$arguments), '`invoices`'));
+            self::assertInstanceOf(RuntimeException::class, $thrown, $label);
+        }
+
+        $original = new RuntimeException('simulated failure after a savepoint-local insert');
+        foreach ([['1999', '2500x'], ['1999', '2500.5'], [1999, 2500.0]] as $rows) {
+            $caller = self::scriptedConnection(true);
+            $thrown = self::raised(static fn() => php_persistence_example_accept_proven_failure($original, static fn(): bool => php_persistence_example_local_undo_proven(
+                $caller,
+                static fn(PDO $connection): array => php_persistence_example_read_totals(self::totalsConnection($rows), '`invoices`'),
+                [1999, 2500],
+            )));
+            self::assertSame($original, $thrown, 'A lossy total never proves the local undo; the original failure escapes.');
         }
     }
 

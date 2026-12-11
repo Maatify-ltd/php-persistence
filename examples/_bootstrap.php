@@ -87,6 +87,29 @@ function php_persistence_example_to_int(mixed $value): int
 }
 
 /**
+ * Exact integer observation for the fixture proofs: a native int, or a string that is exactly the canonical decimal
+ * representation of an int inside the PHP integer range (no sign other than a leading minus, no leading zeros or
+ * whitespace, no fraction or exponent, no "-0"). Floats, other types and any other string are refused instead of being
+ * cast into a match. Deliberately separate from php_persistence_example_to_int(), which stays permissive for the other examples.
+ *
+ * @throws RuntimeException When the observation is not an exact integer.
+ */
+function php_persistence_example_exact_int(mixed $value): int
+{
+    if (is_int($value)) {
+        return $value;
+    }
+    if (is_string($value) && preg_match('/\A(?:0|-?[1-9][0-9]*)\z/', $value) === 1) {
+        $int = (int) $value;
+        if ((string) $int === $value) {
+            return $int;
+        }
+    }
+
+    throw new RuntimeException('The observation was not an exact integer: ' . get_debug_type($value));
+}
+
+/**
  * Casts a PDO-returned scalar to string after confirming its actual type; see
  * php_persistence_example_to_int().
  */
@@ -374,7 +397,8 @@ function php_persistence_example_accept_proven_failure(Throwable $failure, Closu
  * connection. It returns normally only after the server acknowledged the KILL, and records that in `$loss`. A setup that
  * is not acknowledged (a `false` result) or that throws is its own fixture failure: it is recorded, a thrown Throwable is
  * rethrown as the same object, and any later call rethrows that recorded failure without sending another KILL, so no
- * post-setup work follows an unacknowledged setup. An acknowledged loss is sent only once.
+ * post-setup work follows an unacknowledged setup. An acknowledged loss is sent only once. `$session` is the trusted,
+ * already acquired canonical Host session identity (see php_persistence_example_session_id()); it is not validated here.
  *
  * @param array{acknowledged: bool, failure: ?Throwable} $loss
  */
@@ -404,7 +428,9 @@ function php_persistence_example_simulate_session_loss(PDO $admin, string $sessi
 /**
  * The raw transaction runner example's proof that its own rollback happened, for this healthy fixture only: the suspect
  * connection is observed idle with a local check (no SQL is sent on it) and an independent connection reads exactly
- * `$expectedRows` committed rows. Anything unreadable throws, so the caller keeps the original failure.
+ * `$expectedRows` committed rows. The count must be an exact integer observation (php_persistence_example_exact_int())
+ * and its cursor release must be acknowledged; an unreadable, fractional, non-canonical or out-of-range count throws, so the
+ * caller keeps the original failure.
  */
 function php_persistence_example_raw_rollback_proven(PDO $suspect, PDO $independent, string $quotedTable, int $expectedRows): bool
 {
@@ -415,13 +441,38 @@ function php_persistence_example_raw_rollback_proven(PDO $suspect, PDO $independ
         $independent->query("SELECT COUNT(*) FROM {$quotedTable}"),
         'failed to run the independent row-count query',
     );
+    $count = php_persistence_example_exact_int($statement->fetchColumn());
+    if ($statement->closeCursor() !== true) {
+        throw new RuntimeException('The independent row-count cursor release was not acknowledged');
+    }
 
-    return php_persistence_example_to_int($statement->fetchColumn()) === $expectedRows;
+    return $count === $expectedRows;
 }
 
 /**
- * The caller-owned example's proof of a local undo: the caller's transaction is still active and the totals it reads are
- * exactly `$expectedTotals` (the callback's own write is gone). Anything unreadable throws, so the caller keeps the original failure.
+ * Reads the invoice totals in id order as exact integers, with an acknowledged cursor release. A failed query, a total that
+ * is not an exact integer observation, or a cursor release that is not acknowledged throws.
+ *
+ * @return list<int>
+ */
+function php_persistence_example_read_totals(PDO $connection, string $quotedTable): array
+{
+    $rows = php_persistence_example_require_statement(
+        $connection->query("SELECT total_cents FROM {$quotedTable} ORDER BY id"),
+        'failed to read invoice totals',
+    );
+    $totals = array_values(array_map(php_persistence_example_exact_int(...), $rows->fetchAll(PDO::FETCH_COLUMN)));
+    if ($rows->closeCursor() !== true) {
+        throw new RuntimeException('The invoice totals cursor release was not acknowledged');
+    }
+
+    return $totals;
+}
+
+/**
+ * The caller-owned example's proof of a local undo: the caller's transaction is still active and the totals it reads, as
+ * exact integers (see php_persistence_example_read_totals()), equal `$expectedTotals` (the callback's own write is gone).
+ * Anything unreadable throws, so the caller keeps the original failure.
  *
  * @param Closure(PDO): list<int> $readTotals
  * @param list<int> $expectedTotals
