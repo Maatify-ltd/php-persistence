@@ -283,21 +283,23 @@ try {
         throw new LogicException('The Host session identity was recorded when the connection was opened.');
     }
     $lost = new PdoOneShotTransactionAttempt();
-    $killed = false;
+    $loss = ['acknowledged' => false, 'failure' => null];
     $lostFailure = php_persistence_example_expect_failure(
-        static function () use ($lost, $admin, $pdo, $table, $lostSession, &$killed): void {
-            $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession, &$killed): void {
+        static function () use ($lost, $admin, $pdo, $table, $lostSession, &$loss): void {
+            $lost->run($pdo, static function () use ($admin, $pdo, $table, $lostSession, &$loss): void {
                 // Simulates a connection loss from outside; the callback never uses the admin connection otherwise.
-                // `$killed` becomes true only after the fixture's own KILL was acknowledged, so a failure of this setup is not the expected loss.
-                $killed = $admin->exec('KILL CONNECTION ' . $lostSession) !== false;
+                // A setup that is not acknowledged or that throws is its own fixture failure: it stops here, before the insert.
+                php_persistence_example_simulate_session_loss($admin, $lostSession, $loss);
                 $pdo->exec("INSERT INTO `{$table}` VALUES (5, 50)");
             });
         },
-        static fn(Throwable $failure): bool => $failure instanceof PDOException, // The Host's own driver failure, never the fixture's.
+        // Only a candidate: the class alone does not prove where the failure came from. The proof below does.
+        static fn(Throwable $failure): bool => $failure instanceof PDOException,
         'A lost session never returns normally.',
     );
-    // Consumed only when the simulated loss was established and the attempt's own receipt asks to stop the connection.
-    php_persistence_example_accept_proven_failure($lostFailure, static fn(): bool => $killed
+    // Consumed only when the simulated loss was acknowledged and the attempt's own receipt asks to stop the connection.
+    php_persistence_example_accept_proven_failure($lostFailure, static fn(): bool => $loss['acknowledged']
+        && $loss['failure'] === null
         && $lost->settlement()?->hostAction === TransactionAttemptHostActionEnum::StopAndReconcileConnection);
     $rethrown = null;
     try {

@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Maatify\PhpPersistence\Tests\Regression\Examples;
 
 use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\HostRaisedPdoException;
+use Maatify\PhpPersistence\Tests\Unit\Transaction\Repository\RootFixtureCleanupObserver;
 use Maatify\PhpPersistence\Transaction\Enum\ProtectedTransactionDispositionEnum as Disposition;
 use PHPUnit\Framework\TestCase;
 use Closure;
 use DomainException;
+use PDO;
 use PDOException;
 use LogicException;
 use RuntimeException;
@@ -250,6 +252,160 @@ final class ExampleDisposalSafetyTest extends TestCase
 
         $unreadable = self::raised(static fn() => php_persistence_example_accept_proven_failure($original, static fn(): bool => throw new RuntimeException('proof read failed')));
         self::assertSame($original, $unreadable, 'A failed proof read never replaces the original failure.');
+    }
+
+    /**
+     * @param (Closure(string): (int|false))|null $onExec
+     * @return PDO&object{calls: list<string>, statements: list<string>}
+     */
+    private static function scriptedConnection(bool $inTransaction = false, ?Closure $onExec = null): PDO
+    {
+        return new class ($inTransaction, $onExec) extends PDO {
+            /** @var list<string> */
+            public array $calls = [];
+
+            /** @var list<string> */
+            public array $statements = [];
+
+            /** @param (Closure(string): (int|false))|null $onExec */
+            public function __construct(private readonly bool $active, private readonly ?Closure $onExec) {}
+
+            public function inTransaction(): bool
+            {
+                $this->calls[] = 'inTransaction';
+
+                return $this->active;
+            }
+
+            public function exec(string $statement): int|false
+            {
+                $this->calls[] = 'exec';
+                $this->statements[] = $statement;
+
+                return $this->onExec === null ? 0 : ($this->onExec)($statement);
+            }
+
+            public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): never
+            {
+                $this->calls[] = 'query';
+
+                throw new LogicException('No SQL may be sent on a suspect connection.');
+            }
+        };
+    }
+
+    /**
+     * F147-02 residual: the fixture's setup stops at its own boundary. An unacknowledged or throwing KILL is its own fixture
+     * failure: no post-setup work runs, no second KILL is sent, and a thrown Throwable keeps its identity. The acknowledged
+     * loss is sent once and still lets the post-setup work run.
+     */
+    public function testAnUnacknowledgedOrThrowingLossSetupStopsAtItsOwnBoundary(): void
+    {
+        $setupFailure = new RuntimeException('KILL transport failed');
+        foreach ([
+            'not acknowledged' => [static fn(string $statement) => false, null],
+            'throws' => [static fn(string $statement): never => throw $setupFailure, $setupFailure],
+        ] as $label => [$onExec, $expected]) {
+            $admin = self::scriptedConnection(false, $onExec);
+            $loss = ['acknowledged' => false, 'failure' => null];
+            $afterSetup = 0;
+            $callback = static function () use ($admin, &$loss, &$afterSetup): void {
+                php_persistence_example_simulate_session_loss($admin, '9223372036854775808', $loss);
+                ++$afterSetup;
+            };
+
+            $first = self::raised($callback);
+            $second = self::raised($callback);
+
+            self::assertInstanceOf(RuntimeException::class, $first, $label);
+            self::assertSame($first, $second, $label . ': the repeated dispatch rethrows the recorded failure.');
+            if ($expected !== null) {
+                self::assertSame($expected, $first, $label . ': a thrown setup Throwable keeps its identity.');
+            }
+            self::assertSame(['KILL CONNECTION 9223372036854775808'], $admin->statements, $label . ': the setup is never dispatched twice.');
+            self::assertSame(0, $afterSetup, $label . ': no post-setup work follows an unacknowledged setup.');
+            self::assertFalse($loss['acknowledged'], $label);
+            self::assertSame($first, $loss['failure'], $label);
+        }
+
+        $admin = self::scriptedConnection(false, static fn(string $statement) => 0);
+        $loss = ['acknowledged' => false, 'failure' => null];
+        $afterSetup = 0;
+        foreach ([1, 2] as $invocation) {
+            php_persistence_example_simulate_session_loss($admin, '42', $loss);
+            ++$afterSetup;
+        }
+        self::assertSame(['KILL CONNECTION 42'], $admin->statements, 'An acknowledged loss is sent once.');
+        self::assertSame(2, $afterSetup);
+        self::assertTrue($loss['acknowledged']);
+        self::assertNull($loss['failure']);
+    }
+
+    /**
+     * F147-03 residual: the raw runner example's rollback proof. The suspect connection is only observed locally, the
+     * independent connection must read exactly the expected count, and any refusal or unreadable proof leaves the exact
+     * callback exception escaping.
+     */
+    public function testTheRawRunnerRollbackIsAcceptedOnlyAfterAnIdleObservationAndAnIndependentCount(): void
+    {
+        $original = new RuntimeException('simulated failure after an uncommitted insert');
+        $accept = static function (PDO $suspect, RootFixtureCleanupObserver $independent) use ($original): void {
+            php_persistence_example_accept_proven_failure($original, static fn(): bool => php_persistence_example_raw_rollback_proven($suspect, $independent, '`invoices`', 1));
+        };
+
+        $suspect = self::scriptedConnection();
+        $independent = new RootFixtureCleanupObserver(['1']);
+        self::assertNull(self::raised(static fn() => $accept($suspect, $independent)), 'A healthy proof consumes the expected failure.');
+        self::assertSame(['inTransaction'], $suspect->calls, 'Only a local state check runs on the suspect connection.');
+        self::assertSame(['SELECT COUNT(*) FROM `invoices`'], $independent->queries);
+
+        $unresolved = self::scriptedConnection(true);
+        $untouched = new RootFixtureCleanupObserver(['1']);
+        self::assertSame($original, self::raised(static fn() => $accept($unresolved, $untouched)), 'An unresolved transaction leaves the original failure.');
+        self::assertSame(['inTransaction'], $unresolved->calls, 'No SQL is sent on an unresolved suspect connection.');
+        self::assertSame([], $untouched->queries, 'No proof is read once the connection is not idle.');
+
+        foreach ([
+            'a wrong count' => ['2'],
+            'a refused query' => [false],
+            'a throwing query' => [new RuntimeException('observer failed')],
+            'a non-canonical count' => ['x'],
+        ] as $label => $reads) {
+            $suspect = self::scriptedConnection();
+            $thrown = self::raised(static fn() => $accept($suspect, new RootFixtureCleanupObserver($reads)));
+            self::assertSame($original, $thrown, $label . ': the original callback exception escapes.');
+            self::assertSame(['inTransaction'], $suspect->calls, $label);
+        }
+    }
+
+    /** F147-03 residual: the caller-owned example accepts a failed callback only while the caller transaction is active and the totals are exactly the expected ones. */
+    public function testTheCallerOwnedUndoIsAcceptedOnlyWhileItsTransactionAndTotalsAreProven(): void
+    {
+        $original = new RuntimeException('simulated failure after a savepoint-local insert');
+        $reads = 0;
+        $accept = static function (PDO $caller, Closure $readTotals) use ($original): void {
+            php_persistence_example_accept_proven_failure($original, static fn(): bool => php_persistence_example_local_undo_proven($caller, $readTotals, [1999, 2500]));
+        };
+        $totals = static function (array $rows) use (&$reads): Closure {
+            return static function (PDO $connection) use ($rows, &$reads): array {
+                ++$reads;
+
+                return $rows;
+            };
+        };
+
+        self::assertNull(self::raised(static fn() => $accept(self::scriptedConnection(true), $totals([1999, 2500]))), 'A proven local undo is accepted.');
+        self::assertSame(1, $reads);
+
+        $reads = 0;
+        $idle = self::scriptedConnection(false);
+        self::assertSame($original, self::raised(static fn() => $accept($idle, $totals([1999, 2500]))), 'A caller transaction that is no longer active is refused.');
+        self::assertSame(0, $reads, 'No totals are read once the transaction is not active.');
+        self::assertSame(['inTransaction'], $idle->calls);
+
+        self::assertSame($original, self::raised(static fn() => $accept(self::scriptedConnection(true), $totals([1999, 2500, 300]))), 'The callback write was not undone.');
+        self::assertSame($original, self::raised(static fn() => $accept(self::scriptedConnection(true), $totals([1999]))), 'The caller\'s own earlier write is missing.');
+        self::assertSame($original, self::raised(static fn() => $accept(self::scriptedConnection(true), static fn(PDO $connection): never => throw new RuntimeException('totals unreadable'))), 'An unreadable observation never replaces the original failure.');
     }
 
     /**

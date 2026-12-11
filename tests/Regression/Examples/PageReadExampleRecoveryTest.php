@@ -300,8 +300,9 @@ final class PageReadExampleRecoveryTest extends TestCase
     /**
      * EX-02: an unreadable observation throws the helper's own refusal, never "absent". The negative control asserts outside the
      * catch region, so a PHPUnit assertion failure can never be mistaken for the refusal it looks for.
+     *
+     * @param string|false|RuntimeException|array{mixed, bool|RuntimeException} $read
      */
-    /** @param string|false|RuntimeException|array{mixed, bool|RuntimeException} $read */
     #[\PHPUnit\Framework\Attributes\DataProvider('untrustedObservations')]
     public function testAnUnreadableObservationIsRefusedAndNeverReadAsAbsent(string|false|RuntimeException|array $read, string $message): void
     {
@@ -367,8 +368,11 @@ final class PageReadExampleRecoveryTest extends TestCase
         yield 'the cursor release returned false' => [['42', false]];
     }
 
-    /** EX-02: a Host session identity that cannot be read exactly is refused at acquisition, never recorded. */
-    /** @param string|false|RuntimeException|array{mixed, bool|RuntimeException} $read */
+    /**
+     * EX-02: a Host session identity that cannot be read exactly is refused at acquisition, never recorded.
+     *
+     * @param string|false|RuntimeException|array{mixed, bool|RuntimeException} $read
+     */
     #[\PHPUnit\Framework\Attributes\DataProvider('untrustedAcquisitions')]
     public function testAnUntrustedSessionAcquisitionIsRefused(string|false|RuntimeException|array $read): void
     {

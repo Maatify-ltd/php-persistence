@@ -370,6 +370,68 @@ function php_persistence_example_accept_proven_failure(Throwable $failure, Closu
 }
 
 /**
+ * Fixture only: simulates the loss of `$session` from outside by sending KILL CONNECTION on the independent `$admin`
+ * connection. It returns normally only after the server acknowledged the KILL, and records that in `$loss`. A setup that
+ * is not acknowledged (a `false` result) or that throws is its own fixture failure: it is recorded, a thrown Throwable is
+ * rethrown as the same object, and any later call rethrows that recorded failure without sending another KILL, so no
+ * post-setup work follows an unacknowledged setup. An acknowledged loss is sent only once.
+ *
+ * @param array{acknowledged: bool, failure: ?Throwable} $loss
+ */
+function php_persistence_example_simulate_session_loss(PDO $admin, string $session, array &$loss): void
+{
+    if ($loss['failure'] !== null) {
+        throw $loss['failure'];
+    }
+    if ($loss['acknowledged']) {
+        return;
+    }
+    try {
+        $result = $admin->exec('KILL CONNECTION ' . $session);
+    } catch (Throwable $setup) {
+        $loss['failure'] = $setup;
+
+        throw $setup;
+    }
+    if ($result === false) {
+        $loss['failure'] = new RuntimeException('The simulated session loss was not acknowledged by the server.');
+
+        throw $loss['failure'];
+    }
+    $loss['acknowledged'] = true;
+}
+
+/**
+ * The raw transaction runner example's proof that its own rollback happened, for this healthy fixture only: the suspect
+ * connection is observed idle with a local check (no SQL is sent on it) and an independent connection reads exactly
+ * `$expectedRows` committed rows. Anything unreadable throws, so the caller keeps the original failure.
+ */
+function php_persistence_example_raw_rollback_proven(PDO $suspect, PDO $independent, string $quotedTable, int $expectedRows): bool
+{
+    if ($suspect->inTransaction()) {
+        return false;
+    }
+    $statement = php_persistence_example_require_statement(
+        $independent->query("SELECT COUNT(*) FROM {$quotedTable}"),
+        'failed to run the independent row-count query',
+    );
+
+    return php_persistence_example_to_int($statement->fetchColumn()) === $expectedRows;
+}
+
+/**
+ * The caller-owned example's proof of a local undo: the caller's transaction is still active and the totals it reads are
+ * exactly `$expectedTotals` (the callback's own write is gone). Anything unreadable throws, so the caller keeps the original failure.
+ *
+ * @param Closure(PDO): list<int> $readTotals
+ * @param list<int> $expectedTotals
+ */
+function php_persistence_example_local_undo_proven(PDO $caller, Closure $readTotals, array $expectedTotals): bool
+{
+    return $caller->inTransaction() && $readTotals($caller) === $expectedTotals;
+}
+
+/**
  * The resource scope example's one expected failure, decided from the actual tracked facts only: the escaping Throwable
  * is exactly the tracked operation's first, `failureOf()` maps it to that operation's same historical receipt, the
  * failure is the verified intended duplicate key (DEC-052 E1), the operation's own rollback and idle end are confirmed,

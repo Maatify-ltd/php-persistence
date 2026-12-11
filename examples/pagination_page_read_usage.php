@@ -375,25 +375,25 @@ try {
     if ($lostSession === null) {
         throw new LogicException('The Host session identity was recorded when the connection was opened.');
     }
-    $lost = false;
+    $loss = ['acknowledged' => false, 'failure' => null];
     $lostRead = ['attempt' => null];
     $lostError = php_persistence_example_expect_failure(
-        static function () use (&$lostRead, &$host, &$secondary, &$lost, $admin, $lostSession, $query, $config, $mapper, $noHostScope, $endSession): void {
-            php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $lostRead, $host, $query, $config, static function (array $row) use ($admin, $lostSession, $mapper, &$lost): array {
-                // Simulates a connection loss from outside; the mapper never uses the Host PDO.
-                // `$lost` becomes true only after the fixture's own KILL was acknowledged, so a failure of this setup is not the expected loss.
-                if (! $lost) {
-                    $lost = $admin->exec('KILL CONNECTION ' . $lostSession) !== false;
-                }
+        static function () use (&$lostRead, &$host, &$secondary, &$loss, $admin, $lostSession, $query, $config, $mapper, $noHostScope, $endSession): void {
+            php_persistence_example_read_page(PageReadPolicyEnum::SnapshotRequired, $lostRead, $host, $query, $config, static function (array $row) use ($admin, $lostSession, $mapper, &$loss): array {
+                // Simulates a connection loss from outside; the mapper never uses the Host PDO. A setup that is not
+                // acknowledged or that throws is its own fixture failure: it stops here and is never sent again.
+                php_persistence_example_simulate_session_loss($admin, $lostSession, $loss);
 
                 return $mapper($row);
             }, $noHostScope, $endSession, $secondary);
         },
-        static fn(Throwable $failure): bool => $failure instanceof PDOException, // The Host's own driver failure, never the fixture's.
+        // Only a candidate: the class alone does not prove where the failure came from. The proof below does.
+        static fn(Throwable $failure): bool => $failure instanceof PDOException,
         'A lost session never returns a page.',
     );
-    // Consumed only when the simulated loss was established, its own receipt asked to stop, and the Host's recovery confirmed it.
-    php_persistence_example_accept_proven_failure($lostError, static fn(): bool => $lost
+    // Consumed only when the simulated loss was acknowledged, its own receipt asked to stop, and the Host's recovery confirmed it.
+    php_persistence_example_accept_proven_failure($lostError, static fn(): bool => $loss['acknowledged']
+        && $loss['failure'] === null
         && $lostRead['attempt']?->settlement()?->hostAction === PageReadHostActionEnum::StopAndReconcileConnection
         && $host['state'] === 'retired'
         && $host['pdo'] === null
