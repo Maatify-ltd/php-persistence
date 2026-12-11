@@ -2,7 +2,7 @@
 
 Consumer-facing integration guidance for `maatify/php-persistence`. This guide explains how to use the three capabilities; it does not define a technical contract of its own — every normative rule here is a presentation of what [PHP_PERSISTENCE_PACKAGE_REFERENCE.md](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md) already defines. Where the two disagree, the Package Reference governs.
 
-This guide covers the Stable `1.2.0` release target. [Install the exact version](../../README.md#installation) once it is published or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Entries marked **Added in 1.2.0** are not in `1.1.0`; for `1.1.0` use the [published 1.1.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.1.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
+This guide covers Stable `1.2.0`, published on 2026-12-11. [Install the exact version](../../README.md#installation) or [verify an exact source checkout](#verify-an-exact-source-checkout-in-a-clean-consumer). Entries marked **Added in 1.2.0** are not in `1.1.0`; for `1.1.0` use the [published 1.1.0 reference](https://github.com/Maatify-ltd/php-persistence/blob/v1.1.0/PHP_PERSISTENCE_PACKAGE_REFERENCE.md). The [RC.2 quickstart](#run-the-published-rc2-examples-from-a-clean-install) applies to that earlier version.
 
 ## Before you start
 
@@ -36,7 +36,7 @@ This guide covers the Stable `1.2.0` release target. [Install the exact version]
 | Ordering · Protected scope lock and next position | `ProtectedScopedOrderingManager::getNextPositionForUpdate()` and `moveWithinScope()` on a protected checkout | [Protected Ordering and domain constraints](#protected-ordering-and-domain-constraints) | [examples/ordering_protected_usage.php](../../examples/ordering_protected_usage.php) (not in `1.1.0`; in the `1.2.0` artifact) |
 | Ordering · Optional protected UNIQUE-safe lists (B1) | `ProtectedScopedOrderingManager::getNextUniquePositionForAppend()`, `moveUniqueWithinScope()`, or `deleteUniqueWithinScope()` | [Protected UNIQUE-safe Ordering B1](#protected-unique-safe-ordering-b1) | [examples/ordering_unique_usage.php](../../examples/ordering_unique_usage.php) |
 
-The example links in this map are to the **current source checkout**. They are not all the bytes of the published `1.1.0` package: `transaction_attempt_usage.php`, `pagination_page_read_usage.php`, `safe_matched_identity_usage.php` and `safe_matched_mutation_usage.php` were changed to use the one-shot facades and `withLifecycleFailures()`, runtime APIs added in `1.2.0` and not in `1.1.0`; the guarded non-strict and bound-matched-family examples are new in `1.2.0` and do not exist in `1.1.0` at all; the other changed example files were improved after the tag without changing the runtime API they use, and the Host Snapshot B example file is unchanged. See [Published `1.1.0` examples and the source checkout](#published-110-examples-and-the-source-checkout).
+The example links in this map are to the **current source checkout**. They are not all the bytes of the published `1.1.0` package: `transaction_attempt_usage.php`, `pagination_page_read_usage.php`, `safe_matched_identity_usage.php` and `safe_matched_mutation_usage.php` were changed to use the one-shot facades and `withLifecycleFailures()`, runtime APIs added in `1.2.0` and not in `1.1.0`; the guarded non-strict and bound-matched-family examples are new in `1.2.0` and do not exist in `1.1.0` at all; the other changed example files were improved after the tag without changing the runtime API they use, and the Host Snapshot B example file is unchanged. See [Published `1.1.0` examples and the source checkout](#published-110-examples-and-the-source-checkout). Against the published `1.2.0` package the difference is only comment text, described in [Published 1.2.0 examples and the source checkout](#published-120-examples-and-the-source-checkout).
 
 ## Published 1.1.0 examples and the source checkout
 
@@ -49,9 +49,13 @@ The immutable tag [`v1.1.0`](https://github.com/Maatify-ltd/php-persistence/tree
 
 The `guarded_non_strict_matched_identity_usage.php`, `bound_matched_identity_usage.php`, `bound_matched_transaction_usage.php` and `composite_resource_scope_usage.php` examples are new in `1.2.0`; none of the four exists in `1.1.0` at all. To follow the published bytes, use the files of the installed package or of the `v1.1.0` tag; to follow the current examples, use the source checkout. Copy an example together with the `_bootstrap.php` of the same version, never one from the other.
 
+## Published 1.2.0 examples and the source checkout
+
+The immutable tag [`v1.2.0`](https://github.com/Maatify-ltd/php-persistence/tree/v1.2.0/examples) and the installed `1.2.0` package contain the examples and the shared `_bootstrap.php` as they were released, and were the examples of the qualified source tree. After publication, the post-publication reconciliation changed only the DocBlock text of `safe_matched_identity_usage.php` and `safe_matched_mutation_usage.php`, which no longer describe the `1.2.0` package as pending publication. It changed no executable line of any example, and the other example files and `_bootstrap.php` have the bytes of the tag. A later change to the source checkout is visible by comparing it with the tag.
+
 ## Run the examples from a 1.2.0 install
 
-After [installing the exact version](../../README.md#installation), choose a standalone example that exists in the installed package: every example of the capability map except the Host-dependent [Host Snapshot B example](#load-the-host-snapshot-b-example-from-a-120-install) below. `ordering_protected_usage.php` is in this artifact though it was never in `1.1.0`. The page read, transaction attempt and matched identity examples are **Added in 1.1.0**; the guarded non-strict identity, bound matched identity, resource scopes and bound matched root examples are **Added in 1.2.0**. None are in `1.0.0`. Create an `examples/` directory in your Composer project and copy that file and `_bootstrap.php` from `vendor/maatify/php-persistence/examples/`. Run the copied file with PHP from your project root so it loads your Composer autoloader. Use a disposable InnoDB database with the connection variables and privileges in the example setup below. The B1 example also requires `DELETE`.
+After [installing the exact version](../../README.md#installation), choose a standalone example that exists in the installed package: every example of the capability map except the Host-dependent [Host Snapshot B example](#load-the-host-snapshot-b-example-from-a-120-install) below. `ordering_protected_usage.php` is in the `1.2.0` package though it was never in `1.1.0`. The page read, transaction attempt and matched identity examples are **Added in 1.1.0**; the guarded non-strict identity, bound matched identity, resource scopes and bound matched root examples are **Added in 1.2.0**. None are in `1.0.0`. Create an `examples/` directory in your Composer project and copy that file and `_bootstrap.php` from `vendor/maatify/php-persistence/examples/`. Run the copied file with PHP from your project root so it loads your Composer autoloader. Use a disposable InnoDB database with the connection variables and privileges in the example setup below. The B1 example also requires `DELETE`.
 
 ### Load the Host Snapshot B example from a 1.2.0 install
 
@@ -238,7 +242,7 @@ The call works on every native or emulated and buffered or unbuffered PDO of the
 
 ### Matched mutation lifecycle refusals
 
-**Added in `1.2.0`.** This capability is new in this release target and is not part of `1.1.0`.
+**Added in `1.2.0`.** This capability is new in Stable `1.2.0` and is not part of `1.1.0`.
 
 A matched mutation attempt serves one call of either entry point. Create each attempt with `PdoSafeMatchedMutationAttempt::withLifecycleFailures()` to get a package exception for misuse: a second or reentrant call, through `run()` or `runByIdentity()`, throws `TransactionLifecycleException` before any validation, claim or SQL. The first receipt and the first failure stay unchanged, and the refusal grants no authority over any PDO. Catch it with `catch (TransactionLifecycleException)`. `catch (PhpPersistenceExceptionInterface)` is broader and also catches ineligibility and execution failures. A genuine external `Throwable` still escapes unchanged, even when it is itself a `TransactionLifecycleException`.
 
@@ -246,7 +250,7 @@ The published `new PdoSafeMatchedMutationAttempt()` still throws `LogicException
 
 ### Guarded non-strict matched identity
 
-**Added in `1.2.0`.** This capability is new in this release target and is not part of `1.1.0`.
+**Added in `1.2.0`.** This capability is new in Stable `1.2.0` and is not part of `1.1.0`.
 
 Use this only when you deliberately accept the [diagnostic-count contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#guarded-non-strict-matched-identity-mutation). Keep the same schema, domain, authorization, connection and ownership prerequisites as matched identity. This does not make non-strict storage lossless or equivalent to strict mode.
 
@@ -259,9 +263,9 @@ The [runnable Basic and Professional example](../../examples/guarded_non_strict_
 
 ### Bound matched identity, Basic
 
-**Added in `1.2.0`.** This capability is new in this release target and is not part of `1.1.0`.
+**Added in `1.2.0`.** This capability is new in Stable `1.2.0` and is not part of `1.1.0`.
 
-**Fit:** you compose several matched identity updates on one connection and want one record of who may use it, so a stopped operation is never followed by cleanup or reuse. Added in `1.2.0`: part of this artifact, absent from tagged `1.1.0`. The standalone `PdoSafeMatchedMutationAttempt` above needs no owner and stays supported.
+**Fit:** you compose several matched identity updates on one connection and want one record of who may use it, so a stopped operation is never followed by cleanup or reuse. Added in `1.2.0`: part of the `1.2.0` package, absent from tagged `1.1.0`. The standalone `PdoSafeMatchedMutationAttempt` above needs no owner and stays supported.
 
 1. **Compose once** — `$owner = PdoMatchedMutationOwner::strictIdentity($pdo)` (or `guardedNonStrictIdentity($pdo)` for the guarded non-strict profile) for the exact PDO your repositories use, and one reusable `SafeMatchedIdentityMutationPlan`. Registration sends no SQL and changes no setting; you keep the connection, its serialized use and its disposal.
 2. **Per operation** — `$attempt = $owner->newAttempt(); $matched = $attempt->runByIdentity($pdo, $plan, $identity, $assignments);`. Pass the same PDO you registered; another object is refused before any I/O. Outside a root, a true result is an accepted UPDATE of the matched row, including a no-op, after the confirmed commit; false is a confirmed absence. Inside a root callback the same call is a child and true is pending, see the root section below.
@@ -276,7 +280,7 @@ The [runnable example](../../examples/bound_matched_identity_usage.php) creates 
 
 #### Several mutations in one transaction: root and children
 
-**Added in `1.2.0`.** This capability is new in this release target and is not part of `1.1.0`.
+**Added in `1.2.0`.** This capability is new in Stable `1.2.0` and is not part of `1.1.0`.
 
 1. **One root per unit of work** — `$root = $owner->newTransaction(); $result = $root->run(static function (PdoMatchedMutationOwner $context) use ($pdo, $plan, $identity, $assignments): bool { return $context->newAttempt()->runByIdentity($pdo, $plan, $identity, $assignments); });`. The root starts one transaction on an idle, eligible connection, passes the same owner to your callback once, and, only while its authority is current, no child is pending and its proofs hold, commits once after the callback returns. Inside the callback pass no ownership (`null`) or `JoinHost`; an explicit `Owned` is refused.
 2. **What a child result means** — inside the root, `true` is *pending in the root transaction*, not committed. While the root is open the change is uncommitted and a suitably isolated second connection does not see it. The actual server commit makes it durable and can be visible to such an observer even if its reply was lost; the library reports `Committed` through `$root->transactionOutcome()` only for an acknowledged COMMIT, and an unacknowledged end stays `Unknown`, which is not proof of a rollback or of invisibility. An acknowledged end is a fact about the end, not yet a clearance to reuse the connection, and what an observer reads still depends on its own isolation and snapshot. A child's own receipt (`HostActiveConfirmed`, `NoAccess` or `DiscardRequired`, as its own outcome was) and `failureOf` evidence keep describing the child as it returned.
@@ -289,7 +293,7 @@ The [runnable example](../../examples/bound_matched_transaction_usage.php) shows
 
 #### Holding a Host resource across operations: resource scopes
 
-**Added in `1.2.0`.** This capability is new in this release target and is not part of `1.1.0`.
+**Added in `1.2.0`.** This capability is new in Stable `1.2.0` and is not part of `1.1.0`.
 
 **Fit:** a Host resource (a named lock, for example) must be held on the same session across several bound operations and released by your own trusted code. A scope is a resource lease, never a transaction.
 

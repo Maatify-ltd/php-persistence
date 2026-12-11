@@ -254,7 +254,20 @@ jobs:
         with:
           php-version: "8.4"
       # Historical archive checks: each published tag runs its own tagged verifier after the guard.
-      # The 1.1.0 check is mechanical only; the full RAV for that release is the Lead's record on the release thread.
+      # The 1.2.0 and 1.1.0 checks are mechanical only; the full RAV for each release is the Lead's record on its release thread.
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: refs/tags/v1.2.0
+          path: published-1.2.0
+      - name: Verify the published Stable 1.2.0 archive mechanically with its tagged verifier
+        env:
+          ARTIFACT_SHA: 2b8c10cd4d969d104c424d87b6f5a9cb4425285c
+        run: |
+          set -euo pipefail
+          bash scripts/historical-release-guard.sh --checkout=published-1.2.0 --ref=refs/tags/v1.2.0 --sha="$ARTIFACT_SHA" \
+            -- composer release:verify -- --target=1.2.0 --sha="$ARTIFACT_SHA"
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
