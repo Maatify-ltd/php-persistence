@@ -11,7 +11,7 @@
 
 ## Context
 
-[Published RC.2](https://github.com/Maatify-ltd/php-persistence/blob/71dc61548e48fd053376db69149a00bc87069b70/PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager) documented the optional timestamp and required it exactly when the timestamp column was configured. The raw manager passed a supplied string to the driver without calendar or format validation. Driver and column behavior then determined which values succeeded. The [Package Building Standard §8](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#8-command-rules) places date-time validation at the input boundary.
+[Published RC.2](https://github.com/Maatify-ltd/php-persistence/blob/71dc61548e48fd053376db69149a00bc87069b70/PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager) documented the optional timestamp and required it exactly when the timestamp column was configured. The raw manager passed a supplied string to the driver without calendar or format validation. Driver and column behavior then determined which values succeeded. The [Package Building Standard §8](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#8-command-rules) places date-time validation at the input boundary.
 
 ## Decision
 

@@ -23,7 +23,7 @@
 
 ## Rationale
 
-The attempt reuses the package's transaction-control statements and the single savepoint SQL owner, so savepoint naming and strict dispatch stay identical to Safe Matched Mutation. The witness savepoint turns a callback that ended or replaced the owned transaction into a refusal to end it, instead of committing or rolling back an unrelated transaction. Refusing before control, and stopping before an unconfirmed end, keeps every failure reportable without retries. The capability is additive and classified `NON_BREAKING` under the [Public Contract Evolution Standard §4.2](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل).
+The attempt reuses the package's transaction-control statements and the single savepoint SQL owner, so savepoint naming and strict dispatch stay identical to Safe Matched Mutation. The witness savepoint turns a callback that ended or replaced the owned transaction into a refusal to end it, instead of committing or rolling back an unrelated transaction. Refusing before control, and stopping before an unconfirmed end, keeps every failure reportable without retries. The capability is additive and classified `NON_BREAKING` under the [Public Contract Evolution Standard §4.2](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل).
 
 ## Consequences
 

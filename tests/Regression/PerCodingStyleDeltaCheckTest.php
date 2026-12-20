@@ -627,7 +627,7 @@ final class PerCodingStyleDeltaCheckTest extends TestCase
         self::assertGreaterThan(0, $scanned, $output);
         $expected = 0;
         $root = dirname(__DIR__, 2);
-        $skipped = ['vendor', '.git', 'node_modules', '.phpunit.cache', '.phpstan'];
+        $skipped = ['vendor', '.git', 'node_modules', '.phpunit.cache', '.phpstan', '.agents'];
         $filter = new \RecursiveCallbackFilterIterator(
             new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
             static fn(\SplFileInfo $entry): bool => !($entry->isDir() && in_array($entry->getFilename(), $skipped, true)),

@@ -11,7 +11,7 @@
 
 ## Context
 
-The adopted [PHP Coding Style Standard](../php-engineering-standards/standards/php/PHP_CODING_STYLE_STANDARD.md) specifies PHP-FIG PER Coding Style 3.1. [PER-CS §9](https://www.php-fig.org/per/coding-style/#9-enumerations) requires PascalCase for enum case declarations and permits uppercase constant names. Published RC.2 at `71dc61548e48fd053376db69149a00bc87069b70` declares `ASC` and `DESC` as cases of `SortDirectionEnum`. The [conformance review](https://github.com/Maatify-ltd/php-persistence/issues/65#issuecomment-7230975588) identified the impact on PHP case identity and the candidate's JSON projections, which DEC-032 derived from unit enum case names.
+The adopted [PHP Coding Style Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/php/PHP_CODING_STYLE_STANDARD.md) specifies PHP-FIG PER Coding Style 3.1. [PER-CS §9](https://www.php-fig.org/per/coding-style/#9-enumerations) requires PascalCase for enum case declarations and permits uppercase constant names. Published RC.2 at `71dc61548e48fd053376db69149a00bc87069b70` declares `ASC` and `DESC` as cases of `SortDirectionEnum`. The [conformance review](https://github.com/Maatify-ltd/php-persistence/issues/65#issuecomment-7230975588) identified the impact on PHP case identity and the candidate's JSON projections, which DEC-032 derived from unit enum case names.
 
 ## Decision
 

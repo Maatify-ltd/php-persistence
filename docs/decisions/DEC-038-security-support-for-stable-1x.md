@@ -10,7 +10,7 @@
 
 ## Context
 
-The first Stable target is `1.0.0`. During its preparation, published RC.2 remained a prerelease and no Stable support line was active. The [Library Presentation Standard §§14.4–14.5](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#144-first-stable-gate-specific-preparation-state) separates support policy preparation from support for an externally published Stable release.
+The first Stable target is `1.0.0`. During its preparation, published RC.2 remained a prerelease and no Stable support line was active. The [Library Presentation Standard §§14.4–14.5](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#144-first-stable-gate-specific-preparation-state) separates support policy preparation from support for an externally published Stable release.
 
 ## Decision
 

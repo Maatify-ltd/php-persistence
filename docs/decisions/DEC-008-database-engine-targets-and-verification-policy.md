@@ -8,7 +8,7 @@
 - **Scope / Concern:** Which database engines the design targets, the ratified MySQL minimum, and the mandatory rule for proving any declared support.
 - **Supersedes:** `—`
 - **Superseded By:** `—`
-- **Canonical Contract / Current Owner:** This record for the project-specific policy. The pinned [CI Workflow Standard](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md) owns the generic rules (real services, one parameterized Compose definition, pinned images) and does not itself require oldest/newest database versions. The operational detail is [DATABASE_SUPPORT_AND_TEST_POLICY.md](../architecture/DATABASE_SUPPORT_AND_TEST_POLICY.md).
+- **Canonical Contract / Current Owner:** This record for the project-specific policy. The pinned [CI Workflow Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md) owns the generic rules (real services, one parameterized Compose definition, pinned images) and does not itself require oldest/newest database versions. The operational detail is [DATABASE_SUPPORT_AND_TEST_POLICY.md](../architecture/DATABASE_SUPPORT_AND_TEST_POLICY.md).
 
 ## Context
 

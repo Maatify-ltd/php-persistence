@@ -25,7 +25,7 @@ WU-9 delivered the Package Reference required by the pinned standards. It is now
 
 | Source | Role |
 |---|---|
-| [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) | Adoption record; pinned upstream commit `14505abd4e3790a02c0e0830aa3bd273ebbc0e70` ([DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md)) |
+| [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) | Adoption record; pinned upstream commit `8e44983ec6bdb63f53769f79ce137a1c530cad61` ([DEC-056](../decisions/DEC-056-standards-upgrade-to-8e44983.md)) |
 | Pinned standards under `docs/php-engineering-standards/standards/` | Normative rules; this document links to them rather than copying them |
 | Decisions `ACTIVE` in the index | Closed choices; `PROPOSED` records are not implementation authority |
 | Issue [#1](https://github.com/Maatify/php-persistence/issues/1) | Architecture study (historical; superseded parts are not decisions) |
@@ -136,7 +136,7 @@ The integer lookup, added in `1.2.0` (STOP-2 of #132, [DEC-055](../decisions/DEC
 
 ## 7. Successor intent and the standards boundary
 
-The package is intended to replace `maatify/persistence` in the future ([DEC-030](../decisions/DEC-030-successor-transition-before-first-stable.md)). The pinned [Package Building Standard §11](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#11-shared-ordering-and-pagination-utilities) names `maatify/php-persistence` as the normative owner of shared PDO Ordering and Pagination mechanics. Stable consumption requires a verified, published Major 1 release at or above `1.0.0`. Release, consumer migration and the legacy package lifecycle require separate authorization.
+The package is intended to replace `maatify/persistence` in the future ([DEC-030](../decisions/DEC-030-successor-transition-before-first-stable.md)). The pinned [Package Building Standard §11](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#11-shared-ordering-and-pagination-utilities) names `maatify/php-persistence` as the normative owner of shared PDO Ordering and Pagination mechanics. Stable consumption requires a verified, published Major 1 release at or above `1.0.0`. Release, consumer migration and the legacy package lifecycle require separate authorization.
 
 Coexistence rules are in [DEC-005](../decisions/DEC-005-coexistence-with-legacy-package.md): both packages can be installed; no `replace`, `provide`, `conflict`, `class_alias` or bridge.
 
@@ -162,16 +162,16 @@ This table records the original WU acceptance criteria. The current PHP constrai
 | WU-11 Release Candidate preparation | Release artifact checks on the exact SemVer RC target (for example `1.0.0-rc.1`); release-facing files prepared without claiming publication; strict lead acceptance. Publishing is not part of this unit. |
 | WU-12 Release Candidate publication | The exact RC is published and externally resolvable and installable through Composer, after explicit Owner authorization. |
 | WU-13 Release Candidate verification | The Consumer Verification Harness runs against the exact published RC; then Real Host Validation of the same RC in at least two independent real projects (reusing one harness twice or several environments of one Host does not count); verifiable evidence retained, identifying the RC version and each Host. |
-| WU-14 Stable release | Stable preparation and publication only after the evidence of WU-13 is complete ([Library Presentation §14.1](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md)), with strict lead acceptance and explicit Owner authorization. |
+| WU-14 Stable release | Stable preparation and publication only after the evidence of WU-13 is complete ([Library Presentation §14.1](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md)), with strict lead acceptance and explicit Owner authorization. |
 
 The original work units also required verification of the legacy source commit ([DEC-007](../decisions/DEC-007-legacy-source-baseline-and-deprecated-retirement.md) item 1) and the pinned standards commit.
 
 ## 10. First-Stable preparation (historical record)
 
-This section records how the first Stable `1.0.0` was prepared. It is history: `1.0.0`, `1.1.0` and `1.2.0` are published. The current pin and its adoption are in [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) and [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md), and the release verification of an exact target is in [Release Artifact Verification](../guides/RELEASE_ARTIFACT_VERIFICATION.md).
+This section records how the first Stable `1.0.0` was prepared. It is history: `1.0.0`, `1.1.0` and `1.2.0` are published. The current pin and its adoption are in [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) and [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md), and the release verification of an exact target is in [Release Artifact Verification](../guides/RELEASE_ARTIFACT_VERIFICATION.md).
 
 The standards upgrade in [DEC-029](../decisions/DEC-029-selective-pinned-standards-upgrade.md) was completed before `1.0.0`. [DEC-030](../decisions/DEC-030-successor-transition-before-first-stable.md) recorded the ownership boundary before Stable publication and retained separate authorization for consumer migration and the legacy package lifecycle.
 
-[DEC-031](../decisions/DEC-031-first-stable-real-host-exception.md) covered the Real Host Validation requirement only for the first Stable `1.0.0` of `maatify/php-persistence` at Artifact Scope `/`. The published RC and its same-version Consumer Verification Harness were required, and the decision records the published RC.1 and Harness evidence. The qualification of the `main` candidate SHA required Full Applicable CI, the candidate Consumer Verification Harness, Release Artifact Verification, and Strict Lead Acceptance under [Library Presentation Standard §14.1](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate).
+[DEC-031](../decisions/DEC-031-first-stable-real-host-exception.md) covered the Real Host Validation requirement only for the first Stable `1.0.0` of `maatify/php-persistence` at Artifact Scope `/`. The published RC and its same-version Consumer Verification Harness were required, and the decision records the published RC.1 and Harness evidence. The qualification of the `main` candidate SHA required Full Applicable CI, the candidate Consumer Verification Harness, Release Artifact Verification, and Strict Lead Acceptance under [Library Presentation Standard §14.1](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate).
 
 That qualification was tracked in [#88](https://github.com/Maatify-ltd/php-persistence/issues/88) under separate Owner authorizations for its start and for publication.

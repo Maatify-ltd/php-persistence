@@ -135,9 +135,11 @@ function verifyReleaseArchive(string $archive, string $workspace, string $source
         $path = rtrim($entry, '/');
         if ($path === '' || preg_match('~^(?:src|docs|examples)(?:/|$)|^(?:' . implode('|', array_map(
             static fn(string $file): string => preg_quote($file, '~'),
-            [...RELEASE_FILES, 'AGENTS.md', 'CODE_OF_CONDUCT.md'],
+            [...RELEASE_FILES, 'CODE_OF_CONDUCT.md'],
         )) . ')$~D', $path) !== 1
             || preg_match('~(?:^|/)(?:[.]\.?|[.]env[^/]*|[.]git[^/]*|[.]idea|[.]vscode|vendor|tests|harness|composer[.]lock|auth[.]json)(?:/|$)|[.](?:key|pem|pfx|p12)$~iD', $path) !== 0
+            // Repository-development governance assets never ship (Composer Package Standard §26).
+            || preg_match('~^docs/php-engineering-standards(?:/|$)~D', $path) === 1
         ) {
             throw new ReleaseObligationFailure('RP-DIST', $label . ' contains an unexpected archive path: ' . $path);
         }

@@ -21,7 +21,7 @@ The [published RC.2 Package Reference](https://github.com/Maatify-ltd/php-persis
 
 ## Rationale
 
-An accepted name becomes a lookup key, SQL name, binding key, or serialized value. Validating every supplied byte keeps those uses consistent and lets the caller choose the intended name. Trimming a trusted identifier inside the library can change which identifier the host meant. Preserving an opt-in strict path alongside permissive default validation would leave the mismatch on those same constructors. The pre-Stable classification and the consumer migration follow [Public Contract Evolution §§4 and 9](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#4-تصنيف-التوافق-compatibility-classification).
+An accepted name becomes a lookup key, SQL name, binding key, or serialized value. Validating every supplied byte keeps those uses consistent and lets the caller choose the intended name. Trimming a trusted identifier inside the library can change which identifier the host meant. Preserving an opt-in strict path alongside permissive default validation would leave the mismatch on those same constructors. The pre-Stable classification and the consumer migration follow [Public Contract Evolution §§4 and 9](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#4-تصنيف-التوافق-compatibility-classification).
 
 ## Consequences
 
