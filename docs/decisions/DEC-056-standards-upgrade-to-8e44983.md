@@ -4,7 +4,7 @@
 - **Title:** Selective pinned standards upgrade to 8e44983
 - **Status:** `ACTIVE`
 - **Date:** `2026-12-20`
-- **Decision Authority:** The Project Owner directed this upgrade on 2026-12-20, together with the adoption of Operational Assets and the archive alignment that Composer Package Standard `11.0.0` requires, in the same change. The direction is recorded on the pull request that carries this record.
+- **Decision Authority:** The Project Owner directed this upgrade on 2026-12-20, together with the adoption of Operational Assets and the archive alignment that Composer Package Standard `11.0.0` requires, in the same change. The direction is recorded on [pull request #150](https://github.com/Maatify-ltd/php-persistence/pull/150), which carries this record.
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`, its first Operational Assets, and the package archive contents that the newly pinned Composer Package Standard governs.
 - **Supersedes:** [DEC-046](./DEC-046-standards-upgrade-to-14505ab.md)
 - **Superseded By:** —
