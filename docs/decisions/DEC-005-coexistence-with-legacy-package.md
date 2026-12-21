@@ -8,7 +8,7 @@
 - **Scope / Concern:** How `maatify/php-persistence` and the published `maatify/persistence` relate during the transition.
 - **Supersedes:** `—`
 - **Superseded By:** `—`
-- **Canonical Contract / Current Owner:** This record. The Composer rule that `replace` needs explicit architectural approval is owned by the pinned [Composer Package Standard](../php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md).
+- **Canonical Contract / Current Owner:** This record. The Composer rule that `replace` needs explicit architectural approval is owned by the pinned [Composer Package Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md).
 
 ## Context
 

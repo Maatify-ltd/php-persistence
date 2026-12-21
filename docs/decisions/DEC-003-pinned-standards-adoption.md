@@ -8,7 +8,7 @@
 - **Scope / Concern:** Which engineering standards govern this repository, and the exact upstream snapshot they are pinned to.
 - **Supersedes:** `—`
 - **Superseded By:** [DEC-029](./DEC-029-selective-pinned-standards-upgrade.md)
-- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) records the adoption result; the pinned [Standards Adoption Standard](../php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the mechanism.
+- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) records the adoption result; the pinned [Standards Adoption Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the mechanism.
 
 ## Context
 

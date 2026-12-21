@@ -25,7 +25,7 @@
 
 ## Rationale
 
-The attempt reuses the single pagination engine and cursor tracker, so counts, sorting, mapping and result metadata stay identical to the raw paginator. The explicit `SET` overrides any pending isolation setting, which cannot be detected, at the cost of consuming it. A Host that keeps a pending setting must not call the owned path. A preflight disagreement is treated as a possible loss of a Host scope rather than an idle admission. Refusing before control, and stopping before an unconfirmed end, keeps every failure reportable without retries. The capability is additive and classified `NON_BREAKING` under the [Public Contract Evolution Standard §4.2](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل).
+The attempt reuses the single pagination engine and cursor tracker, so counts, sorting, mapping and result metadata stay identical to the raw paginator. The explicit `SET` overrides any pending isolation setting, which cannot be detected, at the cost of consuming it. A Host that keeps a pending setting must not call the owned path. A preflight disagreement is treated as a possible loss of a Host scope rather than an idle admission. Refusing before control, and stopping before an unconfirmed end, keeps every failure reportable without retries. The capability is additive and classified `NON_BREAKING` under the [Public Contract Evolution Standard §4.2](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل).
 
 ## Consequences
 

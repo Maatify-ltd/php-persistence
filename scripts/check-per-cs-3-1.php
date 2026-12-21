@@ -1386,7 +1386,7 @@ function checkSource(string $file, string $source): array
  */
 function collectFiles(array $paths): array
 {
-    $skipped = ['vendor', '.git', 'node_modules', '.phpunit.cache', '.phpstan'];
+    $skipped = ['vendor', '.git', 'node_modules', '.phpunit.cache', '.phpstan', '.agents'];
     $files = [];
     foreach ($paths as $path) {
         if (is_file($path)) {

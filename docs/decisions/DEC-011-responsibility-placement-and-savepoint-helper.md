@@ -8,7 +8,7 @@
 - **Scope / Concern:** Which responsibility folder holds the classes that issue SQL or transaction-control statements, who owns the savepoint helper, and whether optional renames beyond those already decided are made.
 - **Supersedes:** `—`
 - **Superseded By:** `—`
-- **Canonical Contract / Current Owner:** The responsibility vocabulary and the SQL-placement rules are owned by the pinned [Package Building Standard](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md). [Architecture §4](../architecture/ARCHITECTURE.md#4-source-topology) documents the current source topology. The [Package Reference §3](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#3-public-runtime-api-inventory) is the canonical public type inventory.
+- **Canonical Contract / Current Owner:** The responsibility vocabulary and the SQL-placement rules are owned by the pinned [Package Building Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md). [Architecture §4](../architecture/ARCHITECTURE.md#4-source-topology) documents the current source topology. The [Package Reference §3](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#3-public-runtime-api-inventory) is the canonical public type inventory.
 
 ## Context
 

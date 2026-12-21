@@ -8,7 +8,7 @@
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`.
 - **Supersedes:** [DEC-003](./DEC-003-pinned-standards-adoption.md)
 - **Superseded By:** [DEC-042](./DEC-042-standards-upgrade-to-18dec6d.md)
-- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](../php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
+- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
 
 ## Context
 
@@ -45,5 +45,5 @@ The selected snapshot applies the centrally approved Stable Major 1 boundary, th
 ## Consequences
 
 - The original adoption and its blob identities remain historical evidence under [DEC-003](./DEC-003-pinned-standards-adoption.md). Future upgrades require their own exact-source resolution and review.
-- The first-Stable path and any specific Owner-approved exception are governed by [Library Presentation §14.1](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate). Release qualification, Publication, and validation by consumers retain their own approvals and evidence.
-- [DEC-030](./DEC-030-successor-transition-before-first-stable.md) records successor intent. The pinned [Package Building §11](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#11-shared-ordering-and-pagination-utilities) governs shared-capability ownership and eligible consumption. Package identity and coexistence remain governed by [DEC-004](./DEC-004-package-identity-namespace-and-exception-marker.md) and [DEC-005](./DEC-005-coexistence-with-legacy-package.md).
+- The first-Stable path and any specific Owner-approved exception are governed by [Library Presentation §14.1](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate). Release qualification, Publication, and validation by consumers retain their own approvals and evidence.
+- [DEC-030](./DEC-030-successor-transition-before-first-stable.md) records successor intent. The pinned [Package Building §11](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#11-shared-ordering-and-pagination-utilities) governs shared-capability ownership and eligible consumption. Package identity and coexistence remain governed by [DEC-004](./DEC-004-package-identity-namespace-and-exception-marker.md) and [DEC-005](./DEC-005-coexistence-with-legacy-package.md).

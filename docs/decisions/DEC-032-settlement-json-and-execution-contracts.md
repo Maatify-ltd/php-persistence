@@ -11,7 +11,7 @@
 
 ## Context
 
-The approved designs for [B](https://github.com/Maatify-ltd/php-persistence/issues/35#issuecomment-7065436693) and [C2](https://github.com/Maatify-ltd/php-persistence/issues/73#issuecomment-7078289307) used DTO names for a live PDO handoff and a callback's intent. C2 described its DTOs as local PHP values without a JSON contract. The adopted [Package Building Standard §§8–9](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#8-command-rules) assigns execution intent to a command and requires JSON for data result DTOs. The affected types are absent from the exact published RC.2, `71dc61548e48fd053376db69149a00bc87069b70`. The earlier design and Owner approvals remain in DEC-020 and DEC-022.
+The approved designs for [B](https://github.com/Maatify-ltd/php-persistence/issues/35#issuecomment-7065436693) and [C2](https://github.com/Maatify-ltd/php-persistence/issues/73#issuecomment-7078289307) used DTO names for a live PDO handoff and a callback's intent. C2 described its DTOs as local PHP values without a JSON contract. The adopted [Package Building Standard §§8–9](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md#8-command-rules) assigns execution intent to a command and requires JSON for data result DTOs. The affected types are absent from the exact published RC.2, `71dc61548e48fd053376db69149a00bc87069b70`. The earlier design and Owner approvals remain in DEC-020 and DEC-022.
 
 ## Decision
 

@@ -32,6 +32,8 @@ final class ReleaseArtifactCliTest extends TestCase
         yield 'a release-facing file whose git archive bytes differ from the tree' => ['git-archive-differs', 1, 'RP-DIST', 'git contents do not match the selected commit: README.md'];
         yield 'a release-facing file whose composer archive bytes differ from the tree' => ['composer-archive-differs', 1, 'RP-DIST', 'composer contents do not match the selected commit: README.md'];
         yield 'a prohibited development path in the archive' => ['prohibited-path', 1, 'RP-DIST', 'unexpected archive path: tests'];
+        yield 'the pinned Standards copy in the archive' => ['governance-standards', 1, 'RP-DIST', 'unexpected archive path: docs/php-engineering-standards'];
+        yield 'agent instructions in the archive' => ['governance-agents', 1, 'RP-DIST', 'unexpected archive path: AGENTS.md'];
         yield 'private key material in a shipped file' => ['private-key', 1, 'RP-DIST', 'private key material: llms.txt'];
     }
 
@@ -156,6 +158,14 @@ final class ReleaseArtifactCliTest extends TestCase
         if ($case === 'prohibited-path') {
             $files[] = 'tests/Leaked.php';
             $contents['tests/Leaked.php'] = "<?php\n";
+        }
+        if ($case === 'governance-standards') {
+            $files[] = 'docs/php-engineering-standards/STANDARDS_MANIFEST.md';
+            $contents['docs/php-engineering-standards/STANDARDS_MANIFEST.md'] = "# Manifest\n";
+        }
+        if ($case === 'governance-agents') {
+            $files[] = 'AGENTS.md';
+            $contents['AGENTS.md'] = "# Repository Instructions\n";
         }
         if ($case === 'private-key') {
             $contents['llms.txt'] = "-----BEGIN PRIVATE KEY-----\nfixture\n";

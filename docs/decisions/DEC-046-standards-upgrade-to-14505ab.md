@@ -2,13 +2,13 @@
 
 - **Decision ID:** `DEC-046`
 - **Title:** Selective pinned standards upgrade to 14505ab
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-12-02`
 - **Decision Authority:** The Technical Lead assignment on [PR #130](https://github.com/Maatify-ltd/php-persistence/pull/130#issuecomment-7332977813) directs this upgrade on the Project Owner's direction to resume after the central merge. The central change is [Standards #232](https://github.com/Maatify-ltd/php-engineering-standards/pull/232), merged and reconciled at `14505abd4e3790a02c0e0830aa3bd273ebbc0e70`, with its exact-main CI and [post-merge verification](https://github.com/Maatify-ltd/php-engineering-standards/pull/232#issuecomment-7332890250). The assignment is the local approval reference.
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`.
 - **Supersedes:** [DEC-043](./DEC-043-standards-upgrade-to-028ae94.md)
-- **Superseded By:** —
-- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](../php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
+- **Superseded By:** [DEC-056](./DEC-056-standards-upgrade-to-8e44983.md)
+- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
 
 ## Context
 
@@ -52,5 +52,5 @@ Pinning the merged snapshot lets release verification follow the simplified cont
 ## Consequences
 
 - The previous adoptions and their blob identities remain historical evidence under DEC-043, DEC-042, DEC-029 and DEC-003. Dated conformance evidence under `tests/evidence/` keeps the pin it was produced for.
-- Before Release Qualification, Owner Release Authorization and Publication of the next release, the pin is reconciled against the exact current approved policy snapshot ([PHP Runtime Security §4](../php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md#4-security-policy-freshness--evidence-binding)). This upgrade does not itself qualify a release.
+- Before Release Qualification, Owner Release Authorization and Publication of the next release, the pin is reconciled against the exact current approved policy snapshot ([PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md#4-security-policy-freshness--evidence-binding)). This upgrade does not itself qualify a release.
 - This decision carries no merge, release, consumer adoption or HOLD-lift authority.

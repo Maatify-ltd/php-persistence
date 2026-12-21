@@ -8,7 +8,7 @@
 - **Scope / Concern:** Standalone Composer package `maatify/php-persistence`, Artifact Scope `/`, first Stable target `1.0.0` only.
 - **Supersedes:** —
 - **Superseded By:** —
-- **Canonical Contract / Current Owner:** [Library Presentation Standard §§14.1.1–4](../php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate) governs eligibility. [DEC-004](./DEC-004-package-identity-namespace-and-exception-marker.md) supplies the package identity, [DEC-029](./DEC-029-selective-pinned-standards-upgrade.md) records the local pin, and [DEC-030](./DEC-030-successor-transition-before-first-stable.md) governs the successor transition.
+- **Canonical Contract / Current Owner:** [Library Presentation Standard §§14.1.1–4](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/LIBRARY_PRESENTATION_STANDARD.md#141-first-stable-release-gate) governs eligibility. [DEC-004](./DEC-004-package-identity-namespace-and-exception-marker.md) supplies the package identity, [DEC-029](./DEC-029-selective-pinned-standards-upgrade.md) records the local pin, and [DEC-030](./DEC-030-successor-transition-before-first-stable.md) governs the successor transition.
 
 ## Context and evidence
 

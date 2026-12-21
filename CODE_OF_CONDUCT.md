@@ -12,7 +12,7 @@ Expected behavior:
 - Be respectful and constructive in all discussion, especially disagreement over a technical decision.
 - Give and accept clear, evidence-based feedback; prefer a reproducible example over a general claim.
 - Focus criticism on the code, the design, or the argument — never on the person.
-- Respect maintainers' decisions on scope, architecture, and the published [decisions](docs/decisions/DECISIONS_INDEX.md) and [standards](docs/php-engineering-standards/STANDARDS_MANIFEST.md) governing this repository.
+- Respect maintainers' decisions on scope, architecture, and the published [decisions](docs/decisions/DECISIONS_INDEX.md) and [standards](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) governing this repository.
 
 Unacceptable behavior:
 

@@ -8,7 +8,7 @@
 - **Scope / Concern:** Which PHP extensions the package declares as unconditional runtime requirements in `composer.json`.
 - **Supersedes:** `—`
 - **Superseded By:** `—`
-- **Canonical Contract / Current Owner:** `composer.json` (`require`) for the declaration; the pinned [Composer Package Standard](../php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md) §15.2 for the rule.
+- **Canonical Contract / Current Owner:** `composer.json` (`require`) for the declaration; the pinned [Composer Package Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md) §15.2 for the rule.
 
 ## Context
 

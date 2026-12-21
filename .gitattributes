@@ -13,3 +13,10 @@
 /harness/ export-ignore
 /scripts/ export-ignore
 /tests/ export-ignore
+
+# Repository-development governance assets (Composer Package Standard §26, DEC-075 upstream).
+# They stay in Git and developer checkouts but are never shipped in a package archive.
+/AGENTS.md export-ignore
+/.agents/ export-ignore
+/.claude/ export-ignore
+/docs/php-engineering-standards/ export-ignore

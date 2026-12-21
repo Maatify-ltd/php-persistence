@@ -8,7 +8,7 @@
 - **Scope / Concern:** How many Composer packages exist, which capabilities they contain, and which top-level source folders are forbidden.
 - **Supersedes:** `—`
 - **Superseded By:** `—`
-- **Canonical Contract / Current Owner:** The topology rules are owned by the pinned [Package Building Standard](../php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md). The resulting layout is [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) §4.
+- **Canonical Contract / Current Owner:** The topology rules are owned by the pinned [Package Building Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/PACKAGE_BUILDING_STANDARD.md). The resulting layout is [ARCHITECTURE.md](../architecture/ARCHITECTURE.md) §4.
 
 ## Context
 

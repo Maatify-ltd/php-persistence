@@ -21,7 +21,7 @@
 
 ## Rationale
 
-Returning ordinary `false` after a failed owned rollback lets a consumer continue with a pending range shift and can allow partial writes to be committed. An opt-in replacement would leave that failure indistinguishable on the existing call. The approved change is `BREAKING` against published pre-Stable RC.2 and confines the change to unconfirmed settlement of an ordinary outcome, using the data-integrity path in the [Public Contract Evolution Standard §10](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#10-مسار-الاستثناء-خطر-أمني-أو-فساد-بيانات).
+Returning ordinary `false` after a failed owned rollback lets a consumer continue with a pending range shift and can allow partial writes to be committed. An opt-in replacement would leave that failure indistinguishable on the existing call. The approved change is `BREAKING` against published pre-Stable RC.2 and confines the change to unconfirmed settlement of an ordinary outcome, using the data-integrity path in the [Public Contract Evolution Standard §10](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#10-مسار-الاستثناء-خطر-أمني-أو-فساد-بيانات).
 
 ## Consequences
 

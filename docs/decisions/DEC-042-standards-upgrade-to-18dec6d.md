@@ -8,7 +8,7 @@
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`.
 - **Supersedes:** [DEC-029](./DEC-029-selective-pinned-standards-upgrade.md)
 - **Superseded By:** [DEC-043](./DEC-043-standards-upgrade-to-028ae94.md)
-- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](../php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](../php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
+- **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin inventory. The pinned [Standards Adoption Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism.
 
 ## Context
 
@@ -45,6 +45,6 @@ The selected snapshot carries the centrally finalized security floors, the share
 ## Consequences
 
 - The previous adoption and its blob identities remain historical evidence under DEC-029 and DEC-003. Dated conformance evidence under `tests/evidence/` keeps the pin it was produced for.
-- Existing published versions keep their declared compatibility. Under [Composer Package §15.1](../php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md#151-php-constraint), a change of the PHP constraint to the §15.1.1 floors belongs to an approved release boundary of this package and needs its own Owner decision.
-- The release presentation proof contract ([CI Workflow §2.5.1–§2.5.6](../php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#25-release-artifact-verification), [Testing §4.5](../php-engineering-standards/standards/testing/TESTING_STANDARD.md)) applies to the next release qualification. Its package verification profile, verifier changes, regression specimen classes and the reviewer-designation Decision Record are separate work with their own Owner decisions.
+- Existing published versions keep their declared compatibility. Under [Composer Package §15.1](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md#151-php-constraint), a change of the PHP constraint to the §15.1.1 floors belongs to an approved release boundary of this package and needs its own Owner decision.
+- The release presentation proof contract ([CI Workflow §2.5.1–§2.5.6](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/CI_WORKFLOW_STANDARD.md#25-release-artifact-verification), [Testing §4.5](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md)) applies to the next release qualification. Its package verification profile, verifier changes, regression specimen classes and the reviewer-designation Decision Record are separate work with their own Owner decisions.
 - This decision carries no merge, release, consumer adoption or HOLD-lift authority.

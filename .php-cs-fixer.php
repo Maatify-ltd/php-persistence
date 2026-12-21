@@ -7,7 +7,8 @@ use PhpCsFixer\Finder;
 
 $finder = (new Finder())
     ->in(__DIR__)
-    ->exclude('vendor')
+    // Pinned upstream Operational Assets stay byte-identical to the Adoption Commit (STANDARDS_MANIFEST.md).
+    ->exclude(['vendor', '.agents'])
     ->name('*.php')
     ->ignoreDotFiles(false);
 

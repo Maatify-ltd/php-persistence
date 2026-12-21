@@ -4,7 +4,7 @@
 
 `maatify/php-persistence` is a standalone Composer package (root namespace `Maatify\PhpPersistence\`) offering three independent capabilities over a caller-supplied `PDO` connection: Transaction, Pagination, and Ordering. See [PHP_PERSISTENCE_PACKAGE_REFERENCE.md §1](PHP_PERSISTENCE_PACKAGE_REFERENCE.md#1-purpose-and-boundaries) for what it explicitly does **not** do (no connection factory, no ORM, no schema ownership, no HTTP/host logic). It is a separate package from the published `maatify/persistence`; see [docs/decisions/DEC-005-coexistence-with-legacy-package.md](docs/decisions/DEC-005-coexistence-with-legacy-package.md).
 
-This repository is governed: engineering process, Git permissions, and acceptance gates follow [AGENTS.md](AGENTS.md) and the pinned standards under [docs/php-engineering-standards/](docs/php-engineering-standards/STANDARDS_MANIFEST.md), and durable architectural/scope decisions are recorded under [docs/decisions/](docs/decisions/DECISIONS_INDEX.md). Read the applicable `ACTIVE` decisions before proposing a change that touches architecture, public API, or database-support claims.
+This repository is governed: engineering process, Git permissions, and acceptance gates follow [AGENTS.md](https://github.com/Maatify-ltd/php-persistence/blob/main/AGENTS.md) and the pinned standards under [docs/php-engineering-standards/](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md), and durable architectural/scope decisions are recorded under [docs/decisions/](docs/decisions/DECISIONS_INDEX.md). Read the applicable `ACTIVE` decisions before proposing a change that touches architecture, public API, or database-support claims.
 
 ## Ways to contribute
 
@@ -17,7 +17,7 @@ A GitHub issue is not required before every change; open one when you want to di
 
 ## Architecture and scope discussion
 
-A change that would alter the public API, add a new capability, change a documented behavior contract, or change a database-support claim is a **Material Decision** under [docs/php-engineering-standards/standards/governance/DECISION_GOVERNANCE_STANDARD_AR.md](docs/php-engineering-standards/standards/governance/DECISION_GOVERNANCE_STANDARD_AR.md) and needs a durable decision record, not just code review. Open an issue describing the change and its rationale before submitting such a pull request, so the architectural question is settled before the implementation is.
+A change that would alter the public API, add a new capability, change a documented behavior contract, or change a database-support claim is a **Material Decision** under [docs/php-engineering-standards/standards/governance/DECISION_GOVERNANCE_STANDARD_AR.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/governance/DECISION_GOVERNANCE_STANDARD_AR.md) and needs a durable decision record, not just code review. Open an issue describing the change and its rationale before submitting such a pull request, so the architectural question is settled before the implementation is.
 
 ## Local verification
 
@@ -66,7 +66,7 @@ For the exact release target and archive commands, see [Release Artifact Verific
 
 ### Test and Integration requirements
 
-- A behavior change needs a test that would fail without it, at the narrowest layer that actually proves it (Unit, Regression, or Integration) — see [docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md](docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md).
+- A behavior change needs a test that would fail without it, at the narrowest layer that actually proves it (Unit, Regression, or Integration) — see [docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/testing/TESTING_STANDARD.md).
 - A change to Transaction, Pagination, or Ordering's actual database behavior needs real-database Integration evidence, not only a mocked/scripted PDO. `composer test:integration` requires Docker and starts a disposable MySQL or MariaDB service from `compose.integration.yaml`; it never requires repository secrets.
 - Do not weaken, remove, or silently skip an existing test or assertion to make a change pass.
 
@@ -78,7 +78,7 @@ This package does not commit `composer.lock`. CI resolves both `latest` and `low
 
 - Keep a pull request to one coherent change; include its own tests and any directly affected documentation in the same change rather than splitting them across separate pull requests.
 - Describe the change, its rationale, and which local commands above you ran.
-- All applicable CI gates (workflow lint, static checks, compatibility matrix, Integration, example smoke, consumer verification, and release artifact verification) must pass before a merge is considered; CI gating and Git/merge permissions follow [AGENTS.md](AGENTS.md) and the pinned `AI_COLLABORATION_WORKFLOW_AR.md`/`GITHUB_PHASE_STACK_WORKFLOW_AR.md` — in particular, merges require explicit Owner authorization.
+- All applicable CI gates (workflow lint, static checks, compatibility matrix, Integration, example smoke, consumer verification, and release artifact verification) must pass before a merge is considered; CI gating and Git/merge permissions follow [AGENTS.md](https://github.com/Maatify-ltd/php-persistence/blob/main/AGENTS.md) and the pinned `AI_COLLABORATION_WORKFLOW_AR.md`/`GITHUB_PHASE_STACK_WORKFLOW_AR.md` — in particular, merges require explicit Owner authorization.
 
 ## Reporting a security issue
 

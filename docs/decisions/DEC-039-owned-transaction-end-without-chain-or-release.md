@@ -22,14 +22,14 @@
 
 ## Rationale
 
-An acknowledged explicit end settles the database outcome and leaves the same session without a chained transaction in one statement, whatever the session default. It needs no extra round trip, covers a callback that changes the setting, and adds no new rejection to calls that worked before. Rejecting a non-default `completion_type` before the work was considered and not chosen, for these reasons. Compatibility was classified with the evidence axes of the [Public Contract Evolution Standard §4.2](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل) and is `NON_BREAKING`:
+An acknowledged explicit end settles the database outcome and leaves the same session without a chained transaction in one statement, whatever the session default. It needs no extra round trip, covers a callback that changes the setting, and adds no new rejection to calls that worked before. Rejecting a non-default `completion_type` before the work was considered and not chosen, for these reasons. Compatibility was classified with the evidence axes of the [Public Contract Evolution Standard §4.2](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#42-قاعدة-الدليل) and is `NON_BREAKING`:
 
 - Signatures, named arguments, results and exception types are unchanged.
 - With the default `NO_CHAIN`, the explicit statements have the same database and session effect as `PDO::commit()` and `PDO::rollBack()`.
 - A native `PDO` or `Pdo\Mysql` object has no Host override to bypass. A subclass keeps its overrides, so inheritance-based Hosts observe no change.
 - With `CHAIN` or `RELEASE`, the 1.0.0 effect contradicted published guarantees. A chained transaction was later joined as a caller-owned transaction, and `RELEASE` closed a connection that the Host owns ([Package Reference §1.1 and §4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#4-ownership-vocabulary)). Under `CHAIN`, raw Ordering raised `TransactionExecutionException` instead of returning the `false` result it promises after an owned rollback to idle state. Under `RELEASE`, it returned `false` on a session that was already closed ([§5.4](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#54-scopedorderingmanager)).
 
-The change therefore restores published guarantees and is a bug fix under [§4.3](../php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#43-bug-fix-مقابل-تغيير-ضمان-منشور).
+The change therefore restores published guarantees and is a bug fix under [§4.3](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/contracts/PUBLIC_CONTRACT_EVOLUTION_STANDARD_AR.md#43-bug-fix-مقابل-تغيير-ضمان-منشور).
 
 ## Consequences
 
