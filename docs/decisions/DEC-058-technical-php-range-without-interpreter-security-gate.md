@@ -4,7 +4,7 @@
 - **Title:** Technical PHP range without an interpreter security gate
 - **Status:** `ACTIVE`
 - **Date:** `2026-12-23`
-- **Decision Authority:** On 2026-12-23 the Project Owner was shown that DEC-044 keeps the CI security gate while central DEC-076 removes it, and chose to remove the gate and follow the Standard. The direction is recorded on the pull request that carries this record.
+- **Decision Authority:** On 2026-12-23 the Project Owner was shown that DEC-044 keeps the CI security gate while central DEC-076 removes it, and chose to remove the gate and follow the Standard. The direction is recorded on [pull request #152](https://github.com/Maatify-ltd/php-persistence/pull/152), which carries this record.
 - **Scope / Concern:** The Composer PHP technical-compatibility metadata (`require.php`, `config.platform.php`) of `maatify/php-persistence`, and what its CI requires of the PHP interpreter.
 - **Supersedes:** [DEC-044](./DEC-044-technical-php-range-for-the-unreleased-candidate.md)
 - **Superseded By:** —

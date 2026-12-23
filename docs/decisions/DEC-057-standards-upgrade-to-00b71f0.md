@@ -4,7 +4,7 @@
 - **Title:** Selective pinned standards upgrade to 00b71f0
 - **Status:** `ACTIVE`
 - **Date:** `2026-12-23`
-- **Decision Authority:** The Project Owner directed this upgrade on 2026-12-23. The direction is recorded on the pull request that carries this record.
+- **Decision Authority:** The Project Owner directed this upgrade on 2026-12-23. The direction is recorded on [pull request #152](https://github.com/Maatify-ltd/php-persistence/pull/152), which carries this record.
 - **Scope / Concern:** The local Selective Pinned Adoption and Operational Assets for the standalone `maatify/php-persistence` library at `/`.
 - **Supersedes:** [DEC-056](./DEC-056-standards-upgrade-to-8e44983.md)
 - **Superseded By:** —
