@@ -42,6 +42,15 @@ if (!array_key_exists($requested, $matrix['cells'])) {
 }
 $cell = $matrix['cells'][$requested];
 
+// Before the prerequisite checks: each child makes them inside its own budget, so their time is
+// never added on top of a full child budget and the caller's timeout still covers the teardown.
+if ($parallel) {
+    $child = [PHP_BINARY, __FILE__, '--cell=' . $requested, '--fresh-runs=1', '--suite-passes=' . $options['suitePasses']];
+    $overall = runConcurrently(array_fill(0, $options['freshRuns'], $child), $root);
+    echo $overall === 0 ? "INTEGRATION OK cell={$requested}\n" : "INTEGRATION FAILED cell={$requested} status={$overall}\n";
+    exit($overall);
+}
+
 foreach ([['docker', '--version'], ['docker', 'compose', 'version'], ['docker', 'info']] as $check) {
     [$status] = execute($check);
     if ($status !== 0) {
@@ -53,13 +62,6 @@ if (!extension_loaded('pdo_mysql')) {
 }
 if (!is_file($root . '/vendor/bin/phpunit')) {
     fail(EXIT_INFRASTRUCTURE, 'Prerequisite failed: run composer install first');
-}
-
-if ($parallel) {
-    $child = [PHP_BINARY, __FILE__, '--cell=' . $requested, '--fresh-runs=1', '--suite-passes=' . $options['suitePasses']];
-    $overall = runConcurrently(array_fill(0, $options['freshRuns'], $child), $root);
-    echo $overall === 0 ? "INTEGRATION OK cell={$requested}\n" : "INTEGRATION FAILED cell={$requested} status={$overall}\n";
-    exit($overall);
 }
 
 $overall = 0;

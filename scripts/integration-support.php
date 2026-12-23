@@ -263,6 +263,7 @@ function passthrough(array $command, array $environment, string $cwd, int $timeo
 /**
  * Runs independent lifecycles at the same time, one child orchestration per command, and
  * waits for all of them. Each child keeps its own budget, service, residue checks and teardown.
+ * The children start a full budget, so the caller must not do slow work before this call.
  * A failed child does not stop the others, so every lifecycle still reports its own result.
  *
  * Every output line carries the number of its child. SIGINT and SIGTERM are forwarded once to

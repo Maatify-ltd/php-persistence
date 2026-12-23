@@ -515,6 +515,42 @@ final class IntegrationOrchestrationRobustnessTest extends TestCase
         self::assertStringContainsString("\nINTEGRATION FAILED cell=mysql-8.4.13 status=3\n", $out);
     }
 
+    public function testSlowPrerequisiteChecksStayInsideTheBudgetOfParallelLifecycles(): void
+    {
+        $directory = sys_get_temp_dir() . '/ppstub' . bin2hex(random_bytes(4));
+        mkdir($directory);
+        $log = $directory . '/calls.log';
+        $stub = $directory . '/docker';
+        $this->cleanup = [$stub, $log, $directory];
+        file_put_contents($stub, <<<'SH'
+            #!/bin/sh
+            echo "$*" >> "$(dirname "$0")/calls.log"
+            case " $* " in
+              " info ") exec sleep 8 ;;
+              *" up "*) exec sleep 120 ;;
+            esac
+            exit 0
+            SH);
+        chmod($stub, 0755);
+
+        $start = microtime(true);
+        [$status, $out, $err] = self::runWithDeadline(
+            [PHP_BINARY, dirname(__DIR__, 2) . '/scripts/integration.php', '--cell=mysql-8.4.13', '--fresh-runs=2', '--parallel'],
+            ['PATH' => $directory . ':/usr/bin:/bin', 'PP_TEARDOWN_TIMEOUT_SECONDS' => '5', 'PP_TOTAL_BUDGET_SECONDS' => '51'],
+        );
+        $elapsed = microtime(true) - $start;
+
+        self::assertSame(3, $status, $out . $err);
+        // 51 s minus the 35 s reserve leaves 16 s of work, of which the slow check takes 8 s.
+        self::assertSame(2, preg_match_all('/timed out after [1-8] seconds/', $err), $err);
+        self::assertLessThan(22, $elapsed, 'the checks must not run once more before the children start their budget');
+        self::assertSame(2, substr_count($out, 'TEARDOWN VERIFIED'));
+        $calls = file_get_contents($log);
+        self::assertIsString($calls);
+        self::assertSame(2, preg_match_all('/^info$/m', $calls), 'only the children check the prerequisites');
+        self::assertSame(2, preg_match_all('/ down --volumes --remove-orphans/', $calls));
+    }
+
     /**
      * @param list<string> $children PHP code of each child
      */
