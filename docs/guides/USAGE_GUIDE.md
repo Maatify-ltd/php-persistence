@@ -401,6 +401,41 @@ Use this Offset path when a grid or other caller selects up to three sort keys i
 - **Result** — `MultiSortPageResultDTO::page` holds the existing page. The two sort lists expose the normalized selection and the effective order. An automatically appended tie appears with `key: null` and its actual direction. The [runnable example](../../examples/pagination_dynamic_sort_usage.php) checks the resulting order across three pages.
 - **Boundary** — the Host owns the SQL, identifiers, connection and unique ordering on the actual result rows. `allowTieBreakerSelection` is a Host policy for the configured public tie key. To reserve the physical column from selection also omit its public aliases. Sort order alone provides no shared snapshot across requests. See the [dynamic sort contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#535-optional-dynamic-offset-sorting).
 
+### Sorting by long text
+
+MySQL and MariaDB can sort by only the first `max_sort_length` bytes of a value ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_sort_length), [MariaDB](https://mariadb.com/docs/server/server-management/variables-and-modes/server-system-variables)). The default is 1024. Texts that differ only after that point can compare as equal while sorting, even when a unique index treats them as different.
+
+**When it matters.** The limit applies when the server sorts the rows itself (`Using filesort` in `EXPLAIN`). It counts sort bytes, not characters. For example, under `utf8mb4_unicode_ci` a `VARCHAR(128)` value of 124 `U+337F` symbols and 4 digits needs 1992 bytes.
+
+The table shows what [a recorded study](https://github.com/Maatify-ltd/php-persistence/issues/151#issuecomment-7994990081) observed on MySQL 8.0.46, 8.4.13 and 9.2.0 and on MariaDB 11.4.14 and 11.8.9, with fixed data and the default limit. It is not a guarantee for other versions, types, collations or plans.
+
+| | MySQL | MariaDB |
+|---|---|---|
+| Truncated keys | `utf8mb4_unicode_ci`, `utf8mb4_general_ci` and `utf8mb4_bin` text. MySQL documents the limit for `PAD SPACE` collations. | All tested keys: the same three collations, `utf8mb4_uca1400_ai_ci`, `utf8mb4_nopad_bin`, `VARBINARY` and `BLOB`. |
+| Not truncated | `utf8mb4_0900_ai_ci`, `utf8mb4_0900_bin`, `VARBINARY` and `BLOB`. | None of the tested keys. |
+| Text as the only unique term | Pages repeated some rows and omitted others. | Wrong text order. No row was repeated or omitted, but do not rely on that. |
+| Unique numeric tie-breaker | Each row appeared once. Rows with equal truncated keys followed the number, not the text. | Same. |
+
+**If each row must appear once** and the exact order of very long texts does not matter, end the order with a unique numeric tie-breaker. This holds while the result set and the counts stay the same between pages. Separate requests can still drift when the data changes.
+
+**If the text order matters**, raise the limit. When only the data query sorts by the long text, put the setting in `dataSql`:
+
+```php
+// MySQL
+dataSql: 'SELECT /*+ SET_VAR(max_sort_length=2048) */ k.id, k.name FROM translation_keys k',
+
+// MariaDB
+dataSql: 'SET STATEMENT max_sort_length=2048 FOR SELECT k.id, k.name FROM translation_keys k',
+```
+
+Both forms leave the session value unchanged. Use the form for your engine: the tested MariaDB versions accept the MySQL hint without applying it, and MySQL rejects [`SET STATEMENT`](https://mariadb.com/docs/server/reference/sql-statements/administrative-sql-statements/set-commands/set-statement).
+
+**Check the count queries too.** `totalSql` and `filteredCountSql` run as separate statements, so a setting in `dataSql` does not reach them. MySQL documents that the limit also applies to `GROUP BY` and `DISTINCT`. If a count, or a grouped data query, uses the long text that way, apply the setting to each affected statement, or set it for the session yourself. Otherwise the counts and the rows can disagree.
+
+**Choose and verify the value.** The `2048` above is an example, not a general limit. Size it for the longest value the column allows. As a diagnostic, `SELECT MAX(OCTET_LENGTH(WEIGHT_STRING(name))) FROM translation_keys` ([MySQL reference](https://dev.mysql.com/doc/refman/8.4/en/string-functions.html#function_weight-string)) shows the sort weight of the current rows only. Then check the plan and the resulting order on your own data, using the paginated query with its `LIMIT`: in one MariaDB case the order was correct without `LIMIT` and wrong with it. Avoid values far above the need, because a larger limit can require a larger `sort_buffer_size`, and the query fails with error 1038 when the buffer is too small.
+
+The library does not choose the value or warn about truncation, because it does not know your column length or collation ([DEC-059](../decisions/DEC-059-host-owned-max-sort-length.md)). MariaDB documents a server warning from 11.7 when values exceed the limit, which you can read with `SHOW WARNINGS`. Keyset pagination is not affected, since it sorts by an integer ID.
+
 ### Optional page read attempt
 
 **Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
