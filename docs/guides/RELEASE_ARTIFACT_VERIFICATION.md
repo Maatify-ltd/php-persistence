@@ -40,7 +40,7 @@ The verifier accepts only the exact `1.0.0` target and a full commit SHA. It che
 
 Structural checks cover archive paths and private key markers. Repository-development governance assets, such as `AGENTS.md` and the pinned standards under `docs/php-engineering-standards/`, are rejected in either archive. The release review verifies claims and their context, the allocation of CHANGELOG entries and any remaining unreleased changes, support semantics, local links, and archive contents for sensitive data.
 
-The required CI job sets up PHP with the current security floors from the current checkout, checks out `v1.0.0` into `published-1.0.0`, and runs the same guard and tagged verifier. For a future release, run Release Artifact Verification for the new exact target on its actual `main` candidate SHA.
+The required CI job sets up PHP from the current checkout, checks out `v1.0.0` into `published-1.0.0`, and runs the same guard and tagged verifier. For a future release, run Release Artifact Verification for the new exact target on its actual `main` candidate SHA.
 
 ## Verify the historical RC.2 archive
 

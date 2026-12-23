@@ -2,13 +2,13 @@
 
 - **Decision ID:** `DEC-044`
 - **Title:** Technical PHP range for the unreleased candidate
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-12-01`
 - **Decision Authority:** The Project Owner directed this scope in [Issue #126](https://github.com/Maatify-ltd/php-persistence/issues/126#issuecomment-7308032057): the technical compatibility range ships in the same Draft PR #127 and branch, not in a follow-up. It supersedes the earlier "no change to `require.php` / `config.platform.php`" exclusion of [the first authorization](https://github.com/Maatify-ltd/php-persistence/issues/126#issuecomment-7300435748) only for the unpublished next-release candidate.
 - **Scope / Concern:** The Composer PHP technical-compatibility metadata (`require.php`, `config.platform.php`) of the unreleased source candidate of `maatify/php-persistence`.
 - **Supersedes:** —
-- **Superseded By:** —
-- **Canonical Contract / Current Owner:** [`composer.json`](../../composer.json) owns the declared range. The pinned [Composer Package Standard §15.1 and §23.3](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md#151-php-constraint) own its rules, and the pinned [PHP Runtime Security Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md) owns the security floors, which this decision does not touch.
+- **Superseded By:** [DEC-058](./DEC-058-technical-php-range-without-interpreter-security-gate.md)
+- **Canonical Contract / Current Owner:** [`composer.json`](../../composer.json) owns the declared range. The pinned [Composer Package Standard §15.1 and §23.3](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md#151-php-constraint) own its rules, and the pinned [PHP Runtime Security Standard](https://github.com/Maatify-ltd/php-persistence/blob/0547ab3f3e157d69ef8c26690e0629796b432e2e/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md) owns the security floors, which this decision does not touch.
 
 ## Context
 
@@ -31,4 +31,4 @@ A library cannot follow each upstream security release through its public constr
 - The Composer constraint check (`composer verify:php-constraint`) rejects 8.3 and 9.0 and accepts 8.4.0, 8.4.26, 8.4.27, 8.5.0, 8.5.11, 8.5.12, 8.6.0 and 8.7.0 in isolated, non-executing manifests.
 - README, the CI documentation and the Unreleased CHANGELOG state the source range apart from published Stable `1.0.0`, which keeps its own requirements.
 - DEC-043's "keep the published constraint" wording applies to the published artifact and is reconciled to point here for the candidate. DEC-041 on #125 and all earlier authority are untouched.
-- Before Release Qualification, Owner Release Authorization and Publication, the pin is reconciled under [PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md). This decision carries no release, merge or HOLD-lift authority.
+- Before Release Qualification, Owner Release Authorization and Publication, the pin is reconciled under [PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/0547ab3f3e157d69ef8c26690e0629796b432e2e/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md). This decision carries no release, merge or HOLD-lift authority.

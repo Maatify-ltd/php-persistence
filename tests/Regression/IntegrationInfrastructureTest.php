@@ -176,8 +176,8 @@ final class IntegrationInfrastructureTest extends TestCase
         self::assertStringContainsString('Review condition: when a tagged setup-php release that contains 2001cd31 exists', $action);
         self::assertStringContainsString('43 commits ahead of 2.40.0', $action);
         self::assertSame(2, substr_count($action, 'pcntl, posix'));
-        self::assertStringContainsString('bash "$GITHUB_ACTION_PATH/check-php-floor.sh" "$PHP_MINOR" "$actual" "$version_id"', $action);
-        self::assertStringContainsString('is not a stable release of the requested minor', self::read('.github/actions/setup-php-composer/check-php-floor.sh'));
+        self::assertStringContainsString('bash "$GITHUB_ACTION_PATH/verify-php-interpreter.sh" "$PHP_MINOR" "$actual" "$version_id"', $action);
+        self::assertStringContainsString('is not a stable release of the requested minor', self::read('.github/actions/setup-php-composer/verify-php-interpreter.sh'));
         self::assertStringContainsString('test "$(uname -m)" = x86_64', $action);
         self::assertStringContainsString('for extension in PDO pdo_mysql pcntl posix', $action);
     }

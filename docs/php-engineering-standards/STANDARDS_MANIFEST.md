@@ -5,8 +5,8 @@
 - **Overall Resolution Status:** `VALID`
 - **Adoption Model:** Selective pinned adoption
 - **Upstream Repository:** `https://github.com/Maatify-ltd/php-engineering-standards.git`
-- **Adoption Commit:** `8e44983ec6bdb63f53769f79ce137a1c530cad61`
-- **Adoption Date:** `2026-12-20`
+- **Adoption Commit:** `00b71f00231aaaca820703f40e429093cfebee2c`
+- **Adoption Date:** `2026-12-23`
 - **Additional Standards:** None
 - **Explicit Exceptions/Overrides:** None
 - **Mixed-Commit Adoption:** No
@@ -17,14 +17,14 @@
 All files below match the exact Adoption Commit byte for byte.
 
 - [Standards Adoption Standard](standards/STANDARDS_ADOPTION_STANDARD_AR.md) — `std-standards-adoption` `5.1.0`
-- [Composer Package Profile](standards/profiles/COMPOSER_PACKAGE_PROFILE.md) — `composer-package` `6.0.0`
+- [Composer Package Profile](standards/profiles/COMPOSER_PACKAGE_PROFILE.md) — `composer-package` `7.0.0`
 - [Repository Governance Profile](standards/profiles/REPOSITORY_GOVERNANCE_PROFILE.md) — `repository-governance` `4.0.0`
 
 ## Active Profiles
 
 ### Activation 1: `composer-package`
 
-- **Profile Version:** `6.0.0`
+- **Profile Version:** `7.0.0`
 - **Scope:** `/`
 - **Resolution Status:** `VALID`
 - **Exception State:** `NONE`
@@ -40,10 +40,9 @@ All files below match the exact Adoption Commit byte for byte.
 
 | Standard ID | Version | Local path | Resolution provenance |
 | --- | ---: | --- | --- |
-| `std-package-building` | `7.2.1` | [PACKAGE_BUILDING_STANDARD.md](standards/packages/PACKAGE_BUILDING_STANDARD.md) | `composer-package @ /`. Standalone reusable Composer library with direct-PDO persistence behavior. |
-| `std-composer-package` | `11.0.0` | [COMPOSER_PACKAGE_STANDARD.md](standards/packages/COMPOSER_PACKAGE_STANDARD.md) | `composer-package @ /`. Standalone Composer library and root package manifest. |
-| `std-ci-workflow` | `10.2.0` | [CI_WORKFLOW_STANDARD.md](standards/packages/CI_WORKFLOW_STANDARD.md) | `composer-package @ /`. Artifact CI verifies the reusable package. |
-| `std-php-runtime-security` | `1.0.0` | [PHP_RUNTIME_SECURITY_STANDARD.md](standards/php/PHP_RUNTIME_SECURITY_STANDARD.md) | `composer-package @ /`. The package owns automated CI and release qualification of a standalone reusable Composer library. |
+| `std-package-building` | `7.3.0` | [PACKAGE_BUILDING_STANDARD.md](standards/packages/PACKAGE_BUILDING_STANDARD.md) | `composer-package @ /`. Standalone reusable Composer library with direct-PDO persistence behavior. |
+| `std-composer-package` | `11.1.0` | [COMPOSER_PACKAGE_STANDARD.md](standards/packages/COMPOSER_PACKAGE_STANDARD.md) | `composer-package @ /`. Standalone Composer library and root package manifest. |
+| `std-ci-workflow` | `10.3.0` | [CI_WORKFLOW_STANDARD.md](standards/packages/CI_WORKFLOW_STANDARD.md) | `composer-package @ /`. Artifact CI verifies the reusable package. |
 | `std-library-presentation` | `7.1.0` | [LIBRARY_PRESENTATION_STANDARD.md](standards/packages/LIBRARY_PRESENTATION_STANDARD.md) | `composer-package @ /`. Standalone library presentation and distribution. |
 | `std-testing` | `5.2.0` | [TESTING_STANDARD.md](standards/testing/TESTING_STANDARD.md) | `composer-package @ /`. Package-owned verification, including repository-provisioned database integration. |
 | `std-php-source-documentation` | `1.0.0` | [PHP_SOURCE_DOCUMENTATION_STANDARD.md](standards/php/PHP_SOURCE_DOCUMENTATION_STANDARD.md) | `composer-package @ /`. Repository-owned PHP source. |
@@ -64,8 +63,8 @@ All files below match the exact Adoption Commit byte for byte.
 | `skill` | `.agents/skills/maatify-engineering-execution/SKILL.md` | `.agents/skills/maatify-engineering-execution/SKILL.md` | `138ca28005a1a768b3d6389cf58ed1ee3079f43ff2adb4236eb6db30c2fe88e0` |
 | `skill` | `.agents/skills/maatify-impact-analysis/SKILL.md` | `.agents/skills/maatify-impact-analysis/SKILL.md` | `082d32d14b258857070061ec14ac4a38c7d19b94da917c63ee390a9b8e4e322b` |
 | `skill` | `.agents/skills/maatify-lead-engineering-review/SKILL.md` | `.agents/skills/maatify-lead-engineering-review/SKILL.md` | `b9656a02d8bb5ab50a08fade597ac87d65fca4c1d1e56ede6a8690dc9aa0d8e1` |
-| `skill` | `.agents/skills/maatify-package-development/SKILL.md` | `.agents/skills/maatify-package-development/SKILL.md` | `c23d613341d8d209c54e9e55e982866c9c9470e4c3ddf9c5a93bfc644434444e` |
-| `skill` | `.agents/skills/maatify-release-publication/SKILL.md` | `.agents/skills/maatify-release-publication/SKILL.md` | `88cb43ec69bbe23dc85f8d7da9a17e7d9a77986e1dbc3d26609d706309d3ce41` |
+| `skill` | `.agents/skills/maatify-package-development/SKILL.md` | `.agents/skills/maatify-package-development/SKILL.md` | `80b808197e3c7f95dfaa137f5d3240b11a1b129f54c96a6b89f8e0fc6b90edbf` |
+| `skill` | `.agents/skills/maatify-release-publication/SKILL.md` | `.agents/skills/maatify-release-publication/SKILL.md` | `ea7f1d20fb0ad0879ed387398618cc811abd7e97382fa48718d7ad285c485c01` |
 | `skill` | `.agents/skills/maatify-standards-adoption-upgrade/SKILL.md` | `.agents/skills/maatify-standards-adoption-upgrade/SKILL.md` | `f37db0afb3f5bfd6ccdb404084eb7c3042b0607a2e3ba05f642b697ebe85c299` |
 | `skill` | `.agents/skills/maatify-standards-context-lifecycle/SKILL.md` | `.agents/skills/maatify-standards-context-lifecycle/SKILL.md` | `3d6d2fa486bd1a568e219472d66a3cdfa527d38c23731a51cf5177be115a582c` |
 | `skill` | `.agents/skills/maatify-strict-release-acceptance/SKILL.md` | `.agents/skills/maatify-strict-release-acceptance/SKILL.md` | `5c14a650bf7babb708faee1206c0f1a57e60f10cefb1b62a370183a0ec6708e7` |
@@ -84,14 +83,12 @@ All files below match the exact Adoption Commit byte for byte.
 
 ## Resolution Summary
 
-Stage 1 resolved eleven direct candidates for `composer-package @ /` and five for `repository-governance @ /`. Neither Profile extends another. Documentation Lifecycle and Public Contract Evolution are shared, yielding fourteen distinct candidates. All candidate paths and required metadata were verified at the Adoption Commit.
+Stage 1 resolved ten direct candidates for `composer-package @ /` and five for `repository-governance @ /`. Neither Profile extends another. Documentation Lifecycle and Public Contract Evolution are shared, yielding thirteen distinct candidates. All candidate paths and required metadata were verified at the Adoption Commit.
 
-The root is the standalone `maatify/php-persistence` library, with its own [Composer manifest](../../composer.json), PHP source, database integration tests, and release-facing documentation. The [published Stable `1.0.0`](https://packagist.org/packages/maatify/php-persistence#v1.0.0) exposes a supported public contract, so Public Contract Evolution applies under both activations. The repository-provisioned MySQL and MariaDB integration services do not make this artifact the owner of an externally controlled provider-specific contract. External Provider Verification §1 excludes that candidate. The `composer-package` Profile retains its structural reference to it for Stage 1. PHP Runtime Security §1 applies the Standard to a Scope that owns automated CI or release qualification of a standalone reusable Composer package, which this root does; the library has no Deployable Project Host runtime, so its §3 obligations do not attach to this Scope.
+The root is the standalone `maatify/php-persistence` library, with its own [Composer manifest](../../composer.json), PHP source, database integration tests, and release-facing documentation. The [published Stable `1.0.0`](https://packagist.org/packages/maatify/php-persistence#v1.0.0) exposes a supported public contract, so Public Contract Evolution applies under both activations. The repository-provisioned MySQL and MariaDB integration services do not make this artifact the owner of an externally controlled provider-specific contract. External Provider Verification §1 excludes that candidate. The `composer-package` Profile retains its structural reference to it for Stage 1. The `composer-package` Profile no longer composes PHP Runtime Security, whose §1 now excludes a standalone reusable package; it is neither a candidate nor pinned.
 
-The applicable union contains thirteen Standards. All relative file references from those Standards close within the final Pinned Sets, except the Profile's structural reference to the excluded External Provider Verification candidate. No additional Standards or mixed pins are used.
+The applicable union contains twelve Standards. All relative file references from those Standards close within the final Pinned Sets, except the Profile's structural reference to the excluded External Provider Verification candidate. No additional Standards or mixed pins are used.
 
 The Operational Assets are not Standards and do not enter either stage. Each file is read from the exact Adoption Commit at the same path, with the SHA-256 of its raw content, and each adapter under `.claude/skills/` opens the Skill of the same name under `.agents/skills/`. The eleven Skills fit a standalone Composer library and its release; every required Skill they name is pinned, and each canonical reference they declare resolves to a pinned Standard. Their conditional references to the Standard Versioning Policy and to the excluded External Provider Verification candidate stay unpinned, which the pinned Skills allow. The Skills for Host modules, Independent Bases and external provider contracts are not adopted, because this root is none of those.
 
-**Upgrade from `14505abd4e3790a02c0e0830aa3bd273ebbc0e70` (the previous pin on `main`).** The two Profiles are byte-identical at both commits, so Stage 1 yields the same fourteen candidates and Stage 2 the same thirteen applicable Standards; External Provider Verification §1 still excludes this root. Of the sixteen pinned files, five are byte-identical and eleven changed, each under a new version: `std-standards-adoption` `5.1.0`, `std-ai-collaboration-workflow` `14.0.0`, `std-github-phase-stack-workflow` `5.1.0`, `std-public-contract-evolution` `1.2.0`, `std-decision-governance` `1.1.0`, `std-ci-workflow` `10.2.0`, `std-composer-package` `11.0.0`, `std-library-presentation` `7.1.0`, `std-package-building` `7.2.1`, `std-php-coding-style` `1.1.0` and `std-testing` `5.2.0`. No pinned version was reused for different content. The Adoption Commit is the last central `main` commit with a passing governance check; the later `a35f03d4e6027fd7639561a9cba11468df1e6b74` changes only a workflow file and has the same standards and assets. The upgrade also adopts Operational Assets for the first time.
-
-The full inventory, the authorization and the local alignment are recorded in [DEC-056](../decisions/DEC-056-standards-upgrade-to-8e44983.md), which supersedes [DEC-046](../decisions/DEC-046-standards-upgrade-to-14505ab.md).
+**Upgrade from `8e44983ec6bdb63f53769f79ce137a1c530cad61`.** Four pinned files and two Skills changed, `std-php-runtime-security` left the set, and every other pinned file is byte-identical. The full inventory, the authorization and the local alignment are recorded in [DEC-057](../decisions/DEC-057-standards-upgrade-to-00b71f0.md), which supersedes [DEC-056](../decisions/DEC-056-standards-upgrade-to-8e44983.md).
