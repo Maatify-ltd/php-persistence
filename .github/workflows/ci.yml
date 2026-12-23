@@ -161,13 +161,13 @@ jobs:
           php-version: ${{ matrix.php }}
       - name: Resolve dependencies
         run: bash scripts/resolve-dependencies.sh latest
-      - name: Integration suite on ${{ matrix.cell }} (two fresh lifecycles, two suite passes each)
+      - name: Integration suite on ${{ matrix.cell }} (two concurrent fresh lifecycles, two suite passes each)
         env:
           PP_DB_CELL: ${{ matrix.cell }}
           # Composer must leave the runner enough time to perform its own teardown.
           PP_TOTAL_BUDGET_SECONDS: ${{ matrix.budget || 1500 }}
           COMPOSER_PROCESS_TIMEOUT: ${{ matrix.composerTimeout || 1560 }}
-        run: composer test:integration -- --fresh-runs=2
+        run: composer test:integration -- --fresh-runs=2 --parallel
       - name: No Compose resources remain
         if: always()
         run: |
