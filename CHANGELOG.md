@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Changed
 
 - The package archive no longer ships repository-development governance assets: `AGENTS.md` and the pinned engineering standards under `docs/php-engineering-standards/` are excluded, as Composer Package Standard `11.0.0` §26 requires. Links from shipped documentation to them now point to the same files on GitHub. Runtime source, the required documentation and the examples are unchanged. See [DEC-056](docs/decisions/DEC-056-standards-upgrade-to-8e44983.md).
+- The Package Reference and Usage Guide now describe how `max_sort_length` can truncate long text sort keys in Offset pagination, with a statement-level setting for MySQL and for MariaDB. Runtime behavior, generated SQL and the public API are unchanged. See [DEC-059](docs/decisions/DEC-059-host-owned-max-sort-length.md).
 
 ## [1.2.0] - 2026-12-11
 

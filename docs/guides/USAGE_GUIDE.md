@@ -401,6 +401,37 @@ Use this Offset path when a grid or other caller selects up to three sort keys i
 - **Result** — `MultiSortPageResultDTO::page` holds the existing page. The two sort lists expose the normalized selection and the effective order. An automatically appended tie appears with `key: null` and its actual direction. The [runnable example](../../examples/pagination_dynamic_sort_usage.php) checks the resulting order across three pages.
 - **Boundary** — the Host owns the SQL, identifiers, connection and unique ordering on the actual result rows. `allowTieBreakerSelection` is a Host policy for the configured public tie key. To reserve the physical column from selection also omit its public aliases. Sort order alone provides no shared snapshot across requests. See the [dynamic sort contract](../../PHP_PERSISTENCE_PACKAGE_REFERENCE.md#535-optional-dynamic-offset-sorting).
 
+### Sorting by long text
+
+MySQL and MariaDB can sort by only the first [`max_sort_length`](https://dev.mysql.com/doc/refman/8.4/en/server-system-variables.html#sysvar_max_sort_length) bytes of a value. The default is 1024. Texts that differ only after that point compare as equal while sorting, even when a unique index treats them as different.
+
+**When it matters.** The limit applies when the server sorts the rows itself (`Using filesort` in `EXPLAIN`). It counts sort bytes, not characters: with `utf8mb4_unicode_ci` most letters use 2 bytes and some symbols use 16, so even a `VARCHAR(128)` can need 2048.
+
+| | MySQL | MariaDB |
+|---|---|---|
+| Affected keys | Text with a `PAD SPACE` collation, such as `utf8mb4_unicode_ci`, `utf8mb4_general_ci` or `utf8mb4_bin`. The tested `utf8mb4_0900_ai_ci`, `utf8mb4_0900_bin`, `VARBINARY` and `BLOB` keys were not truncated. | Every tested text collation, `VARBINARY` and `BLOB`. |
+| Text is the only unique term | Pages can repeat some rows and omit others. | The text order is wrong. Repeated or omitted rows did not appear in our tests, but do not rely on that. |
+| Unique numeric tie-breaker | Each row appears once. Rows cut to equal keys follow the number, not the text. | Same. |
+
+**What to do.**
+
+- If each row must appear exactly once and the exact order of very long texts does not matter, a unique numeric tie-breaker is enough.
+- If the text order matters, raise the limit for the data query only. Put the setting in `dataSql`:
+
+```php
+// MySQL
+dataSql: 'SELECT /*+ SET_VAR(max_sort_length=2048) */ k.id, k.name FROM translation_keys k',
+
+// MariaDB
+dataSql: 'SET STATEMENT max_sort_length=2048 FOR SELECT k.id, k.name FROM translation_keys k',
+```
+
+Both forms leave the session value unchanged. Use the form for your engine: the tested MariaDB versions accept the MySQL hint without applying it, and MySQL rejects `SET STATEMENT`.
+
+**Choosing the value.** Size it for the longest value the column allows, not only for today's rows. `SELECT MAX(OCTET_LENGTH(WEIGHT_STRING(name))) FROM translation_keys` shows what the current rows need under the column's collation. Leave a little headroom, and avoid values far above the need: a larger limit can require a larger `sort_buffer_size`, and the query fails with error 1038 when the buffer is too small.
+
+The library does not choose this value, because it does not know your column length or collation ([DEC-059](../decisions/DEC-059-host-owned-max-sort-length.md)). Keyset pagination is not affected, since it sorts by an integer ID.
+
 ### Optional page read attempt
 
 **Added in `1.1.0`.** This capability is new in Stable `1.1.0` and is not part of `1.0.0`.
