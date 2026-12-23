@@ -16,7 +16,7 @@ MySQL and MariaDB can sort by only the first `max_sort_length` bytes of a value,
 
 ## Decision
 
-- The Host owns the limit. It sets the value in its own data SQL or session.
+- The Host owns the limit. It sets the value in its own SQL, for every statement that needs it, or in its session.
 - An optional library setting for `max_sort_length` is `NOT_PLANNED`. The paginator does not inspect, change or validate the setting.
 
 ## Rationale and consequences
@@ -24,6 +24,7 @@ MySQL and MariaDB can sort by only the first `max_sort_length` bytes of a value,
 - The descriptor already accepts both statement forms unchanged: the `SET_VAR` hint on MySQL and `SET STATEMENT ... FOR` on MariaDB.
 - The right value depends on the column length and collation, which the paginator does not know. Too low a value leaves the order wrong. Too high a value can fail with error 1038 when `sort_buffer_size` is small.
 - The engines need different syntax, so a library option would add engine-specific SQL generation to a path that currently has none.
-- A Host that sorts by long text must apply the recipe itself. Nothing warns it at runtime when it does not.
+- A Host that sorts by long text must apply the recipe itself. The library gives no warning when it does not. The server might: MariaDB [documents](https://mariadb.com/docs/server/server-management/variables-and-modes/server-system-variables) a warning from 11.7 when values exceed the limit.
+- The observations behind this decision, with versions, plans and results, are in the [study record](https://github.com/Maatify-ltd/php-persistence/issues/151#issuecomment-7994990081).
 
 Reopen this decision with evidence that Hosts cannot apply the setting through their own SQL, or that several consumers need the same managed behavior.
