@@ -52,5 +52,5 @@ Pinning the merged snapshot lets release verification follow the simplified cont
 ## Consequences
 
 - The previous adoptions and their blob identities remain historical evidence under DEC-043, DEC-042, DEC-029 and DEC-003. Dated conformance evidence under `tests/evidence/` keeps the pin it was produced for.
-- Before Release Qualification, Owner Release Authorization and Publication of the next release, the pin is reconciled against the exact current approved policy snapshot ([PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md#4-security-policy-freshness--evidence-binding)). This upgrade does not itself qualify a release.
+- Before Release Qualification, Owner Release Authorization and Publication of the next release, the pin is reconciled against the exact current approved policy snapshot ([PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/0547ab3f3e157d69ef8c26690e0629796b432e2e/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md#4-security-policy-freshness--evidence-binding)). This upgrade does not itself qualify a release.
 - This decision carries no merge, release, consumer adoption or HOLD-lift authority.

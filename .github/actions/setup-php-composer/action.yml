@@ -1,7 +1,7 @@
 name: Set up PHP and Composer
 description: >-
   Installs the requested PHP minor (8.4, 8.5 or 8.6) with pdo_mysql, pcntl and posix, proves that
-  the CLI is a real stable build that meets the applicable security patch floor, and installs Composer 2.10.3
+  the CLI is a real stable build of that minor, and installs Composer 2.10.3
   (pinned version, SHA-256 verified). Composer 2.10 is the first release with the
   dependency-policy model (config.policy) required by the pinned CI Workflow Standard.
 inputs:
@@ -37,7 +37,7 @@ runs:
         tools: none
         coverage: none
         ini-values: error_reporting=-1, display_errors=On
-    - name: Prove the native stable PHP CLI and security patch floor
+    - name: Prove the native stable PHP CLI
       shell: bash
       env:
         PHP_MINOR: ${{ inputs.php-version }}
@@ -46,7 +46,7 @@ runs:
         actual="$(php -r 'echo PHP_VERSION;')"
         version_id="$(php -r 'echo PHP_VERSION_ID;')"
         echo "PHP_VERSION=$actual PHP_VERSION_ID=$version_id SAPI=$(php -r 'echo PHP_SAPI;') ZTS=$(php -r 'echo PHP_ZTS;') machine=$(uname -m)"
-        bash "$GITHUB_ACTION_PATH/check-php-floor.sh" "$PHP_MINOR" "$actual" "$version_id"
+        bash "$GITHUB_ACTION_PATH/verify-php-interpreter.sh" "$PHP_MINOR" "$actual" "$version_id"
         test "$(php -r 'echo PHP_SAPI;')" = cli
         test "$(uname -m)" = x86_64
         loaded="$(php -m)"

@@ -10,8 +10,8 @@ use PHPUnit\Framework\TestCase;
 /**
  * The historical archive check guard (CI Workflow Standard §2.5) fails before
  * the verifier runs unless the separate checkout is the exact tag at its
- * qualified SHA, unmodified. The interpreter security gate has its own test
- * (PhpSecurityGateTest). Fixtures are test-owned Git repositories; no network,
+ * qualified SHA, unmodified. The interpreter gate has its own test
+ * (PhpInterpreterGateTest). Fixtures are test-owned Git repositories; no network,
  * live release document or local release tag of this repository is used.
  */
 final class HistoricalReleaseGuardTest extends TestCase

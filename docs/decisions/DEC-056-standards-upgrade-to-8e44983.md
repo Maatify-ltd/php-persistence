@@ -2,12 +2,12 @@
 
 - **Decision ID:** `DEC-056`
 - **Title:** Selective pinned standards upgrade to 8e44983
-- **Status:** `ACTIVE`
+- **Status:** `SUPERSEDED`
 - **Date:** `2026-12-20`
 - **Decision Authority:** The Project Owner directed this upgrade on 2026-12-20, together with the adoption of Operational Assets and the archive alignment that Composer Package Standard `11.0.0` requires, in the same change. The direction is recorded on [pull request #150](https://github.com/Maatify-ltd/php-persistence/pull/150), which carries this record.
 - **Scope / Concern:** The local Selective Pinned Adoption for the standalone `maatify/php-persistence` library at `/`, its first Operational Assets, and the package archive contents that the newly pinned Composer Package Standard governs.
 - **Supersedes:** [DEC-046](./DEC-046-standards-upgrade-to-14505ab.md)
-- **Superseded By:** —
+- **Superseded By:** [DEC-057](./DEC-057-standards-upgrade-to-00b71f0.md)
 - **Canonical Contract / Current Owner:** [STANDARDS_MANIFEST.md](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/STANDARDS_MANIFEST.md) owns the pin and asset inventory. The pinned [Standards Adoption Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/STANDARDS_ADOPTION_STANDARD_AR.md) owns the adoption mechanism. The pinned [Composer Package Standard](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/packages/COMPOSER_PACKAGE_STANDARD.md) §26 owns the archive rule.
 
 ## Context
@@ -57,5 +57,5 @@ The pinned Standards now carry simpler adoption, workflow and coding-style contr
 
 - The previous adoptions and their blob identities remain historical evidence under DEC-046, DEC-043, DEC-042, DEC-029 and DEC-003. Dated conformance evidence under `tests/evidence/` keeps the pin it was produced for.
 - The published `1.0.0`, `1.1.0` and `1.2.0` archives are immutable and still contain `AGENTS.md` and the pinned Standards of their time; only future archives change.
-- Before Release Qualification, Owner Release Authorization and Publication of the next release, the pin is reconciled against the exact current approved policy snapshot ([PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/main/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md#4-security-policy-freshness--evidence-binding)). This upgrade does not itself qualify a release.
+- Before Release Qualification, Owner Release Authorization and Publication of the next release, the pin is reconciled against the exact current approved policy snapshot ([PHP Runtime Security §4](https://github.com/Maatify-ltd/php-persistence/blob/0547ab3f3e157d69ef8c26690e0629796b432e2e/docs/php-engineering-standards/standards/php/PHP_RUNTIME_SECURITY_STANDARD.md#4-security-policy-freshness--evidence-binding)). This upgrade does not itself qualify a release.
 - This decision carries no merge, release, consumer adoption or HOLD-lift authority.

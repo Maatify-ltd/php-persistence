@@ -27,7 +27,7 @@ Version numbers come from the vendors' announcements; the exact tags and digests
 
 ## 3. PHP and dependency axes
 
-- [`composer.json`](../../composer.json) owns the technical PHP range (`^8.4`) and the minimum emulated platform (`config.platform.php` `8.4.0`) under [DEC-044](../decisions/DEC-044-technical-php-range-for-the-unreleased-candidate.md). It does not carry security patch floors: those belong to the interpreter security gate in [CI §3.3](CI_AND_INTEGRATION.md#33-php-security-patch-verification), the pinned PHP Runtime Security Standard and [DEC-056](../decisions/DEC-056-standards-upgrade-to-8e44983.md). The [CI test matrix](CI_AND_INTEGRATION.md#3-test-matrix) records the jobs on PHP `8.4`, `8.5`, and `8.6`.
+- [`composer.json`](../../composer.json) owns the technical PHP range (`^8.4`) and the minimum emulated platform (`config.platform.php` `8.4.0`) under [DEC-058](../decisions/DEC-058-technical-php-range-without-interpreter-security-gate.md). It does not carry security patch floors: PHP interpreter security belongs to the project that runs the library. CI verifies and records the actual interpreter ([CI §3.3](CI_AND_INTEGRATION.md#33-php-interpreter-verification)). The [CI test matrix](CI_AND_INTEGRATION.md#3-test-matrix) records the jobs on PHP `8.4`, `8.5`, and `8.6`.
 - Compat runs latest-compatible and lowest-compatible dependency resolutions. Unit and Regression run without a database.
 - Integration and the consumer harness select their own cells from the shared real-database matrix. See [CI and Integration](CI_AND_INTEGRATION.md) for the coverage of each job.
 
