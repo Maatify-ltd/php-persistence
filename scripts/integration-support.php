@@ -260,6 +260,111 @@ function passthrough(array $command, array $environment, string $cwd, int $timeo
     }
 }
 
+/**
+ * Runs independent lifecycles at the same time, one child orchestration per command, and
+ * waits for all of them. Each child keeps its own budget, service, residue checks and teardown.
+ * The children start a full budget, so the caller must not do slow work before this call.
+ * A failed child does not stop the others, so every lifecycle still reports its own result.
+ *
+ * Every output line carries the number of its child. SIGINT and SIGTERM are forwarded once to
+ * the children, which then run their own teardown before this function returns.
+ *
+ * @param list<list<string>> $commands
+ * @return int 0 only when every child succeeded, 130 after an interruption, otherwise the
+ *             status of the first failed child (EXIT_INFRASTRUCTURE when it did not start or was killed)
+ */
+function runConcurrently(array $commands, string $cwd): int
+{
+    $signal = null;
+    if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+        pcntl_async_signals(true);
+        foreach ([SIGINT, SIGTERM] as $number) {
+            pcntl_signal($number, static function (int $received) use (&$signal): void {
+                $signal ??= $received;
+            });
+        }
+    }
+
+    $total = count($commands);
+    $statuses = [];
+    $children = [];
+    foreach ($commands as $index => $command) {
+        $statuses[$index] = EXIT_INFRASTRUCTURE;
+        $prefix = '[run ' . ($index + 1) . '/' . $total . '] ';
+        $process = proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $cwd);
+        if (!is_resource($process)) {
+            fwrite(STDERR, $prefix . "could not be started\n");
+
+            continue;
+        }
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        $children[$index] = ['process' => $process, 'prefix' => $prefix, 'out' => $pipes[1], 'err' => $pipes[2], 'outRest' => '', 'errRest' => ''];
+    }
+
+    $forwarded = false;
+    while ($children !== []) {
+        if ($signal !== null && !$forwarded) {
+            $forwarded = true;
+            foreach ($children as $child) {
+                proc_terminate($child['process'], $signal);
+            }
+        }
+        foreach ($children as $index => $child) {
+            // The state is read before the pipes, so output written before the exit is not lost.
+            $state = proc_get_status($child['process']);
+            $ended = !$state['running'];
+            $children[$index]['outRest'] = forwardLines($child['out'], STDOUT, $child['prefix'], $child['outRest'], $ended);
+            $children[$index]['errRest'] = forwardLines($child['err'], STDERR, $child['prefix'], $child['errRest'], $ended);
+            if (!$ended) {
+                continue;
+            }
+            fclose($child['out']);
+            fclose($child['err']);
+            proc_close($child['process']);
+            unset($children[$index]);
+            $statuses[$index] = $state['signaled'] || $state['exitcode'] < 0 ? EXIT_INFRASTRUCTURE : $state['exitcode'];
+            echo $child['prefix'] . 'finished with status ' . $statuses[$index] . "\n";
+        }
+        usleep(50_000);
+    }
+
+    if ($signal !== null) {
+        return 130;
+    }
+    foreach ($statuses as $status) {
+        if ($status !== 0) {
+            return $status;
+        }
+    }
+
+    return 0;
+}
+
+/**
+ * Copies the complete lines that are available on a non-blocking stream, each with the prefix.
+ *
+ * @param resource $from
+ * @param resource $to
+ * @return string the unfinished last line, empty when $flush also wrote it
+ */
+function forwardLines($from, $to, string $prefix, string $rest, bool $flush): string
+{
+    while (($chunk = fread($from, 65536)) !== false && $chunk !== '') {
+        $rest .= $chunk;
+    }
+    if ($flush && $rest !== '' && !str_ends_with($rest, "\n")) {
+        $rest .= "\n";
+    }
+    $end = strrpos($rest, "\n");
+    if ($end === false) {
+        return $rest;
+    }
+    fwrite($to, $prefix . str_replace("\n", "\n" . $prefix, substr($rest, 0, $end)) . "\n");
+
+    return substr($rest, $end + 1);
+}
+
 function fail(int $code, string $message): never
 {
     fwrite(STDERR, $message . "\n");

@@ -464,4 +464,159 @@ final class IntegrationOrchestrationRobustnessTest extends TestCase
         self::assertStringContainsString('ps -aq not checked (teardown time exhausted)', $err);
         self::assertStringContainsString('network ls -q not checked (teardown time exhausted)', $err);
     }
+
+    public function testParallelLifecyclesOverlapAndEachTearsDownItsOwnProject(): void
+    {
+        $directory = sys_get_temp_dir() . '/ppstub' . bin2hex(random_bytes(4));
+        mkdir($directory);
+        $stub = $directory . '/docker';
+        $log = $directory . '/calls.log';
+        file_put_contents($stub, <<<'SH'
+            #!/bin/sh
+            stub_dir=$(dirname "$0")
+            echo "$*" >> "$stub_dir/calls.log"
+            case " $* " in
+              *" up "*)
+                touch "$stub_dir/up.$3"
+                tries=0
+                while [ "$(ls "$stub_dir" | grep -c '^up\.')" -lt 2 ]; do
+                    tries=$((tries + 1))
+                    [ "$tries" -gt 100 ] && { echo 'the other lifecycle never started' >&2; exit 1; }
+                    sleep 0.1
+                done
+                echo 'both lifecycles are running' >&2
+                exit 1
+                ;;
+            esac
+            exit 0
+            SH);
+        chmod($stub, 0755);
+
+        [$status, $out, $err] = self::runWithDeadline(
+            [PHP_BINARY, dirname(__DIR__, 2) . '/scripts/integration.php', '--cell=mysql-8.4.13', '--fresh-runs=2', '--parallel'],
+            ['PATH' => $directory . ':/usr/bin:/bin'],
+        );
+        $markers = glob($directory . '/up.*');
+        self::assertIsArray($markers);
+        $this->cleanup = [$stub, $log, ...$markers, $directory];
+
+        self::assertSame(3, $status, $out . $err);
+        self::assertStringNotContainsString('the other lifecycle never started', $err);
+        self::assertCount(2, $markers, 'each lifecycle has its own Compose project');
+        $calls = file_get_contents($log);
+        self::assertIsString($calls);
+        foreach ($markers as $marker) {
+            $project = substr(basename($marker), 3);
+            self::assertMatchesRegularExpression('/--project-name ' . $project . ' .* down --volumes --remove-orphans/', $calls);
+            self::assertStringContainsString('TEARDOWN VERIFIED project=' . $project, $out);
+        }
+        self::assertMatchesRegularExpression('/^\[run 1\/2\] TEARDOWN VERIFIED/m', $out);
+        self::assertMatchesRegularExpression('/^\[run 2\/2\] TEARDOWN VERIFIED/m', $out);
+        self::assertStringContainsString("\nINTEGRATION FAILED cell=mysql-8.4.13 status=3\n", $out);
+    }
+
+    public function testSlowPrerequisiteChecksStayInsideTheBudgetOfParallelLifecycles(): void
+    {
+        $directory = sys_get_temp_dir() . '/ppstub' . bin2hex(random_bytes(4));
+        mkdir($directory);
+        $log = $directory . '/calls.log';
+        $stub = $directory . '/docker';
+        $this->cleanup = [$stub, $log, $directory];
+        file_put_contents($stub, <<<'SH'
+            #!/bin/sh
+            echo "$*" >> "$(dirname "$0")/calls.log"
+            case " $* " in
+              " info ") exec sleep 8 ;;
+              *" up "*) exec sleep 120 ;;
+            esac
+            exit 0
+            SH);
+        chmod($stub, 0755);
+
+        $start = microtime(true);
+        [$status, $out, $err] = self::runWithDeadline(
+            [PHP_BINARY, dirname(__DIR__, 2) . '/scripts/integration.php', '--cell=mysql-8.4.13', '--fresh-runs=2', '--parallel'],
+            ['PATH' => $directory . ':/usr/bin:/bin', 'PP_TEARDOWN_TIMEOUT_SECONDS' => '5', 'PP_TOTAL_BUDGET_SECONDS' => '51'],
+        );
+        $elapsed = microtime(true) - $start;
+
+        self::assertSame(3, $status, $out . $err);
+        // 51 s minus the 35 s reserve leaves 16 s of work, of which the slow check takes 8 s.
+        self::assertSame(2, preg_match_all('/timed out after [1-8] seconds/', $err), $err);
+        self::assertLessThan(22, $elapsed, 'the checks must not run once more before the children start their budget');
+        self::assertSame(2, substr_count($out, 'TEARDOWN VERIFIED'));
+        $calls = file_get_contents($log);
+        self::assertIsString($calls);
+        self::assertSame(2, preg_match_all('/^info$/m', $calls), 'only the children check the prerequisites');
+        self::assertSame(2, preg_match_all('/ down --volumes --remove-orphans/', $calls));
+    }
+
+    /**
+     * @param list<string> $children PHP code of each child
+     */
+    #[TestWith([['exit(0);', 'exit(0);'], 0])]
+    #[TestWith([['exit(1);', 'usleep(300000); echo "late result\n";'], 1])]
+    #[TestWith([['usleep(300000); echo "late result\n";', 'exit(1);'], 1])]
+    #[TestWith([['exit(0);', 'posix_kill(getmypid(), 9);'], 3])]
+    public function testConcurrentRunSucceedsOnlyWhenEveryChildSucceeds(array $children, int $expected): void
+    {
+        [$status, $out, $err] = self::runWithDeadline(self::concurrentRun($children));
+
+        self::assertSame($expected, $status, $out . $err);
+        self::assertSame(2, substr_count($out, '] finished with status '));
+        if (str_contains(implode('', $children), 'late result')) {
+            self::assertStringContainsString('late result', $out, 'a failed child must not stop the other one');
+        }
+    }
+
+    public function testConcurrentRunForwardsLargeOutputAsWholePrefixedLines(): void
+    {
+        $child = 'for ($i = 0; $i < 4000; $i++) { echo str_repeat("o", 99), "\n"; fwrite(STDERR, str_repeat("e", 99) . "\n"); } echo "unterminated";';
+
+        [$status, $out, $err] = self::runWithDeadline(self::concurrentRun([$child, $child]));
+
+        self::assertSame(0, $status, $err);
+        foreach (['[run 1/2] ', '[run 2/2] '] as $prefix) {
+            self::assertSame(4000, substr_count($out, $prefix . str_repeat('o', 99) . "\n"));
+            self::assertSame(4000, substr_count($err, $prefix . str_repeat('e', 99) . "\n"));
+            self::assertSame(1, substr_count($out, $prefix . "unterminated\n"));
+        }
+    }
+
+    #[TestWith([2])]
+    #[TestWith([15])]
+    public function testInterruptedConcurrentRunWaitsForTheCleanupOfEveryChild(int $signal): void
+    {
+        $child = 'pcntl_async_signals(true); foreach ([SIGINT, SIGTERM] as $s) { pcntl_signal($s, function (int $received): void {'
+            . ' usleep(500000); echo "cleaned up after $received\n"; exit(130); }); }'
+            . ' touch($argv[1] . getmypid()); sleep(30);';
+        $ready = sys_get_temp_dir() . '/ppready' . bin2hex(random_bytes(4)) . '.';
+        // The last child interrupts the parent once both others can handle the signal.
+        $interrupter = 'while (count(glob($argv[1] . "*")) < 2) { usleep(20000); } posix_kill(posix_getppid(), ' . $signal . ');';
+
+        [$status, $out, $err] = self::runWithDeadline(self::concurrentRun([$child, $child, $interrupter], $ready));
+        $markers = glob($ready . '*');
+        self::assertIsArray($markers);
+        $this->cleanup = $markers;
+
+        self::assertSame(130, $status, $out . $err);
+        self::assertStringContainsString('[run 1/3] cleaned up after ' . $signal, $out);
+        self::assertStringContainsString('[run 2/3] cleaned up after ' . $signal, $out);
+    }
+
+    /**
+     * @param list<string> $children PHP code of each child
+     * @return list<string>
+     */
+    private static function concurrentRun(array $children, string $argument = ''): array
+    {
+        $commands = array_map(static fn(string $code): array => [PHP_BINARY, '-r', $code, $argument], $children);
+
+        return [
+            PHP_BINARY,
+            '-r',
+            'require ' . var_export(dirname(__DIR__, 2) . '/scripts/integration-support.php', true) . ';'
+                . 'exit(runConcurrently(' . var_export($commands, true) . ', "/tmp"));',
+        ];
+    }
 }

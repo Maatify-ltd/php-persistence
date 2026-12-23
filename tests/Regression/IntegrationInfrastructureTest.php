@@ -273,8 +273,8 @@ final class IntegrationInfrastructureTest extends TestCase
             $defaults[$field] = (int) $matches[1];
         }
         self::assertSame(['budget' => 1500, 'composerTimeout' => 1560, 'jobTimeout' => 40], $defaults);
-        if (preg_match('/^        run: composer test:integration -- (--fresh-runs=2)$/m', $integration, $command) !== 1) {
-            self::fail('The Integration invocation must retain two fresh lifecycles without extra options.');
+        if (preg_match('/^        run: composer test:integration -- (--fresh-runs=2) --parallel$/m', $integration, $command) !== 1) {
+            self::fail('The Integration invocation must retain two fresh lifecycles, run at the same time, without extra options.');
         }
         require_once self::root() . '/scripts/integration-support.php';
         $options = parseOptions([$command[1]]);
@@ -660,6 +660,10 @@ final class IntegrationInfrastructureTest extends TestCase
 
         [$status] = self::orchestrator(['--fresh-runs=0']);
         self::assertSame(2, $status);
+
+        [$status, , $errors] = self::orchestrator(['--parallel']);
+        self::assertSame(2, $status);
+        self::assertStringContainsString('--parallel needs --fresh-runs=2 or more', $errors);
     }
 
     public function testOrchestratorFailsClearlyWhenDockerIsUnavailable(): void
@@ -680,6 +684,7 @@ final class IntegrationInfrastructureTest extends TestCase
             'integration entry' => ['composer test:integration'],
             'a specific cell' => ['PP_DB_CELL='],
             'fresh runs option' => ['--fresh-runs='],
+            'parallel option' => ['--parallel'],
         ];
     }
 
