@@ -88,4 +88,4 @@ Do not open a public issue for a security vulnerability. See [SECURITY.md](SECUR
 
 By submitting a contribution, you grant Maatify Ltd. a perpetual, worldwide, non-exclusive, royalty-free, and irrevocable license to use, copy, modify, distribute, sublicense, and relicense your contribution, and you confirm that you have the right to grant it. Contributing does not give you a license to use the software; you still need the free license described in [LICENSE](LICENSE) (Maatify Proprietary License).
 
-Maatify Ltd. authorizes you to copy and modify this software only as needed to prepare and submit a contribution to this repository.
+Maatify Ltd. authorizes you to copy, modify, and create derivative works of this software only as needed to prepare and submit a contribution to this repository.
